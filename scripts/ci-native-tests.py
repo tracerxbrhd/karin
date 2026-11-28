@@ -88,6 +88,7 @@ HIDPI = [
     "native_now_playing_switches_shared_views_and_restores_workspace",
     "native_music_player_progress_duration_transitions",
     "native_music_playback_context_occurrences_and_shared_transport",
+    "native_wave_advertised_setting_starts_on_explicit_listen",
     "native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup",
     "native_global_search_measured_slot_and_motion",
     "native_v08_lyrics_similar_seek_and_stale_selection",

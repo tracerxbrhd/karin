@@ -3801,27 +3801,38 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     let this = &ui.music.controller;
     pump_until(|| this.widgets.home_wave.settings.is_mapped());
     assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 0);
-    let wait_tuning = || {
+    let wait_dialog = |label: &str| {
         pump_until(|| {
             ui.window.visible_dialog().is_some_and(|dialog| {
                 dialog.widget_name() == "music-wave-settings-dialog"
-                    && contains_text(dialog.upcast_ref(), "Характер")
+                    && contains_text(dialog.upcast_ref(), label)
             })
         });
         let dialog = ui.window.visible_dialog().unwrap();
+        let content = dialog.child().unwrap();
+        super::super::test_input::wait_for_layout(&ui.window, &content);
+        dialog
+    };
+    let descendants = |dialog: adw::Dialog| {
         let mut widgets = vec![dialog.upcast::<gtk::Widget>()];
+        std::iter::from_fn(move || {
+            let widget = widgets.pop()?;
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                widgets.push(next);
+            }
+            Some(widget)
+        })
+    };
+    let wait_tuning = || {
         let (mut group, mut play) = (None, None);
-        while let Some(widget) = widgets.pop() {
+        for widget in descendants(wait_dialog("Характер")) {
             if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
                 group = Some(row.clone());
             }
             if widget.widget_name() == "music-wave-settings-play" {
                 play = Some(widget.clone());
-            }
-            let mut child = widget.first_child();
-            while let Some(next) = child {
-                child = next.next_sibling();
-                widgets.push(next);
             }
         }
         (
@@ -3832,14 +3843,13 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     fixture.counts.lock().unwrap().wave_hold_settings = true;
     native_click(&ui.window, &this.widgets.home_wave.settings);
     pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 1);
-    assert!(ui.window.visible_dialog().unwrap().close());
+    let close = descendants(wait_dialog("Загружаем настройки…"))
+        .find(|widget| widget.is::<gtk::Button>() && widget.has_css_class("close"))
+        .expect("native title bar close button");
+    native_click(&ui.window, &close);
     pump_until(|| ui.window.visible_dialog().is_none());
     native_click(&ui.window, &this.widgets.home_wave.settings);
-    pump_until(|| {
-        ui.window.visible_dialog().is_some_and(|dialog| {
-            dialog.is_mapped() && contains_text(dialog.upcast_ref(), "Загружаем настройки…")
-        })
-    });
+    wait_dialog("Загружаем настройки…");
     fixture.counts.lock().unwrap().wave_hold_settings = false;
     fixture.release_descriptor();
     let (group, play) = wait_tuning();
@@ -3885,6 +3895,7 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     pump_until(|| ui.window.visible_dialog().is_none());
     native_click(&ui.window, &this.widgets.home_wave.settings);
     pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 3);
+    wait_dialog("Загружаем настройки…");
     this.logout();
     fixture.release_descriptor();
     pump_until(|| ui.window.visible_dialog().is_none());
