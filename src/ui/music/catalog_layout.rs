@@ -888,6 +888,7 @@ impl Controller {
         // A pending search debounce must not subsequently navigate away from it.
         if !self.refreshing_detail.get() {
             self.entering_collection_detail();
+            self.requests.borrow_mut().invalidate(Operation::Detail);
         }
         self.detail_cache.set(None);
         self.widgets.cache_notice.set_revealed(false);
@@ -917,6 +918,10 @@ impl Controller {
     }
 
     pub(super) fn detail_header(self: &Rc<Self>, title: &str, subtitle: &str) {
+        let restore_back_focus =
+            self.widgets.detail.first_child().is_some_and(|child| {
+                child.widget_name() == "music-detail-back" && child.has_focus()
+            });
         clear_box(&self.widgets.detail);
         let origin = self.model.borrow().detail_origin.clone();
         let label = match origin.as_str() {
@@ -956,6 +961,9 @@ impl Controller {
         hero.append(&labels);
         self.widgets.detail.append(&hero);
         self.widgets.stack.set_visible_child_name("detail");
+        if restore_back_focus {
+            back.grab_focus();
+        }
     }
 
     pub(super) fn back_from_detail(self: &Rc<Self>) {

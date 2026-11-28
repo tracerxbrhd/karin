@@ -65,6 +65,11 @@ pub fn present_main_window(window: &adw::ApplicationWindow) {
 }
 
 impl MainWindow {
+    pub fn open_catalog_link(&self, link: crate::music::public_links::CatalogLink) {
+        self.stack.set_visible_child_name("home");
+        self.music.open_catalog_link(link);
+    }
+
     /// Connect the normal preference owner to the optional desktop integration.
     pub fn enable_tray_preferences(&self) {
         self.tray.attach_playback(self.music.mini_playback());
@@ -426,6 +431,7 @@ fn build_shell(
         Some("Скрывать активность в Discord"),
         Some("app.private-listening"),
     );
+    menu.append(Some("Открыть ссылку…"), Some("win.open-catalog-link"));
     menu.append(Some("Сочетания клавиш"), Some("win.shortcuts"));
     menu.append_section(None, &music_menu);
     if diagnostics_service.is_some() {
@@ -456,6 +462,7 @@ fn build_shell(
     home.set_margin_top(16);
     home.set_margin_bottom(16);
     let music = make_music(app, &window);
+    music.install_catalog_link_action(app, &window);
     let brand = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
         .can_shrink(true)

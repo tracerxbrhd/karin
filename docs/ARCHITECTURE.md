@@ -186,6 +186,17 @@ before restoring the previous primary section and scroll position. The
 navigation history is bounded and cleared on account teardown. The main header
 keeps its Back icon at compact widths and includes the label when space allows.
 
+The app menu and Ctrl+O accept public track and album links from
+`https://music.yandex.ru` and `https://music.yandex.com`. The explicit
+`karin --open-link URL` command and the desktop handler for
+`karin-music://catalog/` hand the same typed route to the running instance.
+The handler registers only the Karin scheme. Only the numeric catalog route
+survives parsing. Artist, playlist and redirect links require separate routes.
+Signed-out Karin keeps the latest request in memory and resolves it after
+normal account validation. An album-qualified track must appear in that
+album's catalog result. Opening a link changes the detail view. Playback
+starts when the user chooses Listen.
+
 The footer track opens Now Playing inside the same window. Its heading uses a
 native window handle and the desktop's window controls. Closing follows the
 existing window lifecycle, including the opt-in tray behavior. The regular

@@ -480,6 +480,37 @@ def focus_menu_item(items, target):
     raise AssertionError("Application menu target did not receive native focus")
 
 
+def enter_catalog_link(url):
+    key("ctrl+o")
+    entry = widget("Ссылка Яндекс Музыки")
+    wait(lambda: call(entry["ref"], ACCESS, "GetState")[0][0] & (1 << 12),
+         "catalog link entry focused")
+    typed(url)
+
+
+def exercise_catalog_links():
+    enter_catalog_link("https://unrelated.invalid/track/47")
+    widget("Поддерживаются ссылки на треки и альбомы.", "label")
+    assert not widget("Открыть", "button")["states"][0] & (1 << 24)
+    key("Escape")
+    wait(lambda: not find("Ссылка Яндекс Музыки"), "catalog link dialog closed")
+
+    enter_catalog_link("https://music.yandex.com/album/7/track/47?utm_source=fixture")
+    key("Return")
+    widget("Original lantern song", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "linked track started automatically"
+    capture("00c-linked-track")
+    key("alt+Left")
+    wait(lambda: not find("Original lantern song", "label"), "back from the linked track")
+
+    enter_catalog_link("karin-music://catalog/album/7")
+    key("Return")
+    widget("Original acceptance collection", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "linked album started automatically"
+    capture("00d-linked-album")
+    key("alt+Left")
+
+
 def exercise_welcome(window_id):
     heading = "Ваша музыка — в Karin"
     sign_in = "Войти через Яндекс"
@@ -500,7 +531,7 @@ def exercise_welcome(window_id):
     assert not find("Диагностика", "label")
     click(widget("Меню приложения"))
     items = application_menu_items()
-    assert len(items) == 6, "Signed-out menu must include the private listening action"
+    assert len(items) == 7, "Signed-out menu must include the private listening and link actions"
     assert not is_checked(private_menu_item(items))
     key("Escape")
 
@@ -531,8 +562,11 @@ try:
             ["gdbus", "wait", "--session", "--timeout=5", "org.a11y.atspi.Registry"],
             check=True,
         )
+    startup = ["--ui-fixture"] if args.welcome_only else [
+        "--application-fixture", "--open-link", "https://music.yandex.ru/track/46",
+    ]
     app = subprocess.Popen(
-        [str(binary), "--ui-fixture" if args.welcome_only else "--application-fixture"],
+        [str(binary), *startup],
         env={**env, "ADW_DEBUG_COLOR_SCHEME": f"prefer-{args.theme}"} if args.welcome_only else env,
         stdout=application_log.open("w"),
         stderr=subprocess.STDOUT,
@@ -562,11 +596,16 @@ try:
         print(json.dumps(record, ensure_ascii=False))
         raise SystemExit(0)
     widget("Моя коллекция", "toggle button")
+    widget("Original river song", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
+    key("alt+Left")
+    wait(lambda: not find("Original river song", "label"), "back from the startup track")
     capture("00-startup")
+    exercise_catalog_links()
     # Release metadata must reach the actual native About dialog, not just CLI.
     click(widget("Меню приложения"))
     menu_items = application_menu_items()
-    assert len(menu_items) == 9, "Unexpected application menu structure"
+    assert len(menu_items) == 10, "Unexpected application menu structure"
     assert all(item["name"] != "Диагностика" for item in menu_items)
     private = private_menu_item(menu_items)
     assert not is_checked(private)
@@ -605,6 +644,16 @@ try:
         lambda: log_contains("request=original-audio credential-free=true"),
         "real GStreamer source request",
     )
+    wait(lambda: media_property("PlaybackStatus") == "Playing", "MPRIS confirms playback")
+    playing = media_snapshot()
+    enter_catalog_link("https://music.yandex.ru/track/47")
+    key("Return")
+    widget("Original lantern song", "label")
+    after_link = media_snapshot()
+    for field in ("occurrence", "status", "volume", "previous", "next"):
+        assert after_link[field] == playing[field], f"linked track altered MPRIS {field}"
+    key("alt+Left")
+    widget("Мне нравится", "label")
     # Footer Lyrics is reached through an ordinary accessible button.
     lyrics = wait(
         lambda: next(
@@ -848,6 +897,8 @@ try:
         version=version,
         ordinary_executable=True,
         native_about_version_checked=True,
+        catalog_links_keyboard_activation_and_no_autoplay=True,
+        catalog_links_preserve_active_playback=True,
         remembered_consent_after_restart=True,
         theme=args.theme,
         style="system",

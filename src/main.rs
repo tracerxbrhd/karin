@@ -7,6 +7,7 @@ use std::{
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use karin::music::public_links::CatalogLink;
 use karin::{api::YandexApi, application::ConnectionService, audio, config, playback, ui};
 
 mod oauth_cli;
@@ -98,13 +99,30 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::from(2);
     }
     args.retain(|arg| arg != "--experimental-music");
+    let link_input = match args.as_slice() {
+        [flag, url] if flag == "--open-link" => Some((url.as_str(), 0)),
+        [fixture, flag, url] if fixture == "--application-fixture" && flag == "--open-link" => {
+            Some((url.as_str(), 1))
+        }
+        [url] if url.starts_with("https://") || url.starts_with("karin-music:") => {
+            Some((url.as_str(), 0))
+        }
+        _ => None,
+    };
+    let launch_uri = if let Some((url, keep)) = link_input {
+        let Some(link) = CatalogLink::parse(url) else {
+            eprintln!("Unsupported catalog link. Run karin --help.");
+            return glib::ExitCode::from(2);
+        };
+        args.truncate(keep);
+        Some(link.launch_uri())
+    } else {
+        None
+    };
     match args.as_slice() {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "Karin\n\nUsage: karin [--smoke-test | --ui-fixture | --application-fixture | --audio-self-test | --playback-self-test | --transition-diagnostic | --probe-service | --diagnostics | --oauth-diagnostic | --delivery-diagnostic | --artwork-diagnostic | --experimental-wave | --version]\n       karin --independent-auth login [--remember] | restore | logout\n\n--smoke-test          Verify GTK and local playback cleanup without network or sound\n--ui-fixture          Offline sign-in fixture for automated UI captures; never contacts OAuth\n--application-fixture Original local account/audio fixture; requires private XDG profile\n--audio-self-test     Process a synthetic signal through GStreamer fakesink\n--playback-self-test  Decode a generated local WAV through playbin; test controls and cleanup\n--probe-service       Make an anonymous availability request (network required)\n--diagnostics         Open developer diagnostics in a new Karin session (combine with --ui-fixture for offline developer captures)\n--oauth-diagnostic    Opt-in local PKCE experiment; private terminal and system browser required\n--independent-auth    Owner-local sign-in with a separate account store; terminal required\n--delivery-diagnostic Opt-in local delivery-info probe using this window's ordinary sign-in; no media request\n--artwork-diagnostic  Opt-in bounded image-stage categories in the ordinary app; no URLs or personal fields\n--experimental-wave   Deprecated no-op alias; My Wave is available in normal startup"
-            );
-            println!(
-                "--transition-diagnostic Measure two original tracks through local playbin/fakesink"
+                "Karin\n\nUsage: karin [--smoke-test | --ui-fixture | --application-fixture | --audio-self-test | --playback-self-test | --transition-diagnostic | --probe-service | --diagnostics | --oauth-diagnostic | --delivery-diagnostic | --artwork-diagnostic | --experimental-wave | --version]\n       karin --open-link URL\n       karin --independent-auth login [--remember] | restore | logout\n\n--open-link URL       Open a public Yandex Music track or album in Karin\n--smoke-test          Verify GTK and local playback cleanup without network or sound\n--ui-fixture          Offline sign-in fixture for automated UI captures; never contacts OAuth\n--application-fixture Original local account/audio fixture; requires private XDG profile\n--audio-self-test     Process a synthetic signal through GStreamer fakesink\n--playback-self-test  Decode a generated local WAV through playbin; test controls and cleanup\n--transition-diagnostic Measure two original tracks through local playbin/fakesink\n--probe-service       Make an anonymous availability request (network required)\n--diagnostics         Open developer diagnostics in a new Karin session (combine with --ui-fixture for offline developer captures)\n--oauth-diagnostic    Opt-in local PKCE experiment; private terminal and system browser required\n--independent-auth    Owner-local sign-in with a separate account store; terminal required\n--delivery-diagnostic Opt-in local delivery-info probe using this window's ordinary sign-in; no media request\n--artwork-diagnostic  Opt-in bounded image-stage categories in the ordinary app; no URLs or personal fields\n--experimental-wave   Deprecated no-op alias; My Wave is available in normal startup"
             );
             if cfg!(feature = "experimental-device-auth") {
                 println!(
@@ -225,11 +243,14 @@ fn main() -> glib::ExitCode {
     let smoke_passed = Rc::new(Cell::new(false));
     let app = adw::Application::builder()
         .application_id(config::APP_ID)
-        .flags(if offline_auth || application_fixture {
-            gio::ApplicationFlags::NON_UNIQUE
-        } else {
-            gio::ApplicationFlags::FLAGS_NONE
-        })
+        .flags(
+            gio::ApplicationFlags::HANDLES_OPEN
+                | if offline_auth || application_fixture {
+                    gio::ApplicationFlags::NON_UNIQUE
+                } else {
+                    gio::ApplicationFlags::FLAGS_NONE
+                },
+        )
         .build();
     let quit = gio::SimpleAction::new("quit", None);
     let weak_app = app.downgrade();
@@ -280,6 +301,20 @@ fn main() -> glib::ExitCode {
     // Music signal handlers keep weak controller references. Retain the normal
     // window/controller until close, just as the smoke future retains its UI.
     let normal_window = Rc::new(RefCell::new(None::<ui::MainWindow>));
+    let open_window = normal_window.clone();
+    app.connect_open(move |app, files, _| {
+        let Some(link) = files
+            .iter()
+            .rev()
+            .find_map(|file| CatalogLink::parse(&file.uri()))
+        else {
+            return;
+        };
+        app.activate();
+        if let Some(ui) = open_window.borrow().as_ref() {
+            ui.open_catalog_link(link);
+        }
+    });
     app.connect_activate(move |app| {
         if let Some(ui) = normal_window
             .borrow()
@@ -406,7 +441,11 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::from(2);
         }
     }
-    let code = app.run_with_args(&["karin"]);
+    let code = if let Some(uri) = launch_uri {
+        app.run_with_args(&["karin", &uri])
+    } else {
+        app.run_with_args(&["karin"])
+    };
     drop(app);
     karin::finish_restart(code == glib::ExitCode::SUCCESS);
     if smoke && !smoke_passed.get() {

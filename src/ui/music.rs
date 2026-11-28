@@ -33,6 +33,7 @@ mod navigation;
 mod navigation_tests;
 mod now_playing;
 mod now_playing_host;
+mod open_catalog_link;
 mod persistence;
 mod playback_restore;
 mod player;
@@ -87,7 +88,10 @@ use crate::auth::BrowserMode;
 use crate::{
     artwork::{ArtworkLoader, CoverArt},
     auth::{AuthAttempt, AuthError, AuthProvider},
-    music::{Album, Artist, MusicError, MusicService, Page, Playlist, SearchKind, Track},
+    music::{
+        Album, Artist, MusicError, MusicService, Page, Playlist, SearchKind, Track,
+        public_links::CatalogLink,
+    },
     queue::{ContextKind, MusicQueue, PlaybackContext},
     session::AccessToken,
 };
@@ -236,6 +240,7 @@ struct Controller {
     info_host: RefCell<Option<workspace::InfoHost>>,
     info_observed: RefCell<Option<workspace::CurrentOccurrence>>,
     info_target_epoch: Cell<u64>,
+    pending_catalog_link: Cell<Option<CatalogLink>>,
     panel_mode: Cell<workspace::PanelMode>,
     catalog_rows: RefCell<catalog_layout::CatalogRows>,
     current_art_cover: RefCell<Option<Option<CoverArt>>>,
@@ -811,6 +816,7 @@ impl MusicPane {
             info_host: RefCell::new(None),
             info_observed: RefCell::new(None),
             info_target_epoch: Cell::new(0),
+            pending_catalog_link: Cell::new(None),
             panel_mode: Cell::new(workspace::PanelMode::Closed),
             catalog_rows: RefCell::new(catalog_layout::CatalogRows::default()),
             current_art_cover: RefCell::new(None),
@@ -1457,6 +1463,7 @@ impl Controller {
     }
 
     fn logout(self: &Rc<Self>) {
+        self.pending_catalog_link.set(None);
         self.dismiss_delivery_probe();
         self.retire_playlist_management();
         self.clear_cache_presence();

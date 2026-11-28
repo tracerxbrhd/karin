@@ -557,6 +557,9 @@ impl Controller {
                     this.dismiss_login();
                     this.render_controls();
                     this.load_initial_library();
+                    if let Some(link) = this.pending_catalog_link.take() {
+                        this.open_catalog_link(link);
+                    }
                 }
                 Err(error) => {
                     this.session_validation_failed(error);
