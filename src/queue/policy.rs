@@ -153,17 +153,7 @@ impl OrderPolicy {
     }
     pub(super) fn next(&mut self, items: &[Track], current: usize) -> Option<usize> {
         if !self.shuffle {
-            let next = items
-                .iter()
-                .enumerate()
-                .skip(current.saturating_add(1))
-                .find(|(_, track)| track.available)
-                .map(|(index, _)| index)
-                .or_else(|| {
-                    (self.repeat == RepeatMode::Queue)
-                        .then(|| items.iter().position(|track| track.available))
-                        .flatten()
-                })?;
+            let next = self.known_next(items, current)?;
             self.record(next);
             return Some(next);
         }
@@ -190,6 +180,29 @@ impl OrderPolicy {
         self.remaining.remove(0);
         self.record(next);
         Some(next)
+    }
+    pub(super) fn known_next(&self, items: &[Track], current: usize) -> Option<usize> {
+        if !self.shuffle {
+            return items
+                .iter()
+                .enumerate()
+                .skip(current.saturating_add(1))
+                .find(|(_, track)| track.available)
+                .map(|(index, _)| index)
+                .or_else(|| {
+                    (self.repeat == RepeatMode::Queue)
+                        .then(|| items.iter().position(|track| track.available))
+                        .flatten()
+                });
+        }
+        self.forward_history(items)
+            .map(|(_, index)| index)
+            .or_else(|| {
+                self.remaining
+                    .iter()
+                    .copied()
+                    .find(|index| items.get(*index).is_some_and(|track| track.available))
+            })
     }
     pub(super) fn previous_index(&self, items: &[Track], current: usize) -> Option<usize> {
         if self.shuffle {

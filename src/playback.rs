@@ -32,6 +32,7 @@ mod cache_tests;
 mod remote;
 #[cfg(test)]
 mod remote_tests;
+mod renderer;
 mod transitions;
 
 pub use transitions::{TransitionDiagnosticError, TransitionReport, run_transition_diagnostic};
@@ -104,6 +105,9 @@ pub struct PlaybackSnapshot {
     /// Target of that successful native seek, not an extrapolated clock value.
     /// Retained across stop/prepare; compare both serial and source generation.
     pub seek_position: Option<Duration>,
+    /// Successor selected by the output clock, within this controller only.
+    pub(crate) handoff: Option<u64>,
+    pub(crate) transitions_active: bool,
 }
 
 impl Default for PlaybackSnapshot {
@@ -123,6 +127,8 @@ impl Default for PlaybackSnapshot {
             source_revision: 0,
             seek_serial: 0,
             seek_position: None,
+            handoff: None,
+            transitions_active: false,
         }
     }
 }
@@ -296,7 +302,6 @@ impl PlaybackSource {
         self
     }
 
-    #[cfg(test)]
     pub(crate) fn is_cached(&self) -> bool {
         self.cached_file.is_some()
     }
@@ -509,14 +514,15 @@ fn checked_remote_url(uri: &str) -> Result<Url, PlaybackError> {
 }
 
 enum Command {
-    Prepare(PlaybackSource),
+    Prepare(PlaybackSource, Option<Duration>),
     Play,
     Pause,
     Resume,
     Stop,
     Volume(f64),
-    Seek(Duration),
+    Seek(Duration, Option<u64>),
     Renew(PlaybackSource, Option<Duration>, bool),
+    Stage(u64, renderer::Staged),
     #[cfg(test)]
     AdvanceSourceAge(Duration),
     #[cfg(test)]
@@ -621,7 +627,31 @@ impl PlaybackController {
     }
 
     pub fn prepare(&self, source: PlaybackSource) -> Result<(), PlaybackError> {
-        self.send(Command::Prepare(source))
+        self.send(Command::Prepare(source, None))
+    }
+
+    pub(crate) fn prepare_transitions(
+        &self,
+        source: PlaybackSource,
+        overlap: Duration,
+    ) -> Result<(), PlaybackError> {
+        self.send(Command::Prepare(
+            source,
+            Some(overlap.min(Duration::from_secs(8))),
+        ))
+    }
+
+    pub(crate) fn stage_transition(
+        &self,
+        generation: u64,
+        id: u64,
+        source: PlaybackSource,
+        valid: Arc<AtomicBool>,
+    ) -> Result<(), PlaybackError> {
+        self.send(Command::Stage(
+            generation,
+            renderer::Staged { id, source, valid },
+        ))
     }
 
     pub fn play(&self) -> Result<(), PlaybackError> {
@@ -648,11 +678,23 @@ impl PlaybackController {
     }
 
     pub fn seek(&self, position: Duration) -> Result<(), PlaybackError> {
+        self.send_seek(position, None)
+    }
+
+    pub(crate) fn seek_generation(
+        &self,
+        position: Duration,
+        generation: u64,
+    ) -> Result<(), PlaybackError> {
+        self.send_seek(position, Some(generation))
+    }
+
+    fn send_seek(&self, position: Duration, generation: Option<u64>) -> Result<(), PlaybackError> {
         // GStreamer ClockTime reserves u64::MAX and seeks use signed offsets.
         if position.as_nanos() > i64::MAX as u128 {
             return Err(PlaybackError::InvalidSeek);
         }
-        self.send(Command::Seek(position))
+        self.send(Command::Seek(position, generation))
     }
 
     /// Cancels queued work immediately; poll `worker_running` for cleanup.
@@ -712,6 +754,8 @@ struct Worker {
     shared: Arc<Shared>,
     source: Option<PlaybackSource>,
     pipeline: Option<ActivePipeline>,
+    renderer: Option<renderer::Renderer>,
+    overlap: Option<Duration>,
     pending: Option<Pending>,
     playing: PlayingClock,
     restore: Option<SourceRestore>,
@@ -733,6 +777,7 @@ impl Drop for WorkerLifecycle {
             snapshot.state = PlaybackState::Error;
             snapshot.source_kind = PlaybackSourceKind::None;
             snapshot.source_expired = false;
+            snapshot.transitions_active = false;
             snapshot.last_error = Some(PlaybackError::WorkerUnavailable);
             snapshot.seekable = false;
             snapshot.worker_running = false;
@@ -800,6 +845,8 @@ impl Worker {
             shared,
             source: None,
             pipeline: None,
+            renderer: None,
+            overlap: None,
             pending: None,
             playing: PlayingClock::default(),
             restore: None,
@@ -836,11 +883,13 @@ impl Worker {
         worker.account_playing(false);
         worker.pending = None;
         worker.pipeline = None;
+        worker.renderer = None;
         worker.source = None;
         let mut snapshot = worker.shared.snapshot();
         snapshot.state = PlaybackState::Stopped;
         snapshot.source_kind = PlaybackSourceKind::None;
         snapshot.source_expired = false;
+        snapshot.transitions_active = false;
         snapshot.seekable = false;
         snapshot.worker_running = false;
     }
@@ -848,9 +897,11 @@ impl Worker {
     fn command(&mut self, command: Command) {
         let result =
             match command {
-                Command::Prepare(source) => {
+                Command::Prepare(source, overlap) => {
                     self.account_playing(false);
                     self.pipeline = None;
+                    self.renderer = None;
+                    self.overlap = overlap;
                     self.pending = None;
                     self.source = Some(source);
                     self.playing = PlayingClock::default();
@@ -872,6 +923,8 @@ impl Worker {
                         snapshot.duration = None;
                         snapshot.seekable = false;
                         snapshot.last_error = None;
+                        snapshot.handoff = None;
+                        snapshot.transitions_active = false;
                     }
                     self.start_pipeline(PlaybackState::Ready)
                 }
@@ -928,6 +981,7 @@ impl Worker {
                     self.pending = None;
                     self.restore = None;
                     self.pipeline = None;
+                    self.renderer = None;
                     if self.source.as_ref().is_some_and(|source| {
                         source.remote.is_some() || source.cached_file.is_some()
                     }) {
@@ -940,11 +994,15 @@ impl Worker {
                     snapshot.position = Some(Duration::ZERO);
                     snapshot.seekable = false;
                     snapshot.last_error = None;
+                    snapshot.transitions_active = false;
                     Ok(())
                 }
                 Command::Volume(volume) => {
                     if let Some(pipeline) = &self.pipeline {
                         pipeline.element.set_property("volume", volume);
+                    }
+                    if let Some(renderer) = &self.renderer {
+                        renderer.volume(volume);
                     }
                     let mut snapshot = self.shared.snapshot();
                     snapshot.volume = volume;
@@ -953,7 +1011,12 @@ impl Worker {
                     }
                     Ok(())
                 }
-                Command::Seek(position) => {
+                Command::Seek(position, generation) => {
+                    if generation
+                        .is_some_and(|generation| generation != self.shared.snapshot().generation)
+                    {
+                        return;
+                    }
                     if let Some(restore) = &mut self.restore {
                         restore.position = Some(position);
                         restore.user_seek = true;
@@ -967,6 +1030,8 @@ impl Worker {
                     }
                     self.account_playing(false);
                     self.pipeline = None;
+                    self.renderer = None;
+                    self.overlap = None;
                     self.pending = None;
                     self.source = Some(source);
                     self.source_played = false;
@@ -987,9 +1052,19 @@ impl Worker {
                         // a completed renewal while playbin is being rebuilt.
                         snapshot.state = PlaybackState::Loading;
                         snapshot.source_expired = false;
+                        snapshot.transitions_active = false;
                         snapshot.last_error = None;
                     }
                     self.start_pipeline(PlaybackState::Ready)
+                }
+                Command::Stage(generation, staged) => {
+                    let active_generation = self.shared.snapshot().generation;
+                    if generation == active_generation
+                        && let Some(renderer) = &mut self.renderer
+                    {
+                        renderer.stage(staged);
+                    }
+                    Ok(())
                 }
                 #[cfg(test)]
                 Command::AdvanceSourceAge(age) => {
@@ -1022,6 +1097,7 @@ impl Worker {
 
     fn start_pipeline(&mut self, result: PlaybackState) -> Result<(), PlaybackError> {
         self.pipeline = None;
+        self.renderer = None;
         self.pending = None;
         // A queued cached result can be retired between GTK admission and
         // this worker. Use an already admitted fallback, or ask the ordinary
@@ -1039,6 +1115,33 @@ impl Worker {
         if source.remote.is_some() || source.cached_file.is_some() {
             gst::log::set_threshold_from_string("0", true);
             gst::log::remove_default_log_function();
+        }
+        let target = if result == PlaybackState::Playing {
+            gst::State::Playing
+        } else {
+            gst::State::Paused
+        };
+        let volume = self.shared.snapshot().volume;
+        if let Some(overlap) = self.overlap
+            && (source.is_cached() || cfg!(test) && source.remote.is_none())
+            && let Ok(renderer) =
+                renderer::Renderer::new(source.clone(), self.output, volume, overlap)
+            && renderer.transition(target).is_ok()
+        {
+            self.renderer = Some(renderer);
+            let mut snapshot = self.shared.snapshot();
+            snapshot.transitions_active = true;
+            snapshot.source_kind = if source.is_cached() {
+                PlaybackSourceKind::CachedFile
+            } else {
+                PlaybackSourceKind::LocalFile
+            };
+            self.pending = Some(Pending {
+                target,
+                result,
+                started: Instant::now(),
+            });
+            return Ok(());
         }
         let uri = if let Some(remote) = &source.remote {
             if remote.is_expired() {
@@ -1066,7 +1169,6 @@ impl Worker {
             None
         };
         element.set_property("uri", uri.as_str());
-        let volume = self.shared.snapshot().volume;
         element.set_property("volume", volume);
         if self.output == PlaybackOutput::Fakesink {
             let sink = gst::ElementFactory::make("fakesink")
@@ -1094,11 +1196,6 @@ impl Worker {
             transport_refused,
         });
         self.shared.snapshot().source_kind = source_kind;
-        let target = if result == PlaybackState::Playing {
-            gst::State::Playing
-        } else {
-            gst::State::Paused
-        };
         self.transition(target, result)
     }
 
@@ -1110,32 +1207,36 @@ impl Worker {
         // Stop counting before potentially blocking native transition work;
         // resume only after a poll confirms the requested Playing state.
         self.account_playing(false);
-        let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
         self.pending = Some(Pending {
             target,
             result,
             started: Instant::now(),
         });
-        if pipeline.element.set_state(target).is_err() {
-            if let Some(refused) = &pipeline.transport_refused {
-                if refused.load(Ordering::Acquire) {
-                    return Err(self.transport_refusal_error());
-                }
-                // A synchronous native refusal can post its structured error
-                // before set_state returns. Retain only a documented numeric
-                // HTTP status before dropping that failed pipeline.
-                for _ in 0..64 {
-                    let Some(message) = pipeline.bus.pop() else {
-                        break;
-                    };
-                    if let gst::MessageView::Error(error) = message.view()
-                        && let Some(status) = remote::error_http_status(error)
-                    {
-                        return Err(PlaybackError::RemoteHttp(status));
+        if let Some(renderer) = &self.renderer {
+            renderer.transition(target)?;
+        } else {
+            let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
+            if pipeline.element.set_state(target).is_err() {
+                if let Some(refused) = &pipeline.transport_refused {
+                    if refused.load(Ordering::Acquire) {
+                        return Err(self.transport_refusal_error());
+                    }
+                    // A synchronous native refusal can post its structured error
+                    // before set_state returns. Retain only a documented numeric
+                    // HTTP status before dropping that failed pipeline.
+                    for _ in 0..64 {
+                        let Some(message) = pipeline.bus.pop() else {
+                            break;
+                        };
+                        if let gst::MessageView::Error(error) = message.view()
+                            && let Some(status) = remote::error_http_status(error)
+                        {
+                            return Err(PlaybackError::RemoteHttp(status));
+                        }
                     }
                 }
+                return Err(PlaybackError::StateChange);
             }
-            return Err(PlaybackError::StateChange);
         }
         let mut snapshot = self.shared.snapshot();
         snapshot.state = PlaybackState::Loading;
@@ -1177,14 +1278,29 @@ impl Worker {
             return Err(PlaybackError::InvalidSeek);
         }
         self.account_playing(false);
-        let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
-        pipeline
-            .element
-            .seek_simple(
-                gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
-                gst::ClockTime::from_nseconds(position.as_nanos() as u64),
-            )
-            .map_err(|_| PlaybackError::SeekFailed)?;
+        if let Some(renderer) = &mut self.renderer {
+            let target = if snapshot.state == PlaybackState::Playing {
+                gst::State::Playing
+            } else {
+                gst::State::Paused
+            };
+            renderer.seek(position, snapshot.playing_time, target)?;
+            self.pending = Some(Pending {
+                target,
+                result: snapshot.state,
+                started: Instant::now(),
+            });
+            self.shared.snapshot().state = PlaybackState::Loading;
+        } else {
+            let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
+            pipeline
+                .element
+                .seek_simple(
+                    gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+                    gst::ClockTime::from_nseconds(position.as_nanos() as u64),
+                )
+                .map_err(|_| PlaybackError::SeekFailed)?;
+        }
         // Observation only: publish after the existing native seek has accepted
         // the command. Do not infer completion from queue admission or from an
         // old clock value which happens to be near the requested position.
@@ -1204,6 +1320,10 @@ impl Worker {
             let mut snapshot = self.shared.snapshot();
             snapshot.source_expired =
                 expired || snapshot.last_error == Some(PlaybackError::SourceExpired);
+        }
+        if self.renderer.is_some() {
+            self.poll_renderer();
+            return;
         }
         let mut eos = false;
         let mut failure = None;
@@ -1266,23 +1386,7 @@ impl Worker {
             return;
         }
         if eos {
-            self.account_playing(false);
-            self.pending = None;
-            self.restore = None;
-            self.pipeline = None;
-            if self
-                .source
-                .as_ref()
-                .is_some_and(|source| source.remote.is_some() || source.cached_file.is_some())
-            {
-                self.source = None;
-            }
-            let mut snapshot = self.shared.snapshot();
-            snapshot.state = PlaybackState::Ended;
-            snapshot.source_kind = PlaybackSourceKind::None;
-            snapshot.source_expired = false;
-            snapshot.position = snapshot.duration;
-            snapshot.seekable = false;
+            self.finish_eos();
             return;
         }
         let Some(pipeline) = &self.pipeline else {
@@ -1370,13 +1474,103 @@ impl Worker {
         }
     }
 
+    fn poll_renderer(&mut self) {
+        let observation = match self.renderer.as_mut().expect("active renderer").poll() {
+            Ok(observation) => observation,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        let mut snapshot = self.shared.snapshot();
+        if let Some(pending) = &self.pending {
+            if observation.state == pending.target {
+                snapshot.state = pending.result;
+                self.pending = None;
+            } else if pending.started.elapsed() > TRANSITION_TIMEOUT {
+                drop(snapshot);
+                self.fail(PlaybackError::Timeout);
+                return;
+            }
+        }
+        if let Some(handoff) = observation.handoff {
+            self.source = Some(handoff.source);
+            snapshot.handoff = Some(handoff.id);
+            snapshot.generation += 1;
+            snapshot.source_revision = snapshot.source_revision.saturating_add(1);
+            snapshot.source_expired = false;
+            snapshot.last_error = None;
+            snapshot.duration = None;
+            self.source_played = false;
+        }
+        let playing = snapshot.state == PlaybackState::Playing;
+        let cache_hit = playing
+            && !self.source_played
+            && snapshot.source_kind == PlaybackSourceKind::CachedFile;
+        self.source_played |= playing;
+        snapshot.position = Some(observation.position);
+        snapshot.duration = observation.duration.or(snapshot.duration);
+        snapshot.playing_time = observation.playing;
+        snapshot.seekable = observation.seekable;
+        drop(snapshot);
+        if cache_hit {
+            crate::audio_cache::diagnostic::report(
+                crate::audio_cache::diagnostic::Event::Hit,
+                crate::audio_cache::diagnostic::Cause::Validated,
+            );
+        }
+        if observation.ended {
+            self.finish_eos();
+        }
+    }
+
+    fn finish_eos(&mut self) {
+        self.account_playing(false);
+        self.pending = None;
+        self.restore = None;
+        self.pipeline = None;
+        self.renderer = None;
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|source| source.remote.is_some() || source.cached_file.is_some())
+        {
+            self.source = None;
+        }
+        let mut snapshot = self.shared.snapshot();
+        snapshot.state = PlaybackState::Ended;
+        snapshot.source_kind = PlaybackSourceKind::None;
+        snapshot.source_expired = false;
+        snapshot.position = snapshot.duration;
+        snapshot.seekable = false;
+        snapshot.transitions_active = false;
+    }
+
     fn account_playing(&mut self, playing: bool) {
+        if self.renderer.is_some() {
+            return;
+        }
         self.playing.observe(playing, Instant::now());
         self.shared.snapshot().playing_time = self.playing.total;
     }
 
     fn fail(&mut self, mut error: PlaybackError) {
         self.account_playing(false);
+        let had_renderer = self.renderer.take().is_some();
+        if had_renderer {
+            self.shared.snapshot().transitions_active = false;
+        }
+        if had_renderer && !self.source_played {
+            self.overlap = None;
+            let desired = self
+                .pending
+                .as_ref()
+                .map_or(PlaybackState::Ready, |pending| pending.result);
+            match self.start_pipeline(desired) {
+                Ok(()) => return,
+                Err(failure) => error = failure,
+            }
+        }
         if error == PlaybackError::SourceExpired
             && self.shared.snapshot().state == PlaybackState::Paused
         {
@@ -1445,6 +1639,7 @@ impl Worker {
         snapshot.last_error = Some(error);
         snapshot.source_expired = error == PlaybackError::SourceExpired;
         snapshot.seekable = false;
+        snapshot.transitions_active = false;
     }
 }
 
@@ -1779,6 +1974,99 @@ mod tests {
     }
 
     #[test]
+    fn clocked_crossfade_pause_defers_handoff_and_preserves_the_playing_intro() {
+        let first = DiagnosticMedia::create(Duration::from_millis(1600)).unwrap();
+        let next = DiagnosticMedia::create(Duration::from_millis(1700)).unwrap();
+        let controller = controller();
+        controller
+            .prepare_transitions(first.source(), Duration::from_millis(500))
+            .unwrap();
+        let ready = wait_for(&controller, |s| s.state == PlaybackState::Ready).unwrap();
+        assert!(ready.transitions_active);
+        controller
+            .stage_transition(
+                ready.generation,
+                11,
+                next.source(),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap();
+        controller.play().unwrap();
+        wait_for(&controller, |s| {
+            s.state == PlaybackState::Playing
+                && s.position.is_some_and(|p| p >= Duration::from_millis(1200))
+        })
+        .unwrap();
+        controller.pause().unwrap();
+        let paused = wait_for(&controller, |s| s.state == PlaybackState::Paused).unwrap();
+        assert_eq!(paused.handoff, None);
+        thread::sleep(Duration::from_millis(130));
+        assert_eq!(controller.snapshot().position, paused.position);
+        assert_eq!(controller.snapshot().playing_time, paused.playing_time);
+        controller.resume().unwrap();
+        let active = wait_for(&controller, |s| s.handoff == Some(11)).unwrap();
+        assert_eq!(active.generation, ready.generation + 1);
+        assert!(active.position.unwrap() >= Duration::from_millis(499));
+        assert_eq!(active.position, Some(active.playing_time));
+        let final_state = wait_for(&controller, |s| s.state == PlaybackState::Ended).unwrap();
+        assert_eq!(final_state.handoff, Some(11));
+        shutdown(&controller);
+    }
+
+    #[test]
+    fn seek_and_withdrawal_retire_staged_generations_without_advancing() {
+        let first = DiagnosticMedia::create(Duration::from_millis(1200)).unwrap();
+        let next = DiagnosticMedia::create(Duration::from_millis(820)).unwrap();
+        let controller = controller();
+        controller
+            .prepare_transitions(first.source(), Duration::ZERO)
+            .unwrap();
+        let ready = wait_for(&controller, |s| {
+            s.state == PlaybackState::Ready && s.seekable
+        })
+        .unwrap();
+        let withdrawn = Arc::new(AtomicBool::new(true));
+        controller
+            .stage_transition(ready.generation, 12, next.source(), withdrawn.clone())
+            .unwrap();
+        controller.play().unwrap();
+        wait_for(&controller, |s| {
+            s.playing_time >= Duration::from_millis(120)
+        })
+        .unwrap();
+        withdrawn.store(false, Ordering::Release);
+        let seek_to = Duration::from_millis(530);
+        controller
+            .seek_generation(seek_to, ready.generation)
+            .unwrap();
+        wait_for(&controller, |s| {
+            s.seek_position == Some(seek_to) && s.state == PlaybackState::Playing
+        })
+        .unwrap();
+        let replacement = Arc::new(AtomicBool::new(true));
+        controller
+            .stage_transition(ready.generation, 13, next.source(), replacement.clone())
+            .unwrap();
+        // Cache/queue/account cancellation may withdraw the replacement
+        // before native output claims it.
+        replacement.store(false, Ordering::Release);
+        controller
+            .stage_transition(
+                ready.generation + 1,
+                14,
+                next.source(),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .unwrap();
+        let ended = wait_for(&controller, |s| s.state == PlaybackState::Ended).unwrap();
+        assert_eq!(ended.generation, ready.generation);
+        assert_eq!(ended.handoff, None);
+        assert_eq!(ended.seek_serial, ready.seek_serial + 1);
+        assert!(ended.playing_time < Duration::from_millis(1100));
+        shutdown(&controller);
+    }
+
+    #[test]
     fn clocked_media_progresses_pauses_seeks_and_reaches_eos() {
         let media = DiagnosticMedia::create(Duration::from_millis(1100)).unwrap();
         let controller = controller();
@@ -2080,6 +2368,8 @@ mod tests {
         let mut worker = Worker {
             output: PlaybackOutput::Fakesink,
             shared: shared.clone(),
+            overlap: None,
+            renderer: None,
             playing: PlayingClock::default(),
             restore: None,
             source_played: false,

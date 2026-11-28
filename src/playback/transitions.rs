@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Measure a staged URI change with the same GStreamer element used by Karin.
+//! Measure a staged URI change and the production renderer's PCM output.
 //! All inputs are original local signals. No provider or application state is used.
 
 use std::{
@@ -7,15 +7,19 @@ use std::{
     fs::{self, File},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    thread,
+    time::{Duration, Instant},
 };
 
 use gst::prelude::*;
 use gstreamer as gst;
 use thiserror::Error;
 
-use super::{DIAGNOSTIC_WAV_RATE, DiagnosticMedia, TRANSITION_TIMEOUT};
+use super::{
+    DIAGNOSTIC_WAV_RATE, DiagnosticMedia, PlaybackOutput, PlaybackSource, TRANSITION_TIMEOUT,
+    renderer::{Renderer, Staged},
+};
 
 const MP3_RATE: u32 = 44_100;
 const MP3_SOURCE_FRAMES: [u64; 2] = [12_000, 15_600];
@@ -43,6 +47,7 @@ pub enum TransitionDiagnosticError {
 pub struct TransitionReport {
     version: gst::glib::GString,
     cases: [Measurement; 3],
+    renderer_frames: [usize; 3],
 }
 
 impl fmt::Display for TransitionReport {
@@ -65,6 +70,12 @@ impl fmt::Display for TransitionReport {
                 case.overlaps,
             )?;
         }
+        let [gapless, crossfade, mixed] = self.renderer_frames;
+        writeln!(
+            formatter,
+            "Production renderer at {MP3_RATE} Hz: tagged gapless {gapless} PCM frames, tagged crossfade {crossfade} PCM frames ({}-frame overlap), gapless with one untagged input {mixed} PCM frames. All output timestamps are contiguous and the fade matches complementary per-frame gains.",
+            gapless - crossfade
+        )?;
         formatter.write_str("Frame counts and sink timestamps describe these fixtures and this decoder. The diagnostic does not use Yandex Music or physical audio output.")
     }
 }
@@ -300,6 +311,114 @@ fn without_trim_metadata(bytes: &[u8]) -> Result<Vec<u8>, TransitionDiagnosticEr
     Ok(untagged)
 }
 
+#[derive(Default)]
+struct OutputProbe {
+    frames: Vec<[f32; 2]>,
+    continuous: bool,
+}
+
+fn render(
+    first: &Path,
+    next: &Path,
+    overlap: Duration,
+) -> Result<Vec<[f32; 2]>, TransitionDiagnosticError> {
+    use TransitionDiagnosticError as Error;
+    let source = |path| PlaybackSource::local_file(path).map_err(|_| Error::Fixture);
+    let mut renderer = Renderer::new(source(first)?, PlaybackOutput::Fakesink, 1.0, overlap)
+        .map_err(|_| Error::Initialization)?;
+    let captured = Arc::new(Mutex::new(OutputProbe {
+        frames: Vec::new(),
+        continuous: true,
+    }));
+    let pad = renderer.fakesink_pad().ok_or(Error::Initialization)?;
+    let seen = captured.clone();
+    pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        if let Some(buffer) = info.buffer() {
+            let mut probe = seen.lock().expect("fixture sink probe");
+            let pts = (probe.frames.len() as u64 * 1_000_000_000) / u64::from(MP3_RATE);
+            probe.continuous &= buffer.pts().is_some_and(|time| time.nseconds() == pts);
+            if let Ok(map) = buffer.map_readable() {
+                probe
+                    .frames
+                    .extend(map.as_slice().as_chunks::<8>().0.iter().map(|bytes| {
+                        [
+                            f32::from_ne_bytes(
+                                bytes[..4].try_into().expect("fixture left channel"),
+                            ),
+                            f32::from_ne_bytes(
+                                bytes[4..].try_into().expect("fixture right channel"),
+                            ),
+                        ]
+                    }));
+            }
+        }
+        gst::PadProbeReturn::Ok
+    })
+    .ok_or(Error::Initialization)?;
+    renderer.stage(Staged {
+        id: 1,
+        source: source(next)?,
+        valid: Arc::new(AtomicBool::new(true)),
+    });
+    renderer
+        .transition(gst::State::Playing)
+        .map_err(|_| Error::Playback)?;
+    let deadline = Instant::now() + TRANSITION_TIMEOUT;
+    let mut handoff = false;
+    loop {
+        let status = renderer.poll().map_err(|_| Error::Playback)?;
+        handoff |= status.handoff.is_some_and(|event| event.id == 1);
+        if status.ended {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    drop(renderer);
+    let mut probe = captured.lock().expect("fixture sink probe");
+    if !handoff || !probe.continuous {
+        return Err(Error::Incomplete);
+    }
+    Ok(std::mem::take(&mut probe.frames))
+}
+
+fn measure_renderer(first: &Path, next: &Path) -> Result<[usize; 2], TransitionDiagnosticError> {
+    use TransitionDiagnosticError as Error;
+    const FADE_MS: u32 = 100;
+    let gapless = render(first, next, Duration::ZERO)?;
+    let crossfade = render(first, next, Duration::from_millis(FADE_MS.into()))?;
+    let count = (MP3_RATE * FADE_MS / 1000) as usize;
+    let [first_count, next_count] = MP3_SOURCE_FRAMES.map(|frames| frames as usize);
+    let fade_from = first_count - count;
+    if gapless.len() != first_count + next_count || crossfade.len() != gapless.len() - count {
+        return Err(Error::Incomplete);
+    }
+    let same = |rendered: [f32; 2], reference: [f32; 2]| {
+        rendered.iter().zip(reference).all(|(&sample, target)| {
+            sample.is_finite() && sample.abs() <= 1.0 && (sample - target).abs() <= 1.0e-6
+        })
+    };
+    for (i, frame) in crossfade.iter().copied().enumerate() {
+        let reference = if i < fade_from {
+            gapless[i]
+        } else if i >= first_count {
+            gapless[i + count]
+        } else {
+            let gain = (i - fade_from + 1) as f32 / (count + 1) as f32;
+            std::array::from_fn(|channel| {
+                gapless[i][channel].clamp(-1.0, 1.0) * (1.0 - gain)
+                    + gapless[i + count][channel].clamp(-1.0, 1.0) * gain
+            })
+        };
+        if !same(frame, reference) {
+            return Err(Error::Incomplete);
+        }
+    }
+    Ok([gapless.len(), crossfade.len()])
+}
+
 /// Run the bounded local probe outside of GTK and without requesting a sound device.
 pub fn run_transition_diagnostic() -> Result<TransitionReport, TransitionDiagnosticError> {
     use TransitionDiagnosticError as Error;
@@ -315,28 +434,32 @@ pub fn run_transition_diagnostic() -> Result<TransitionReport, TransitionDiagnos
         [&first.source.path, &next.source.path],
     )?;
     let [first, next] = MP3_FIXTURES;
-    let tagged = {
-        let (first, next) = (TemporaryMp3::create(first)?, TemporaryMp3::create(next)?);
-        measure(
-            "MP3 with LAME trim metadata",
-            MP3_RATE,
-            MP3_SOURCE_FRAMES,
-            [&first.0, &next.0],
-        )?
-    };
+    let (first_tagged, next_tagged) = (TemporaryMp3::create(first)?, TemporaryMp3::create(next)?);
+    let tagged = measure(
+        "MP3 with LAME trim metadata",
+        MP3_RATE,
+        MP3_SOURCE_FRAMES,
+        [&first_tagged.0, &next_tagged.0],
+    )?;
+    let [gapless, crossfade] = measure_renderer(&first_tagged.0, &next_tagged.0)?;
+    let next_untagged = TemporaryMp3::create(&without_trim_metadata(next)?)?;
     let untagged = {
         let first = TemporaryMp3::create(&without_trim_metadata(first)?)?;
-        let next = TemporaryMp3::create(&without_trim_metadata(next)?)?;
         measure(
             "MP3 without LAME trim metadata",
             MP3_RATE,
             MP3_SOURCE_FRAMES,
-            [&first.0, &next.0],
+            [&first.0, &next_untagged.0],
         )?
     };
+    let mixed = render(&first_tagged.0, &next_untagged.0, Duration::ZERO)?.len();
+    if mixed != (tagged.decoded[0] + untagged.decoded[1]) as usize || mixed <= gapless {
+        return Err(Error::Incomplete);
+    }
     Ok(TransitionReport {
         version: gst::version_string(),
         cases: [wav, tagged, untagged],
+        renderer_frames: [gapless, crossfade, mixed],
     })
 }
 

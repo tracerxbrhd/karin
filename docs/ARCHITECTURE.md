@@ -107,22 +107,31 @@ track.
 StreamResolver admits supported, unprotected full MP3 offers over HTTPS under
 exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
-owns one GStreamer pipeline. An explicit Resume can renew an expired source
+owns one GStreamer audio output. An explicit Resume can renew an expired source
 once for the same occurrence and then restore the confirmed position.
 
-The local transition diagnostic stages an original second input through
-GStreamer's `about-to-finish` callback and measures PCM frames and sink
-running time. An uninterrupted timeline alone can keep MP3 encoder delay
-and padding. The diagnostic compares LAME-tagged fixtures with the same
-encoded audio after removing the trim metadata.
+Ordinary playback remains the default. Gapless and Crossfade share one output
+clock and schedule decoded PCM from two bounded, guarded local inputs. Gapless
+joins all decoded frames sample-contiguously. Crossfade mixes the exact tail
+and head with complementary linear gains before the shared volume stage. Its
+setting is 1–8 seconds, shortened to at most half either decoded source for
+short material. A handoff moves the exact queue occurrence after the last
+outgoing frame has reached the output clock. During overlap the UI and desktop
+integrations still show the outgoing source. The next playback position then
+includes its already mixed intro.
 
-A production handoff needs separate, current access admission for the next
-occurrence before the streaming-thread callback. The current transport guard
-owns one admission per pipeline and the worker retires that pipeline at end
-of stream. Committing the next occurrence requires a native stream-start
-acknowledgement. Wave successors depend on settled feedback. Crossfade
-requires separately admitted overlapping inputs on one clock, gain bounds
-that avoid clipping, and listening attribution during the overlap.
+Only one already complete private-cache successor is considered within 30
+seconds of an eligible track's end. Fresh authenticated Music offer, matching
+representation, integrity, HTTP freshness and the current cache lease are
+required. A miss or inconclusive check follows ordinary EOS without speculative
+XML, CDN, revalidation or cache writes. Wave continues through settled feedback
+and the ordinary player. Repeat One and a new randomized shuffle cycle also use
+ordinary EOS. Queue/setting changes, seeks and account retirement withdraw the
+staged successor.
+
+The local diagnostic measures PCM and sink timestamps for the earlier
+`about-to-finish` probe and the production renderer. MP3 encoder delay and
+padding stay in decoded audio when the file lacks valid trim metadata.
 
 [GStreamer gapless playback](https://gstreamer.freedesktop.org/documentation/playback/streamsynchronizer.html) · [MP3 trim support](https://gstreamer.freedesktop.org/releases/1.22/) · [GStreamer mixer](https://gstreamer.freedesktop.org/documentation/audiomixer/audiomixer.html)
 

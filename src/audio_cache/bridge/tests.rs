@@ -432,6 +432,72 @@ fn production_resolution_fill_hit_restart_and_current_session_admission() {
 }
 
 #[test]
+fn transition_only_admits_a_fresh_private_hit_and_rechecks_lease_before_output() {
+    let directory = Directory::new();
+    let headers = "ETag: \"transition-fixture\"\r\nCache-Control: private, max-age=3600\r\n";
+    let http = Http::with_delivery_profile(media(), 200, headers, 1234, true);
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            crate::audio_cache::PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    let lease = cache.bind(Some(scope())).unwrap().unwrap();
+    let service = MusicService::for_test(&http.origin);
+    let token = token();
+    service.account(&token).unwrap();
+    let admit = || {
+        transition_source(
+            http.resolver(),
+            &service,
+            &token,
+            "123",
+            &DeliveryCancellation::new(),
+            (cache.clone(), lease.clone()),
+        )
+    };
+    assert!(admit().is_none());
+    assert_eq!(http.delivery_requests.load(Ordering::Acquire), 0);
+    cache_from_playback(http.select(&cache, &lease)).unwrap();
+    assert_eq!(http.requested(), 2);
+    let selected = http.select_ready(&cache, &lease);
+    let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+    player
+        .prepare_transitions(selected.source, Duration::from_secs(1))
+        .unwrap();
+    let ready = wait(&player, |s| s.state == PlaybackState::Ready);
+    assert!(ready.transitions_active);
+    player.play().unwrap();
+    wait(&player, |s| s.playing_time >= Duration::from_millis(90));
+    http.order_next_response_after_lookup(&cache);
+    let successor = admit().expect("fresh cached successor with confirmed offer");
+    assert!(successor.is_cached());
+    assert_eq!(http.delivery_requests.load(Ordering::Acquire), 3);
+    assert_eq!(http.requested(), 2, "no speculative media request");
+    player
+        .stage_transition(
+            ready.generation,
+            1,
+            successor,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+    player.set_volume(0.23).unwrap();
+    wait(&player, |s| (s.volume - 0.23).abs() < 0.001);
+    // Active playback pins its inode. Cache/account retirement stops the
+    // hidden successor at its use boundary even before GTK sees a new lease.
+    cache.bind(None).unwrap();
+    let ended = wait(&player, |s| s.state == PlaybackState::Ended);
+    assert_eq!(ended.handoff, None);
+    assert_eq!(ended.generation, ready.generation);
+    assert!(ended.playing_time > Duration::from_millis(2800));
+    assert_eq!(http.requested(), 2);
+    shutdown(&player);
+}
+
+#[test]
 fn missing_contract_has_no_media_request_or_storage_write() {
     let directory = Directory::new();
     let http = Http::new(media(), 200, "");

@@ -84,6 +84,8 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
         lyrics_external_auto: true,
         discord_presence: true,
         close_to_tray: false,
+        track_transition: TrackTransition::Standard,
+        crossfade_seconds: 4,
     };
     let state = State {
         values: RefCell::new(values.clone()),
@@ -461,9 +463,8 @@ fn capture(window_id: &str, name: &str) {
     }
 }
 
-fn reveal_discord_group(view: &PreferencesView) {
-    let group = view
-        .discord
+fn reveal_preferences_group(widget: &impl IsA<gtk::Widget>) {
+    let group = widget
         .ancestor(adw::PreferencesGroup::static_type())
         .unwrap();
     let scroller = group
@@ -633,6 +634,31 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().last().unwrap().close_to_tray);
     click(&window, id, &tray_switch);
     pump_until(|| !changes.borrow().last().unwrap().close_to_tray);
+    assert_eq!(view.track_transition.selected(), 0);
+    assert!(!view.crossfade_duration.is_visible());
+    let original_values = snapshot.borrow().values.clone();
+    reenter.set(true);
+    view.track_transition.set_selected(1);
+    assert_eq!(
+        snapshot.borrow().values.track_transition,
+        TrackTransition::Gapless
+    );
+    assert!(!view.crossfade_duration.is_visible());
+    view.track_transition.set_selected(2);
+    assert_eq!(
+        snapshot.borrow().values.track_transition,
+        TrackTransition::Crossfade
+    );
+    assert!(view.crossfade_duration.is_visible());
+    reveal_preferences_group(&view.track_transition);
+    assert!(view.crossfade_duration.grab_focus());
+    input(&["key", "ctrl+a", "6", "Return"]);
+    pump_until(|| snapshot.borrow().values.crossfade_seconds == 6);
+    capture(id, "preferences-crossfade");
+    view.track_transition.set_selected(0);
+    assert!(!view.crossfade_duration.is_visible());
+    reenter.set(false);
+    snapshot.borrow_mut().values = original_values;
     assert!(view.discord.is_active());
     assert_eq!(
         view.discord_status.subtitle().as_deref(),
@@ -658,7 +684,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| {
         view.discord_status.subtitle().as_deref() == Some(DiscordStatus::Connected.label())
     });
-    reveal_discord_group(&view);
+    reveal_preferences_group(&view.discord);
     capture(id, "preferences-discord-connected");
     click(&window, id, &discord);
     pump_until(|| !changes.borrow().last().unwrap().discord_presence);
@@ -752,7 +778,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= window.width() as f32);
     assert_eq!(view.cache_limit.value(), 0.0);
     capture(id, "preferences-seamless-compact");
-    reveal_discord_group(&view);
+    reveal_preferences_group(&view.discord);
     pump_until(|| coordinates(&window, &discord).is_some());
     capture(id, "preferences-discord-compact");
     window.set_default_size(1440, 900);
@@ -777,6 +803,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert!(!view.scheme.is_sensitive());
     assert!(!view.style_system.is_sensitive());
     assert!(!view.close_to_tray.is_sensitive());
+    assert!(!view.track_transition.is_sensitive());
     assert!(!view.remember.is_sensitive());
     assert!(!view.cache_clear.is_sensitive());
     view.session_retry.emit_clicked();

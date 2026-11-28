@@ -73,9 +73,18 @@ flatpak run --user io.github.tracerxbrhd.Karin --transition-diagnostic
 ```
 
 The probe reports decoded and original frame counts separately from gaps
-and overlaps at the sink. It uses original local WAV and MP3 signals and
-a silent, clocked sink. Regenerate the two tagged MP3 fixtures with
+and overlaps at the sink. It also checks output frame counts and complementary
+crossfade gains through the production renderer. It uses original local WAV and
+MP3 signals and a silent, clocked sink. Regenerate the two tagged MP3 fixtures with
 `python3 scripts/generate-transition-fixtures.py` and LAME 3.100.
+
+For listening acceptance, enable the audio cache and play two adjacent tracks
+in an ordinary playlist until both show their stored-audio indicator. In
+Preferences → Playback select Gapless or Crossfade, then restart playback from
+the first track. Confirm the queue and desktop metadata advance once. For
+Crossfade confirm the next track starts before the first ends, and repeat with
+a different duration. Unconfirmed access or stale cached audio falls back to
+ordinary playback. Check pause, seek and queue reorder near the transition.
 
 ### Native interaction fixtures
 

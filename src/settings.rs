@@ -165,7 +165,21 @@ pub struct Preferences {
     pub discord_presence: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_tray: bool,
+    pub track_transition: TrackTransition,
+    pub crossfade_seconds: u8,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackTransition {
+    #[default]
+    Standard,
+    Gapless,
+    Crossfade,
+}
+
+const DEFAULT_CROSSFADE_SECONDS: u8 = 4;
+pub(crate) const MAX_CROSSFADE_SECONDS: u8 = 8;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -180,6 +194,8 @@ impl Default for Preferences {
             lyrics_external_auto: false,
             discord_presence: true,
             close_to_tray: false,
+            track_transition: TrackTransition::Standard,
+            crossfade_seconds: DEFAULT_CROSSFADE_SECONDS,
         }
     }
 }
@@ -188,7 +204,11 @@ impl Preferences {
     /// Choices are valid by construction; retain the owner's validation boundary
     /// so preference admission stays explicit before applying or saving a change.
     pub fn validate(&self) -> Result<(), SettingsError> {
-        Ok(())
+        if (1..=MAX_CROSSFADE_SECONDS).contains(&self.crossfade_seconds) {
+            Ok(())
+        } else {
+            Err(SettingsError::InvalidPreferences)
+        }
     }
 }
 
@@ -285,6 +305,7 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                 lyrics_external_auto: false,
                 discord_presence: false,
                 close_to_tray: false,
+                ..Preferences::default()
             })
         }
         2 | FORMAT_VERSION => {
@@ -317,6 +338,21 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                     .unwrap_or(false);
                 object.insert(key.into(), serde_json::Value::Bool(enabled));
             }
+            let transition = object
+                .remove("track_transition")
+                .and_then(|value| serde_json::from_value::<TrackTransition>(value).ok())
+                .unwrap_or_default();
+            object.insert(
+                "track_transition".into(),
+                serde_json::to_value(transition).ok()?,
+            );
+            let seconds = object
+                .get("crossfade_seconds")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=MAX_CROSSFADE_SECONDS).contains(value))
+                .unwrap_or(DEFAULT_CROSSFADE_SECONDS);
+            object.insert("crossfade_seconds".into(), seconds.into());
             serde_json::from_value(serde_json::Value::Object(object)).ok()
         }
         _ => None,

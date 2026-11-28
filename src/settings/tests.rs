@@ -58,6 +58,8 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         lyrics_external_auto: true,
         discord_presence: false,
         close_to_tray: true,
+        track_transition: TrackTransition::Crossfade,
+        crossfade_seconds: 7,
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -67,6 +69,8 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
     assert_eq!(saved["preferences"]["discord_presence"], false);
     assert_eq!(saved["preferences"]["close_to_tray"], true);
+    assert_eq!(saved["preferences"]["track_transition"], "crossfade");
+    assert_eq!(saved["preferences"]["crossfade_seconds"], 7);
     let file = std::fs::metadata(fixture.file()).unwrap();
     let directory = std::fs::metadata(fixture.file().parent().unwrap()).unwrap();
     assert_eq!(file.permissions().mode() & 0o7777, 0o600);
@@ -203,6 +207,8 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     lyrics_external_auto: false,
                     discord_presence: false,
                     close_to_tray: false,
+                    track_transition: TrackTransition::Standard,
+                    crossfade_seconds: 4,
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -235,6 +241,8 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         lyrics_external_auto: !private_choices,
                         discord_presence: false,
                         close_to_tray: false,
+                        track_transition: TrackTransition::Standard,
+                        crossfade_seconds: 4,
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -281,6 +289,8 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         lyrics_external_auto: true,
         discord_presence: true,
         close_to_tray: false,
+        track_transition: TrackTransition::Standard,
+        crossfade_seconds: 4,
     };
     store.save(&expected).unwrap();
     for style in [
@@ -330,6 +340,8 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 lyrics_external_auto: true,
                 discord_presence: true,
                 close_to_tray: false,
+                track_transition: TrackTransition::Standard,
+                crossfade_seconds: 4,
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);

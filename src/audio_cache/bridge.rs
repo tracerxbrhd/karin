@@ -26,6 +26,52 @@ pub(crate) struct Selection {
     pub fill: Option<Fill>,
 }
 
+/// Prepare only a complete private-cache successor with a fresh lease.
+/// A cache miss never requests an offer, and an inconclusive offer/freshness
+/// check never resolves XML, contacts a CDN, revalidates or fills the cache.
+pub(crate) fn transition_source(
+    resolver: StreamResolver,
+    service: &MusicService,
+    token: &AccessToken,
+    track: &str,
+    cancellation: &DeliveryCancellation,
+    binding: (AudioCache, Lease),
+) -> Option<PlaybackSource> {
+    let (cache, lease) = binding;
+    let key = ResourceKey::track(track).ok()?;
+    let scope = service.cache_scope(token).ok()?;
+    if !lease.matches_scope(&scope)
+        || cache.presence(&lease, &[key]).ok()?.first() != Some(&super::Presence::Stored)
+        || cancellation.cancelled(token)
+    {
+        return None;
+    }
+    let binding = Some((cache.clone(), lease.clone()));
+    let check = start_check(&binding, track)?;
+    let refusal = (check.identity, check.sequence);
+    let mut candidate = cache
+        .lookup(lease.clone(), check)?
+        .wait(|| !cancellation.cancelled(token))?;
+    if !candidate.has_file() {
+        return None;
+    }
+    let offer = resolver
+        .prepare_offer(service, token, track, cancellation)
+        .inspect_err(|report| {
+            if matches!(report.http_status, Some(401 | 403 | 451)) {
+                cache.revoke_resource_writes(&lease, refusal.0, refusal.1);
+            }
+        })
+        .ok()?;
+    candidate
+        .reuse_fresh(offer.cache_identity()?, offer.expires_at())
+        .ok()?;
+    let hit = candidate
+        .admit(|| offer.is_current(service, token, cancellation))
+        .ok()??;
+    PlaybackSource::cached_file_local(hit).ok()
+}
+
 /// Admit the current Music offer before considering a local hit, resolving its
 /// temporary CDN source only on a miss or when HTTP revalidation is required.
 /// Call on the existing bounded resolution worker, never on GTK.
