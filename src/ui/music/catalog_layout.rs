@@ -1092,10 +1092,7 @@ impl Controller {
             }
         });
         actions.append(&play);
-        actions.append(&self.track_wave_menu_item(track, &popover));
-        if let Some(pin) = self.track_wave_pin_button(track, &popover) {
-            actions.append(&pin);
-        }
+        actions.append(&self.track_wave_menu_row(track, &popover));
         let next = gtk::Button::with_label("Воспроизвести следующим");
         next.add_css_class("flat");
         next.set_sensitive(track.available);

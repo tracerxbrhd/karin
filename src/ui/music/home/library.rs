@@ -491,21 +491,31 @@ impl Controller {
         }
     }
 
-    pub(in crate::ui::music) fn track_wave_pin_button(
+    pub(in crate::ui::music) fn track_wave_menu_row(
         self: &Rc<Self>,
         track: &Track,
         popover: &gtk::Popover,
-    ) -> Option<gtk::Button> {
-        let entry = catalog_wave_entry(&WaveSource::from_track(track)?, &track.title)?;
-        let button = self.home_pin_button(&entry, "music-home-catalog-wave-pin", Some(popover));
-        button.add_css_class("flat");
-        let weak = Rc::downgrade(self);
-        button.connect_map(move |button| {
-            if let Some(this) = weak.upgrade() {
-                this.describe_home_pin(button, &entry);
-            }
-        });
-        Some(button)
+    ) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        row.set_widget_name("music-track-wave-menu-row");
+        let play = self.track_wave_menu_item(track, popover);
+        play.set_hexpand(true);
+        row.append(&play);
+        if let Some(entry) = WaveSource::from_track(track)
+            .and_then(|source| catalog_wave_entry(&source, &track.title))
+        {
+            let button = self.home_pin_button(&entry, "music-track-wave-pin", Some(popover));
+            button.set_icon_name("view-pin-symbolic");
+            button.add_css_class("flat");
+            let weak = Rc::downgrade(self);
+            button.connect_map(move |button| {
+                if let Some(this) = weak.upgrade() {
+                    this.describe_home_pin(button, &entry);
+                }
+            });
+            row.append(&button);
+        }
+        row
     }
 
     fn detail_secondary_actions(&self) -> gtk::FlowBox {
@@ -540,13 +550,24 @@ impl Controller {
     fn describe_home_pin(&self, button: &gtk::Button, entry: &Entry) {
         let local = self.widgets.home_library.local.borrow();
         let pinned = local.profile.pinned(&entry.id);
-        let label = match (pinned, button.widget_name().as_str()) {
-            (true, "music-home-catalog-wave-pin") => "Открепить волну",
-            (false, "music-home-catalog-wave-pin") => "Закрепить волну",
-            (true, _) => "Открепить",
-            (false, _) => "Закрепить",
+        let name = button.widget_name();
+        let icon_only = name == "music-track-wave-pin";
+        let wave_only = icon_only || name == "music-home-catalog-wave-pin";
+        let label = match (pinned, wave_only) {
+            (true, true) => "Открепить волну",
+            (false, true) => "Закрепить волну",
+            (true, false) => "Открепить",
+            (false, false) => "Закрепить",
         };
-        button.set_label(label);
+        if icon_only {
+            if pinned {
+                button.add_css_class("suggested-action");
+            } else {
+                button.remove_css_class("suggested-action");
+            }
+        } else {
+            button.set_label(label);
+        }
         button.set_sensitive(!local.loading && (pinned || local.profile.pins().len() < MAX_PINS));
         let accessible = format!("{label} «{}» на главной", entry.title);
         button.update_property(&[gtk::accessible::Property::Label(&accessible)]);

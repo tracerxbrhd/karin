@@ -301,15 +301,17 @@ fn coordinates(window: &adw::ApplicationWindow, widget: &gtk::Widget) -> Option<
     let mut y = f64::from(bounds.y()) + f64::from(bounds.height()) / 2.0 + dy;
     let mut surface = native.surface()?;
     let target = window.surface()?;
+    // A live popup has its own native hit area. Its valid local coordinate
+    // can translate past the main window's bounds in the X11 coordinate space.
+    if !surface.is_mapped()
+        || !target.is_mapped()
+        || !(0.0..f64::from(surface.width())).contains(&x)
+        || !(0.0..f64::from(surface.height())).contains(&y)
+    {
+        return None;
+    }
     for _ in 0..8 {
         if surface == target {
-            if x < 0.0
-                || y < 0.0
-                || x >= f64::from(target.width())
-                || y >= f64::from(target.height())
-            {
-                return None;
-            }
             let scale = f64::from(window.scale_factor());
             return Some(((x * scale).round() as i32, (y * scale).round() as i32));
         }

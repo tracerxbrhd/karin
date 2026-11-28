@@ -1444,6 +1444,13 @@ fn exercise_playlist_context_removal(window: &adw::ApplicationWindow, this: &Rc<
     key("Menu");
     let popover = menu.popover().unwrap();
     pump_until(|| popover.is_mapped());
+    let wave = named(&popover, "music-track-wave");
+    let pin = named(&popover, "music-track-wave-pin")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(wave.parent(), pin.parent());
+    assert_eq!(pin.icon_name().as_deref(), Some("view-pin-symbolic"));
+    assert_eq!(pin.tooltip_text().as_deref(), Some("Закрепить волну"));
     let remove = named(&popover, "music-track-remove-playlist");
     if let Ok(directory) = std::env::var("KARIN_TEST_CAPTURE_DIR") {
         let style = adw::StyleManager::default();
