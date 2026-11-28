@@ -593,13 +593,58 @@ fn native_catalog_navigation_latest_actions() {
     pump_until(|| contains_text(home, "Synthetic recommendation"));
     assert!(!contains_text(home, "Hidden scenario"));
     let category = named_widget(home, "music-home-wave-category")
-        .and_downcast::<gtk::DropDown>()
+        .and_downcast::<gtk::MenuButton>()
         .unwrap();
-    category.set_selected(1);
+    let choose_category = |name: &str, key: &str| {
+        if keyboard_window.is_some() {
+            let input = |key: &str| {
+                assert!(
+                    std::process::Command::new("xdotool")
+                        .args(["key", "--clearmodifiers", key])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            assert!(category.child_focus(gtk::DirectionType::TabForward));
+            input("space");
+            let popup = category.popover().unwrap();
+            pump_until(|| popup.is_mapped());
+            let mut widgets = vec![popup.upcast::<gtk::Widget>()];
+            let option = loop {
+                let widget = widgets.pop().expect("native category menu option");
+                if widget
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.text() == name)
+                    && let Some(option) = std::iter::successors(widget.parent(), WidgetExt::parent)
+                        .find(|parent| parent.is::<gtk::Actionable>())
+                {
+                    break option;
+                }
+                widgets.extend(std::iter::successors(
+                    widget.first_child(),
+                    WidgetExt::next_sibling,
+                ));
+            };
+            super::test_input::wait_for_layout(&window, &option);
+            assert!(option.grab_focus());
+            input("Return");
+            pump_until(|| category.popover().is_some_and(|menu| !menu.is_mapped()));
+        } else {
+            WidgetExt::activate_action(
+                &category,
+                "home-wave-category.select",
+                Some(&key.to_variant()),
+            )
+            .unwrap();
+        }
+        assert_eq!(category.label().as_deref(), Some(name));
+    };
+    choose_category("Жанры", "genre");
     assert!(
         contains_text(home, "Synthetic genre") && !contains_text(home, "Synthetic recommendation")
     );
-    category.set_selected(2);
+    choose_category("Занятия", "activity");
     let discovery = named_widget(home, "music-home-wave-discovery").unwrap();
     assert!(contains_text(&discovery, "Synthetic activity"));
     let mut widgets = vec![discovery];

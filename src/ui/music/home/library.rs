@@ -13,6 +13,15 @@ use crate::{
 
 const PREVIEW: usize = 4;
 const SCENARIO_BATCH: usize = 8;
+const CATEGORIES: [(WaveScenarioKind, &str, &str); 3] = [
+    (
+        WaveScenarioKind::Recommendation,
+        "recommendation",
+        "Рекомендации",
+    ),
+    (WaveScenarioKind::Genre, "genre", "Жанры"),
+    (WaveScenarioKind::Activity, "activity", "Занятия"),
+];
 
 #[derive(Clone)]
 struct Section {
@@ -74,7 +83,8 @@ pub(in crate::ui::music) struct Library {
     frequent: Section,
     discovery: gtk::Box,
     default_scenarios: gtk::ListBox,
-    choices: gtk::DropDown,
+    category: gtk::MenuButton,
+    category_action: gio::SimpleAction,
     rows: gtk::ListBox,
     more: gtk::Button,
     fetch: gtk::Button,
@@ -109,14 +119,34 @@ impl Library {
         controls.append(&spinner);
         discovery.append(&controls);
 
-        let choices = gtk::DropDown::from_strings(&["Рекомендации", "Жанры", "Занятия"]);
-        choices.set_widget_name("music-home-wave-category");
-        choices.update_property(&[gtk::accessible::Property::Label(
-            "Категория сценариев Волны",
-        )]);
-        choices.set_halign(gtk::Align::Start);
-        choices.set_visible(false);
-        discovery.append(&choices);
+        let category = gtk::MenuButton::builder()
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        category.set_widget_name("music-home-wave-category");
+        set_category_label(&category, CATEGORIES[0].2);
+        let category_action = gio::SimpleAction::new_stateful(
+            "select",
+            Some(glib::VariantTy::STRING),
+            &CATEGORIES[0].1.to_variant(),
+        );
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&category_action);
+        category.insert_action_group("home-wave-category", Some(&actions));
+        let menu = gio::Menu::new();
+        for (_, key, label) in CATEGORIES {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(
+                Some("home-wave-category.select"),
+                Some(&key.to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        category.set_menu_model(Some(&menu));
+        if let Some(popover) = category.popover() {
+            popover.set_halign(gtk::Align::Start);
+        }
+        discovery.append(&category);
         let status = text("", "dim-label");
         status.set_visible(false);
         discovery.append(&status);
@@ -142,7 +172,8 @@ impl Library {
             frequent,
             discovery,
             default_scenarios,
-            choices,
+            category,
+            category_action,
             rows,
             more,
             fetch,
@@ -166,7 +197,8 @@ impl Library {
         }
         clear_list(&self.default_scenarios);
         clear_list(&self.rows);
-        self.choices.set_visible(false);
+        self.category.popdown();
+        self.category.set_visible(false);
         self.more.set_visible(false);
         self.status.set_visible(false);
         self.spinner.set_spinning(false);
@@ -197,12 +229,26 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        parts.choices.connect_selected_notify(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.widgets.home_library.limit.set(SCENARIO_BATCH);
+        parts
+            .category_action
+            .connect_activate(move |action, target| {
+                let Some(this) = weak.upgrade() else { return };
+                let Some(target) = target else { return };
+                let Some((_, _, label)) = CATEGORIES
+                    .into_iter()
+                    .find(|(_, key, _)| target.str() == Some(*key))
+                else {
+                    return;
+                };
+                if action.state().as_ref() == Some(target) {
+                    return;
+                }
+                let parts = &this.widgets.home_library;
+                action.set_state(target);
+                set_category_label(&parts.category, label);
+                parts.limit.set(SCENARIO_BATCH);
                 this.render_home_library();
-            }
-        });
+            });
         let weak = Rc::downgrade(self);
         parts.more.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -636,12 +682,16 @@ impl Controller {
         parts.spinner.set_spinning(loading);
         parts.fetch.set_sensitive(!loading);
         let revealed = parts.reveal.get();
-        parts.choices.set_visible(revealed && !scenarios.is_empty());
-        let visible_kind = match parts.choices.selected() {
-            1 => WaveScenarioKind::Genre,
-            2 => WaveScenarioKind::Activity,
-            _ => WaveScenarioKind::Recommendation,
-        };
+        parts
+            .category
+            .set_visible(revealed && !scenarios.is_empty());
+        let selected = parts.category_action.state();
+        let selected = selected.as_ref().and_then(glib::Variant::str);
+        let visible_kind = CATEGORIES
+            .into_iter()
+            .find(|(_, key, _)| selected == Some(*key))
+            .unwrap_or(CATEGORIES[0])
+            .0;
         let limit = parts.limit.get();
         let mut count = 0;
         if revealed {
@@ -808,6 +858,13 @@ impl Controller {
             }
         }
     }
+}
+
+fn set_category_label(button: &gtk::MenuButton, label: &str) {
+    button.set_label(label);
+    button.update_property(&[gtk::accessible::Property::Label(&format!(
+        "Категория сценариев Волны: {label}"
+    ))]);
 }
 
 fn playlist_key(id: &PlaylistId) -> ItemId {
