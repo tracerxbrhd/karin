@@ -287,16 +287,9 @@ impl SettingsStore {
     }
 
     pub(crate) fn reserve_home_write(&self) -> Result<Write, SettingsError> {
-        let previous = self
-            .0
-            .home_revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| SettingsError::Unavailable)?;
         Ok(Write {
             settings: self.clone(),
-            revision: previous + 1,
+            revision: reserve_revision(&self.0.home_revision)?,
         })
     }
 }

@@ -440,21 +440,8 @@ impl SettingsStore {
     }
 
     pub fn reserve_save(&self) -> Result<SaveTicket, SettingsError> {
-        let mut previous = self.0.revision.load(Ordering::Acquire);
-        let revision = loop {
-            let next = previous.checked_add(1).ok_or(SettingsError::Unavailable)?;
-            match self.0.revision.compare_exchange_weak(
-                previous,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break next,
-                Err(actual) => previous = actual,
-            }
-        };
         Ok(SaveTicket {
-            revision,
+            revision: reserve_revision(&self.0.revision)?,
             owner: Arc::downgrade(&self.0),
         })
     }
@@ -588,6 +575,17 @@ fn defaults(status: LoadStatus) -> SettingsLoad {
     SettingsLoad {
         preferences,
         status,
+    }
+}
+
+fn reserve_revision(counter: &AtomicU64) -> Result<u64, SettingsError> {
+    let mut previous = counter.load(Ordering::Acquire);
+    loop {
+        let next = previous.checked_add(1).ok_or(SettingsError::Unavailable)?;
+        match counter.compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(next),
+            Err(actual) => previous = actual,
+        }
     }
 }
 
