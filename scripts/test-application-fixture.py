@@ -597,6 +597,8 @@ try:
         raise SystemExit(0)
     widget("Моя коллекция", "toggle button")
     widget("Original river song", "label")
+    wait(lambda: not find("Ссылка откроется после входа в аккаунт."),
+         "catalog link sign-in notice cleared after validation")
     assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
     key("alt+Left")
     wait(lambda: not find("Original river song", "label"), "back from the startup track")

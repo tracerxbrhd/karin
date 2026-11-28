@@ -90,11 +90,13 @@ impl Controller {
             return;
         }
         if !ready {
-            if self.pending_catalog_link.replace(Some(link)).is_none() {
+            self.pending_catalog_link.set(Some(link));
+            if self.pending_catalog_notice.borrow().is_none() {
                 self.show_catalog_link_sign_in();
             }
             return;
         }
+        self.clear_pending_catalog_link();
         if !self.music_surface_visible.get()
             && let Some(window) = self.window.upgrade()
         {
@@ -135,7 +137,24 @@ impl Controller {
                 this.open_login();
             }
         });
+        let weak = Rc::downgrade(self);
+        toast.connect_dismissed(move |toast| {
+            if let Some(this) = weak.upgrade() {
+                let stored = this.pending_catalog_notice.borrow().as_ref() == Some(toast);
+                if stored {
+                    this.pending_catalog_notice.take();
+                }
+            }
+        });
+        self.pending_catalog_notice.replace(Some(toast.clone()));
         overlay.add_toast(toast);
+    }
+
+    pub(super) fn clear_pending_catalog_link(&self) {
+        self.pending_catalog_link.set(None);
+        if let Some(notice) = self.pending_catalog_notice.take() {
+            notice.dismiss();
+        }
     }
 
     fn load_linked_track(self: &Rc<Self>, link: CatalogLink, force: bool) {

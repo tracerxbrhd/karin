@@ -241,6 +241,7 @@ struct Controller {
     info_observed: RefCell<Option<workspace::CurrentOccurrence>>,
     info_target_epoch: Cell<u64>,
     pending_catalog_link: Cell<Option<CatalogLink>>,
+    pending_catalog_notice: RefCell<Option<adw::Toast>>,
     panel_mode: Cell<workspace::PanelMode>,
     catalog_rows: RefCell<catalog_layout::CatalogRows>,
     current_art_cover: RefCell<Option<Option<CoverArt>>>,
@@ -817,6 +818,7 @@ impl MusicPane {
             info_observed: RefCell::new(None),
             info_target_epoch: Cell::new(0),
             pending_catalog_link: Cell::new(None),
+            pending_catalog_notice: RefCell::new(None),
             panel_mode: Cell::new(workspace::PanelMode::Closed),
             catalog_rows: RefCell::new(catalog_layout::CatalogRows::default()),
             current_art_cover: RefCell::new(None),
@@ -1411,6 +1413,7 @@ impl Controller {
         if self.model.borrow().closed {
             return;
         }
+        self.clear_pending_catalog_link();
         self.close_playback_restore();
         self.retire_playlist_management();
         self.cancel_radio();
@@ -1463,7 +1466,7 @@ impl Controller {
     }
 
     fn logout(self: &Rc<Self>) {
-        self.pending_catalog_link.set(None);
+        self.clear_pending_catalog_link();
         self.dismiss_delivery_probe();
         self.retire_playlist_management();
         self.clear_cache_presence();
