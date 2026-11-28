@@ -993,7 +993,7 @@ impl Controller {
         self.close_now_playing(false);
         self.retire_navigation_history();
         self.retire_wave_settings();
-        self.widgets.home_recent.clear();
+        self.widgets.home_library.clear();
         self.widgets.home_continue.clear();
         self.retire_catalog_rows();
         self.retire_playlist_management();

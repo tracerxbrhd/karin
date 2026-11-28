@@ -147,7 +147,7 @@ struct Widgets {
     home_search: gtk::Button,
     home_wave: home::WaveParts,
     home_continue: home::ContinuationParts,
-    home_recent: home::RecentParts,
+    home_library: home::library::Library,
     home_queue: gtk::Label,
     home_preview: gtk::ListBox,
     home_collections: gtk::FlowBox,
@@ -488,7 +488,7 @@ impl MusicPane {
             home_search,
             home_wave,
             home_continue,
-            home_recent,
+            home_library,
             home_queue,
             home_preview,
             home_collections,
@@ -705,7 +705,7 @@ impl MusicPane {
             home_search,
             home_wave,
             home_continue,
-            home_recent,
+            home_library,
             home_queue,
             home_preview,
             home_collections,
@@ -1223,6 +1223,7 @@ impl Controller {
             }
         });
         self.connect_wave_settings();
+        self.connect_home_library();
         let weak = Rc::downgrade(self);
         self.widgets.home_wave.liked.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1342,7 +1343,7 @@ impl Controller {
         );
         self.widgets.home_signedin.set_visible(ready);
         if !ready {
-            self.widgets.home_recent.clear();
+            self.widgets.home_library.clear();
             self.widgets.home_continue.clear();
         }
         self.widgets.player_surface.set_visible(ready);

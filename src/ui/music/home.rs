@@ -8,7 +8,9 @@ use crate::{
     music::{PlaylistId, SearchPlaylist, wave::WaveSource},
     playback::PlaybackState,
 };
-use std::{collections::VecDeque, time::Duration};
+use std::time::Duration;
+
+pub(super) mod library;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +24,7 @@ pub(super) struct HomeParts {
     pub home_search: gtk::Button,
     pub home_wave: WaveParts,
     pub home_continue: ContinuationParts,
-    pub home_recent: RecentParts,
+    pub home_library: library::Library,
     pub home_queue: gtk::Label,
     pub home_preview: gtk::ListBox,
     pub home_collections: gtk::FlowBox,
@@ -76,8 +78,7 @@ impl HomeParts {
 
         let home_continue = ContinuationParts::new();
         home_signedin.append(&home_continue.widget);
-        let home_recent = RecentParts::new();
-        home_signedin.append(&home_recent.widget);
+        let home_library = library::Library::new(&home_signedin);
 
         let home_queue = text("", "caption");
         home_queue.set_widget_name("music-home-queue-summary");
@@ -104,7 +105,7 @@ impl HomeParts {
             home_search,
             home_wave,
             home_continue,
-            home_recent,
+            home_library,
             home_queue,
             home_preview,
             home_collections,
@@ -386,91 +387,6 @@ impl ContinuationParts {
     }
 }
 
-const MAX_RECENT_COLLECTIONS: usize = 4;
-
-#[derive(Clone)]
-enum RecentCollection {
-    Playlist(Playlist),
-    SearchPlaylist(SearchPlaylist),
-    Album { id: String, title: String },
-}
-
-impl RecentCollection {
-    fn playlist_id(&self) -> Option<&PlaylistId> {
-        match self {
-            Self::Playlist(item) => Some(&item.id),
-            Self::SearchPlaylist(item) => Some(&item.id),
-            Self::Album { .. } => None,
-        }
-    }
-
-    fn matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Album { id, .. }, Self::Album { id: other, .. }) => id == other,
-            _ => self
-                .playlist_id()
-                .is_some_and(|id| Some(id) == other.playlist_id()),
-        }
-    }
-
-    fn title(&self) -> &str {
-        match self {
-            Self::Playlist(item) => &item.title,
-            Self::SearchPlaylist(item) => &item.title,
-            Self::Album { title, .. } => title,
-        }
-    }
-}
-
-#[derive(Default)]
-struct RecentHistory {
-    generation: Option<u64>,
-    items: VecDeque<RecentCollection>,
-}
-
-impl RecentHistory {
-    fn record(&mut self, generation: u64, collection: RecentCollection) {
-        if self.generation != Some(generation) {
-            self.items.clear();
-            self.generation = Some(generation);
-        }
-        self.items.retain(|recent| !recent.matches(&collection));
-        self.items.push_front(collection);
-        self.items.truncate(MAX_RECENT_COLLECTIONS);
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct RecentParts {
-    widget: gtk::Box,
-    rows: gtk::ListBox,
-    history: Rc<RefCell<RecentHistory>>,
-}
-
-impl RecentParts {
-    fn new() -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.set_widget_name("music-home-recent");
-        widget.set_visible(false);
-        widget.append(&text("Недавно открывали", "title-3"));
-        let rows = gtk::ListBox::new();
-        rows.set_selection_mode(gtk::SelectionMode::None);
-        rows.add_css_class("boxed-list");
-        widget.append(&rows);
-        Self {
-            widget,
-            rows,
-            history: Rc::default(),
-        }
-    }
-
-    pub(super) fn clear(&self) {
-        self.history.replace(RecentHistory::default());
-        clear_list(&self.rows);
-        self.widget.set_visible(false);
-    }
-}
-
 /// Original static decoration. It never animates or claims playback activity.
 fn wave_motif() -> gtk::Box {
     let motif = gtk::Box::new(gtk::Orientation::Horizontal, 5);
@@ -504,74 +420,6 @@ impl Controller {
         if self.widgets.home_wave.liked.is_sensitive() {
             self.start_wave_from(WaveSource::LikedCollection);
         }
-    }
-
-    pub(super) fn record_home_collection(self: &Rc<Self>, source: &FeedSource) {
-        if self.widgets.stack.visible_child_name().as_deref() != Some("detail") {
-            return;
-        }
-        let model = self.model.borrow();
-        if !model.account_valid
-            || model.closed
-            || model.token.as_ref().is_none_or(AccessToken::is_expired)
-        {
-            return;
-        }
-        let generation = model.generation;
-        drop(model);
-        let collection = match source {
-            FeedSource::Playlist(item) => RecentCollection::Playlist(item.clone()),
-            FeedSource::SearchPlaylist(item) => RecentCollection::SearchPlaylist(item.clone()),
-            FeedSource::Album(item) => RecentCollection::Album {
-                id: item.id.clone(),
-                title: item.title.clone(),
-            },
-            _ => return,
-        };
-        let recent = &self.widgets.home_recent;
-        recent.history.borrow_mut().record(generation, collection);
-        clear_list(&recent.rows);
-        for item in &recent.history.borrow().items {
-            let row = adw::ActionRow::builder()
-                .title(item.title())
-                .subtitle(if item.playlist_id().is_some() {
-                    "Плейлист"
-                } else {
-                    "Альбом"
-                })
-                .title_lines(1)
-                .use_markup(false)
-                .activatable(true)
-                .focusable(true)
-                .build();
-            row.set_widget_name("music-home-recent-collection");
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            let weak = Rc::downgrade(self);
-            let item = item.clone();
-            row.connect_activated(move |_| {
-                let Some(this) = weak.upgrade() else {
-                    return;
-                };
-                let model = this.model.borrow();
-                if !model.account_valid
-                    || model.closed
-                    || model.generation != generation
-                    || model.token.as_ref().is_none_or(AccessToken::is_expired)
-                {
-                    return;
-                }
-                drop(model);
-                match &item {
-                    RecentCollection::Playlist(item) => this.open_playlist(item.clone(), 0),
-                    RecentCollection::SearchPlaylist(item) => {
-                        this.open_search_playlist(item.clone(), 0)
-                    }
-                    RecentCollection::Album { id, .. } => this.open_album(id.clone()),
-                }
-            });
-            recent.rows.append(&row);
-        }
-        recent.widget.set_visible(true);
     }
 }
 

@@ -49,6 +49,8 @@ fn native_catalog_navigation_latest_actions() {
     let library_started = Arc::new(AtomicBool::new(false));
     let failed_requests = Arc::new(AtomicUsize::new(0));
     let server_failed = failed_requests.clone();
+    let session_starts = Arc::new(AtomicUsize::new(0));
+    let server_session_starts = session_starts.clone();
     let search_queries = Arc::new(Mutex::new(Vec::<String>::new()));
     let server_queries = search_queries.clone();
     let stale_search_lookup = Arc::new(AtomicBool::new(false));
@@ -78,6 +80,7 @@ fn native_catalog_navigation_latest_actions() {
             let failures = server_failed.clone();
             let search_queries = server_queries.clone();
             let stale_lookup = server_stale_lookup.clone();
+            let session_starts = server_session_starts.clone();
             children.push(thread::spawn(move || {
                 let mut stream = stream;
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -111,6 +114,23 @@ fn native_catalog_navigation_latest_actions() {
                     }
                     "/users/1234/dislikes/tracks" => (200, json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}})),
                     "/users/1234/playlists/list" | "/users/1234/likes/playlists" => (200, json!({"result":[]})),
+                    "/rotor/wave/settings" => (200, json!({"result":{"blocks":[
+                        {"type":"contexts","items":[{"id":{"type":"activity","tag":"synthetic-focus"},"name":"Synthetic activity"}]}
+                    ]}})),
+                    "/rotor/stations/dashboard" => (200, json!({"result":{"stations":[
+                        {"station":{"id":{"type":"query-2-vibe","tag":"123"},"name":"Synthetic recommendation"}},
+                        {"station":{"id":{"type":"unrecognized","tag":"123"},"name":"Hidden scenario"}}
+                    ]}})),
+                    "/rotor/stations/list" => (200, json!({"result":[
+                        {"station":{"id":{"type":"genre","tag":"synthetic-genre"},"name":"Synthetic genre"}}
+                    ]})),
+                    "/rotor/session/new" => {
+                        assert_eq!(request.split_whitespace().next(), Some("POST"));
+                        let payload: serde_json::Value = serde_json::from_slice(&form).unwrap();
+                        assert_eq!(payload["seeds"], json!(["activity:synthetic-focus"]));
+                        session_starts.fetch_add(1, Ordering::AcqRel);
+                        (400, json!({"error":"synthetic service declined the session"}))
+                    },
                     "/search" => {
                         assert!(url.query_pairs().any(|(name,value)|name=="type"&&value=="track"),"this coalescing fixture explicitly requests the track scope");
                         let query = url.query_pairs().find(|(name, _)| name == "text").unwrap().1.into_owned();
@@ -191,6 +211,10 @@ fn native_catalog_navigation_latest_actions() {
         model.token = Some(token);
         model.account_valid = true;
     }
+    this.bind_home_account(
+        crate::cache::AccountScope::from_account_id("1234").unwrap(),
+        None,
+    );
     this.render_controls();
     // This fixture exercises the visible catalog, rather than a compact
     // companion page restored from an independent information-pane preference.
@@ -485,6 +509,21 @@ fn native_catalog_navigation_latest_actions() {
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("library"));
     assert!(!top_back.is_sensitive());
 
+    let activate_button = |button: &gtk::Button| {
+        pump_until(|| button.is_mapped() && button.is_sensitive());
+        if keyboard_window.is_some() {
+            assert!(button.grab_focus());
+            assert!(
+                std::process::Command::new("xdotool")
+                    .args(["key", "--clearmodifiers", "Return"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            button.emit_clicked();
+        }
+    };
     ui.show_page("music-home");
     let recent = named_widget(this.widgets.home_signedin.upcast_ref(), "music-home-recent")
         .expect("Home recent collections");
@@ -510,10 +549,94 @@ fn native_catalog_navigation_latest_actions() {
         this.widgets.stack.visible_child_name().as_deref() == Some("detail")
             && contains_text(this.widgets.detail.upcast_ref(), "Треков пока нет")
     });
+    assert!(named_widget(this.widgets.detail.upcast_ref(), "music-catalog-wave").is_some());
+    let pin_collection = named_widget(this.widgets.detail.upcast_ref(), "music-home-detail-pin")
+        .and_downcast::<gtk::Button>()
+        .expect("collection pin button");
+    assert_eq!(pin_collection.label().as_deref(), Some("Закрепить"));
+    activate_button(&pin_collection);
+    pump_until(|| pin_collection.label().as_deref() == Some("Открепить"));
+    back();
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("home"));
+    let home = this.widgets.home_signedin.upcast_ref();
+    let pinned = named_widget(home, "music-home-pinned").unwrap();
+    let frequent = named_widget(home, "music-home-frequent").unwrap();
+    assert!(pinned.is_visible() && contains_text(&pinned, "Synthetic empty playlist"));
+    assert!(frequent.is_visible() && contains_text(&frequent, "Synthetic empty playlist"));
+    let discover = named_widget(home, "music-home-wave-discover")
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+    activate_button(&discover);
+    pump_until(|| contains_text(home, "Synthetic recommendation"));
+    assert!(!contains_text(home, "Hidden scenario"));
+    let category = named_widget(home, "music-home-wave-category")
+        .and_downcast::<gtk::DropDown>()
+        .unwrap();
+    category.set_selected(1);
+    assert!(
+        contains_text(home, "Synthetic genre") && !contains_text(home, "Synthetic recommendation")
+    );
+    category.set_selected(2);
+    let discovery = named_widget(home, "music-home-wave-discovery").unwrap();
+    assert!(contains_text(&discovery, "Synthetic activity"));
+    let mut widgets = vec![discovery];
+    let activity_row = loop {
+        let widget = widgets.pop().expect("native activity row");
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>()
+            && row.title() == "Synthetic activity"
+        {
+            break widget;
+        }
+        widgets.extend(std::iter::successors(
+            widget.first_child(),
+            WidgetExt::next_sibling,
+        ));
+    };
+    let activity_pin = named_widget(&activity_row, "music-home-pin")
+        .and_downcast::<gtk::Button>()
+        .unwrap();
+    activate_button(&activity_pin);
+    pump_until(|| contains_text(&pinned, "Synthetic activity"));
+    assert_eq!(
+        session_starts.load(Ordering::Acquire),
+        0,
+        "discovery and pinning never start Wave"
+    );
+    capture_native("home-discovery-and-collection-pins");
+    let mut rows = vec![pinned.clone()];
+    let pinned_activity = loop {
+        let widget = rows.pop().expect("pinned activity row");
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>()
+            && row.title() == "Synthetic activity"
+        {
+            break row.clone();
+        }
+        rows.extend(std::iter::successors(
+            widget.first_child(),
+            WidgetExt::next_sibling,
+        ));
+    };
+    if keyboard_window.is_some() {
+        assert!(pinned_activity.grab_focus());
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(["key", "--clearmodifiers", "Return"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        adw::prelude::ActionRowExt::activate(&pinned_activity);
+    }
+    pump_until(|| matches!(this.radio_status().phase, radio::RadioPhase::Failed { .. }));
+    assert_eq!(session_starts.load(Ordering::Acquire), 1);
+    assert!(this.model.borrow().queue.items().is_empty());
     this.logout();
     assert!(this.track_feeds.borrow().is_empty());
     assert!(!recent.is_visible() && recent.first_child().is_some());
     assert!(named_widget(&recent, "music-home-recent-collection").is_none());
+    assert!(!pinned.is_visible() && !frequent.is_visible());
+    assert!(!contains_text(home, "Synthetic activity"));
     assert!(this.widgets.library_hero.first_child().is_none());
     assert!(!contains_text(
         pane.widget.upcast_ref(),

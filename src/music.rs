@@ -1137,14 +1137,20 @@ fn network_error(error: reqwest::Error) -> MusicError {
         MusicError::Network
     }
 }
-fn read_body(mut response: Response) -> Result<Zeroizing<Vec<u8>>, MusicError> {
+fn read_body(response: Response) -> Result<Zeroizing<Vec<u8>>, MusicError> {
+    read_body_bounded(response, MAX_BODY)
+}
+fn read_body_bounded(
+    mut response: Response,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, MusicError> {
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_BODY as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err(MusicError::ResponseTooLarge);
     }
-    let mut body = Zeroizing::new(Vec::with_capacity(MAX_BODY + 1));
+    let mut body = Zeroizing::new(Vec::with_capacity(limit + 1));
     let mut bytes = Zeroizing::new([0u8; 8192]);
     loop {
         let count = response.read(bytes.as_mut()).map_err(|error| {
@@ -1162,7 +1168,7 @@ fn read_body(mut response: Response) -> Result<Zeroizing<Vec<u8>>, MusicError> {
         if count == 0 {
             return Ok(body);
         }
-        if body.len() + count > MAX_BODY {
+        if body.len() + count > limit {
             return Err(MusicError::ResponseTooLarge);
         }
         body.extend_from_slice(&bytes[..count]);

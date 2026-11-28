@@ -94,8 +94,9 @@ struct Choice {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SettingsWire {
+pub(super) struct SettingsWire {
     setting_restrictions: Option<RestrictionsWire>,
+    pub(super) blocks: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Deserialize)]
@@ -173,16 +174,23 @@ impl GroupWire {
 }
 
 impl MusicService {
+    pub(super) fn read_personal_wave_settings(
+        &self,
+        token: &AccessToken,
+    ) -> Result<SettingsWire, MusicError> {
+        self.get(
+            token,
+            &["rotor", "wave", "settings"],
+            &[("seeds", "user:onyourwave")],
+        )
+    }
+
     pub(crate) fn personal_wave_settings(
         &self,
         token: &AccessToken,
     ) -> Result<Vec<WaveSettingGroup>, MusicError> {
         let binding = self.search_binding(token)?;
-        let response: SettingsWire = self.get(
-            token,
-            &["rotor", "wave", "settings"],
-            &[("seeds", "user:onyourwave")],
-        )?;
+        let response = self.read_personal_wave_settings(token)?;
         self.check_search_binding(token, &binding)?;
         let Some(groups) = response.setting_restrictions else {
             return Ok(Vec::new());

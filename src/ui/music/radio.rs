@@ -382,6 +382,33 @@ impl Controller {
         });
         button
     }
+
+    pub(super) fn catalog_wave_button(
+        self: &Rc<Self>,
+        source: WaveSource,
+        label: &str,
+    ) -> Option<gtk::Button> {
+        if !self.radio_status().authenticated {
+            return None;
+        }
+        let model = self.model.borrow();
+        let generation = model.generation;
+        let view = model.view_generation;
+        drop(model);
+        let button = gtk::Button::with_label(label);
+        button.set_widget_name("music-catalog-wave");
+        button.add_css_class("pill");
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade().filter(|this| {
+                let model = this.model.borrow();
+                model.generation == generation && model.view_generation == view
+            }) {
+                this.listen_to_configured_wave(source.clone());
+            }
+        });
+        Some(button)
+    }
     /// One Hero action delegates to the existing player/session. Navigating
     /// Home never calls this method and cannot create another radio identity.
     pub(super) fn activate_wave_hero(self: &Rc<Self>) {

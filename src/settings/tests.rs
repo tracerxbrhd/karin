@@ -673,3 +673,115 @@ fn malformed_optional_flags_stay_disabled_and_preserve_barriers() {
         assert_eq!(store.load().unwrap().preferences, original);
     }
 }
+
+#[test]
+fn home_profile_loads_only_for_its_owner_and_forget_supersedes_pending_writes() {
+    use crate::cache::AccountScope;
+    use home::{Entry, ItemId, Profile};
+
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let preferences = Preferences {
+        appearance: Appearance::Dark,
+        ..Preferences::default()
+    };
+    store.save(&preferences).unwrap();
+    let owner = AccountScope::from_account_id("98765432101").unwrap();
+    let other = AccountScope::from_account_id("98765432102").unwrap();
+    let mut profile = Profile::default();
+    let album = Entry::new(ItemId::Album { id: "34".into() }, "Synthetic album").unwrap();
+    profile.record(album.clone());
+    profile.record(album.clone());
+    assert!(profile.toggle_pin(album));
+    assert!(
+        profile.toggle_pin(
+            Entry::new(
+                ItemId::AdvertisedWave {
+                    id: "activity:morning".into()
+                },
+                "Morning"
+            )
+            .unwrap()
+        )
+    );
+
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&owner, profile.clone())
+            .unwrap()
+    );
+    let reopened = fixture.store();
+    assert!(reopened.load_home(&owner).unwrap() == profile);
+    assert!(reopened.load_home(&other).unwrap() == Profile::default());
+    assert_eq!(reopened.load().unwrap().preferences, preferences);
+    let file = fixture.file().with_file_name("home.json");
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("98765432101"), "no raw account ID is saved");
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+
+    let stale = store.reserve_home_write().unwrap();
+    store.reserve_home_write().unwrap().clear().unwrap();
+    assert!(!stale.save(&owner, profile).unwrap());
+    assert!(store.load_home(&owner).unwrap() == Profile::default());
+    assert!(!file.exists());
+    assert_eq!(store.load().unwrap().preferences, preferences);
+
+    symlink(fixture.file(), file).unwrap();
+    assert_eq!(
+        store.load_home(&owner).err(),
+        Some(SettingsError::UnsafeLocation)
+    );
+    assert!(store.reserve_home_write().unwrap().clear().is_err());
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&owner, Profile::default())
+            .is_err()
+    );
+    assert_eq!(store.load().unwrap().preferences, preferences);
+}
+
+#[test]
+fn home_profile_ranks_recent_and_frequent_independently_with_bounded_pins() {
+    use home::{Entry, ItemId, MAX_PINS, Profile};
+
+    let album = |n| {
+        Entry::new(
+            ItemId::Album {
+                id: format!("album-{n}"),
+            },
+            &format!("Album {n}"),
+        )
+        .unwrap()
+    };
+    let mut profile = Profile::default();
+    for n in 0..14 {
+        profile.record(album(n));
+    }
+    let mut startup = Profile::default();
+    startup.record(album(8));
+    startup.record(album(8));
+    startup.record(album(9));
+    profile.merge_visits(startup);
+
+    let recent: Vec<_> = profile.recent().map(|entry| entry.title.as_str()).collect();
+    let frequent: Vec<_> = profile
+        .frequent()
+        .map(|entry| entry.title.as_str())
+        .collect();
+    assert_eq!(&recent[..3], ["Album 9", "Album 8", "Album 13"]);
+    assert_eq!(recent.len(), 12);
+    assert_eq!(frequent, ["Album 8", "Album 9"]);
+    for n in 0..MAX_PINS {
+        assert!(profile.toggle_pin(album(n)));
+    }
+    assert!(!profile.toggle_pin(album(MAX_PINS)));
+    assert!(profile.toggle_pin(album(0)));
+    assert!(profile.toggle_pin(album(MAX_PINS)));
+}

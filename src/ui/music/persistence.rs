@@ -734,6 +734,8 @@ impl Controller {
         );
     }
     pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope) {
+        let home_store = self.persistence.borrow().settings.clone();
+        self.bind_home_account(scope.clone(), home_store);
         let playback_scope = scope.clone();
         let restored = {
             let mut p = self.persistence.borrow_mut();
@@ -1019,6 +1021,14 @@ impl Controller {
         // Reserve the account tombstone before credentials/account are cleared.
         // Its result participates in the same durable forget barrier.
         let playback_deletion = self.prepare_forget_playback(true);
+        let home_deletion = self
+            .persistence
+            .borrow()
+            .settings
+            .as_ref()
+            .filter(|_| purge)
+            .map(SettingsStore::reserve_home_write)
+            .transpose();
         let task = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled || p.closed || (p.critical && (!purge || p.purge_after_forget)) {
@@ -1043,7 +1053,7 @@ impl Controller {
             p.phase = Phase::Forget;
             p.retry = Retry::None;
             p.status = if purge {
-                "Удаляем сохранённый вход и личный кеш с устройства…"
+                "Удаляем сохранённый вход и личные данные с устройства…"
             } else {
                 "Удаляем сохранённый вход. Текущий сеанс может продолжать работу."
             }
@@ -1111,7 +1121,8 @@ impl Controller {
                     Ok(())
                 };
                 let playback = playback_deletion.and_then(|task| task.map_or(Ok(()), |task| task.run()));
-                let cache = metadata.and(audio).and(playback);
+                let home = home_deletion.and_then(|task| task.map_or(Ok(()), |task| task.clear())).map_err(|_| ());
+                let cache = metadata.and(audio).and(playback).and(home);
                 let mut final_values = task.4;
                 final_values.forget_pending = false;
                 let settings = if deletion.is_ok() && cache.is_ok() {
@@ -1171,7 +1182,7 @@ impl Controller {
                         } else if result.deletion.is_err() {
                             "Не удалось подтвердить удаление сохранённого входа. Он не будет восстанавливаться автоматически; повторите очистку."
                         } else if result.cache.is_err() {
-                            "Вход удалён, но очистка личного кеша не завершена. Повторите очистку."
+                            "Вход удалён, но очистка личных данных не завершена. Повторите очистку."
                         } else {
                             "Данные удалены, но завершение операции не удалось записать. Повторите проверку."
                         }.into();

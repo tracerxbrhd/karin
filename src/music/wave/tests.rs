@@ -404,6 +404,197 @@ fn personal_tuning_uses_only_advertised_seeds_and_requires_their_confirmation() 
 }
 
 #[test]
+fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_order() {
+    let settings = serde_json::json!({"result":{"blocks":[
+        {"type":"unknown","items":[{"id":{"type":"activity","tag":"invented"},"name":"Ignored"}]},
+        {"type":"contexts","items":[
+            {"id":{"type":"activity","tag":"working"},"name":"Занятие"},
+            {"id":{"type":"activity","tag":"work/bad"},"name":"Ignored"},
+            {"id":{"type":"genre","tag":"bad-name"},"name":"\u{0007}"},
+            null
+        ]}
+    ]}});
+    let dashboard = serde_json::json!({"result":{"stations":[
+        {"station":{"id":{"type":"query-2-vibe","tag":"12"},"name":"Рекомендация"}},
+        {"station":{"id":{"type":"query-2-vibe","tag":"not-numeric"},"name":"Ignored"}},
+        {"station":{"id":{"type":"activity","tag":"working"},"name":"Duplicate"}}
+    ]}});
+    let directory = serde_json::json!({"result":[
+        {"station":{"id":{"type":"micro-genre","tag":"swing-jazz"},"name":"Свинг"}},
+        {"station":{"id":{"type":"genre","tag":"jazz"},"name":"Джаз"}},
+        {"station":{"id":{"type":"author","tag":"disabled-kind"},"name":"Ignored"}}
+    ]});
+    let mut reply: serde_json::Value =
+        serde_json::from_str(&session_body("batch-1", &[43], Some("radio-1"))).unwrap();
+    reply["result"]["wave"] = serde_json::json!({"seeds":["query-2-vibe:12"]});
+    let (service, server, listener) = fixture(
+        vec![
+            (200, ACCOUNT.into()),
+            (200, settings.to_string()),
+            (200, dashboard.to_string()),
+            (200, directory.to_string()),
+            (200, reply.to_string()),
+            (200, track_body(&[43])),
+        ],
+        None,
+    );
+    let token = token();
+    assert!(service.personal_wave_discovery(&token).is_err());
+    service.account(&token).unwrap();
+    let discovery = service.personal_wave_discovery(&token).unwrap();
+    assert!(!discovery.catalogue_partial);
+    assert_eq!(
+        discovery
+            .scenarios
+            .iter()
+            .map(WaveScenario::id)
+            .collect::<Vec<_>>(),
+        [
+            "activity:working",
+            "query-2-vibe:12",
+            "genre:jazz",
+            "micro-genre:swing-jazz"
+        ]
+    );
+    assert_eq!(discovery.scenarios[0].title(), "Занятие");
+    assert!(discovery.scenarios[0].kind() == WaveScenarioKind::Activity);
+    assert!(discovery.scenarios[1].kind() == WaveScenarioKind::Recommendation);
+    assert!(discovery.scenarios[2].kind() == WaveScenarioKind::Genre);
+    assert_eq!(
+        service
+            .begin_wave_from(
+                &token,
+                &discovery.scenarios[1].source(),
+                &WaveCancellation::default()
+            )
+            .unwrap()
+            .1
+            .tracks[0]
+            .id,
+        "43"
+    );
+    let requests = complete(server, listener);
+    assert!(requests[1].starts_with("GET /rotor/wave/settings?seeds=user%3Aonyourwave "));
+    assert!(requests[2].starts_with("GET /rotor/stations/dashboard "));
+    assert!(requests[3].starts_with("GET /rotor/stations/list "));
+    assert!(requests[4].starts_with("POST /rotor/session/new "));
+    assert_eq!(
+        json_body(&requests[4])["seeds"],
+        serde_json::json!(["query-2-vibe:12"])
+    );
+}
+
+#[test]
+fn discovery_preserves_available_context_and_stops_reads_on_account_retirement() {
+    let settings = r#"{"result":{"blocks":[{"type":"contexts","items":[{"id":{"type":"activity","tag":"working"},"name":"Работаю"}]}]}}"#;
+    let (service, server, listener) = fixture(
+        vec![
+            (200, ACCOUNT.into()),
+            (200, settings.into()),
+            (503, "{}".into()),
+            (503, "{}".into()),
+        ],
+        None,
+    );
+    let access = token();
+    service.account(&access).unwrap();
+    let discovery = service.personal_wave_discovery(&access).unwrap();
+    assert!(discovery.catalogue_partial);
+    assert_eq!(discovery.scenarios[0].id(), "activity:working");
+    assert_eq!(complete(server, listener).len(), 4);
+    let (service, server, listener) = fixture(
+        vec![(200, ACCOUNT.into()), (200, settings.into())],
+        Some(Hook::ClearAccount(1)),
+    );
+    service.account(&access).unwrap();
+    assert!(service.personal_wave_discovery(&access).is_err());
+    assert_eq!(complete(server, listener).len(), 2);
+}
+
+#[test]
+fn catalog_wave_starts_only_after_exact_account_bound_station_and_session_confirmation() {
+    let id = NonZeroU64::new(42).unwrap();
+    let album = WaveSource::Album(id);
+    let artist = WaveSource::Artist(id);
+    let playlist = WaveSource::from_playlist(&PlaylistId {
+        owner: "1234".into(),
+        kind: "7".into(),
+    })
+    .unwrap();
+    for (source, kind, tag) in [
+        (album, "album", "42"),
+        (artist, "artist", "42"),
+        (playlist, "playlist", "1234_7"),
+    ] {
+        let station = serde_json::json!({"result":[{"station":{"id":{"type":kind,"tag":tag},"name":"Каталог"}}]});
+        let station_path = format!("GET /rotor/station/{kind}:{tag}/info ");
+        for (confirmed_station, reply_seed, admit_track) in [
+            (false, tag, false),
+            (true, "wrong", false),
+            (true, tag, true),
+        ] {
+            let mut reply: serde_json::Value =
+                serde_json::from_str(&session_body("batch-1", &[43], Some("radio-1"))).unwrap();
+            reply["result"]["descriptionSeed"] = serde_json::json!({"type":kind,"tag":reply_seed});
+            let mut responses = vec![
+                (200, ACCOUNT.into()),
+                (
+                    200,
+                    if confirmed_station {
+                        station.to_string()
+                    } else {
+                        r#"{"result":[]}"#.into()
+                    },
+                ),
+            ];
+            if confirmed_station {
+                responses.push((200, reply.to_string()));
+            }
+            if admit_track {
+                responses.push((200, track_body(&[43])));
+            }
+            let (service, server, listener) = fixture(responses, None);
+            let access = token();
+            service.account(&access).unwrap();
+            let cancel = WaveCancellation::default();
+            let result = service.begin_wave_from(&access, &source, &cancel);
+            if admit_track {
+                assert_eq!(result.unwrap().1.tracks[0].id, "43");
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    WaveError::SourceNotAccepted.after_response(WaveStage::Session, 200)
+                );
+                assert!(cancel.is_cancelled());
+            }
+            let requests = complete(server, listener);
+            assert!(
+                requests[1].starts_with(&station_path),
+                "unexpected station route"
+            );
+            if confirmed_station {
+                assert_eq!(
+                    json_body(&requests[2])["seeds"],
+                    serde_json::json!([format!("{kind}:{tag}")])
+                );
+            }
+        }
+        let (service, server, listener) = fixture(
+            vec![(200, ACCOUNT.into()), (200, station.to_string())],
+            Some(Hook::ClearAccount(1)),
+        );
+        let access = token();
+        service.account(&access).unwrap();
+        assert!(
+            service
+                .begin_wave_from(&access, &source, &WaveCancellation::default())
+                .is_err()
+        );
+        assert_eq!(complete(server, listener).len(), 2);
+    }
+}
+
+#[test]
 fn track_source_rejects_an_explicitly_different_seed_without_normalizing_or_retrying() {
     for (field, evidence) in [
         (

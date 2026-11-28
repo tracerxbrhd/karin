@@ -5,9 +5,9 @@
 //! Feedback acknowledgement and confirmed playback are tracked separately.
 
 use super::{
-    Id, MusicError, MusicService, PAGE_SIZE, SearchBinding, SearchTrackHit, Track,
-    decode_track_batch, forbidden_error, network_error, order_search_tracks, read_body,
-    validate_id,
+    Album, Artist, Id, MusicError, MusicService, PAGE_SIZE, PlaylistId, SearchBinding,
+    SearchTrackHit, Track, decode_track_batch, forbidden_error, network_error, order_search_tracks,
+    read_body, read_body_bounded, validate_id,
 };
 use crate::{playback::PlaybackState, session::AccessToken};
 use reqwest::{
@@ -32,7 +32,10 @@ const MAX_QUEUE: usize = 500;
 const MAX_HEARD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FROM: &str = "unofficial-client-own";
 
+mod discovery;
 mod settings;
+pub use discovery::WaveStation;
+pub(crate) use discovery::{WaveScenario, WaveScenarioKind};
 pub(crate) use settings::WaveSettingGroup;
 pub use settings::WaveTuning;
 
@@ -43,8 +46,15 @@ pub enum WaveSource {
     #[default]
     Personal,
     Track(NonZeroU64),
+    Album(NonZeroU64),
+    Artist(NonZeroU64),
+    Playlist {
+        owner: NonZeroU64,
+        kind: NonZeroU64,
+    },
     LikedCollection,
     TunedPersonal(WaveTuning),
+    Station(WaveStation),
 }
 impl WaveSource {
     pub fn from_track(track: &Track) -> Option<Self> {
@@ -56,14 +66,40 @@ impl WaveSource {
         catalog_id(id).map(Self::Track)
     }
 
+    pub fn from_album(album: &Album) -> Option<Self> {
+        catalog_id(&album.id).map(Self::Album)
+    }
+
+    pub fn from_artist(artist: &Artist) -> Option<Self> {
+        catalog_id(&artist.id).map(Self::Artist)
+    }
+
+    pub fn from_playlist(id: &PlaylistId) -> Option<Self> {
+        Some(Self::Playlist {
+            owner: catalog_id(&id.owner)?,
+            kind: catalog_id(&id.kind)?,
+        })
+    }
+
     fn seed(&self, binding: &SearchBinding) -> (&'static str, String) {
         match self {
             Self::Personal | Self::TunedPersonal(_) => ("user", "onyourwave".into()),
             Self::Track(id) => ("track", id.to_string()),
+            Self::Album(id) => ("album", id.to_string()),
+            Self::Artist(id) => ("artist", id.to_string()),
+            Self::Playlist { owner, kind } => ("playlist", format!("{owner}_{kind}")),
             // The first-party favorites page resolves its own kind-3 playlist.
             // Its seed is account-bound and needs no local track snapshot.
             Self::LikedCollection => ("playlist", format!("{}_3", binding.uid)),
+            Self::Station(station) => station.seed(),
         }
+    }
+
+    fn requires_catalog_confirmation(&self) -> bool {
+        matches!(
+            self,
+            Self::Album(_) | Self::Artist(_) | Self::Playlist { .. }
+        )
     }
 }
 impl fmt::Debug for WaveSource {
@@ -71,8 +107,12 @@ impl fmt::Debug for WaveSource {
         f.write_str(match self {
             Self::Personal => "WaveSource::Personal",
             Self::Track(_) => "WaveSource::Track([redacted])",
+            Self::Album(_) => "WaveSource::Album([redacted])",
+            Self::Artist(_) => "WaveSource::Artist([redacted])",
+            Self::Playlist { .. } => "WaveSource::Playlist([redacted])",
             Self::LikedCollection => "WaveSource::LikedCollection",
             Self::TunedPersonal(_) => "WaveSource::TunedPersonal([redacted])",
+            Self::Station(_) => "WaveSource::Station([redacted])",
         })
     }
 }
@@ -372,6 +412,17 @@ impl MusicService {
         cancellation.check()?;
         let binding = self.search_binding(token)?;
         let (seed_kind, seed_tag) = source.seed(&binding);
+        if source.requires_catalog_confirmation() {
+            let confirmed = self
+                .confirms_catalog_station(token, &binding, seed_kind, &seed_tag)
+                .map_err(|error| WaveError::from(error).at(WaveStage::Session))
+                .inspect_err(|_| cancellation.cancel())?;
+            cancellation.check()?;
+            if !confirmed {
+                cancellation.cancel();
+                return Err(WaveError::SourceNotAccepted.after_response(WaveStage::Session, 200));
+            }
+        }
         let tuning = match source {
             WaveSource::TunedPersonal(tuning) => Some(tuning),
             _ => None,
@@ -407,8 +458,14 @@ impl MusicService {
             .inspect_err(|_| cancellation.cancel())?;
         // The track seed is an explicit Rotor contract with optional echo.
         // Favorites must confirm the playlist source before admitting a batch.
-        let base_accepted = matches!(source, WaveSource::Personal)
-            || wire.matches_seed(seed_kind, &seed_tag, matches!(source, WaveSource::Track(_)));
+        let base_accepted = match source {
+            WaveSource::Personal => true,
+            WaveSource::Album(_)
+            | WaveSource::Artist(_)
+            | WaveSource::Playlist { .. }
+            | WaveSource::Station(_) => wire.matches_exact_seed(seed_kind, &seed_tag, true),
+            _ => wire.matches_seed(seed_kind, &seed_tag, matches!(source, WaveSource::Track(_))),
+        };
         let tuning_accepted = tuning.is_none_or(|tuning| wire.matches_tuning(tuning));
         if !base_accepted || !tuning_accepted {
             cancellation.cancel();
@@ -718,38 +775,45 @@ struct SessionWire {
     terminated: bool,
 }
 impl SessionWire {
-    fn matches_tuning(&self, tuning: &WaveTuning) -> bool {
-        let seeds = if let Some(seeds) = &self.accepted_seeds {
+    fn echoed_seeds(&self, include_description: bool) -> Option<Vec<SeedWire>> {
+        if let Some(seeds) = &self.accepted_seeds {
             serde_json::from_str::<Vec<SeedWire>>(seeds.get()).ok()
+        } else if let Some(wave) = &self.wave
+            && let Some(seeds) = serde_json::from_str::<WaveModelWire>(wave.get())
+                .ok()?
+                .seeds
+        {
+            Some(
+                seeds
+                    .into_iter()
+                    .map(|seed| {
+                        let (kind, tag) = seed.split_once(':').unwrap_or((&seed, ""));
+                        SeedWire {
+                            kind: Some(kind.into()),
+                            tag: Some(tag.into()),
+                        }
+                    })
+                    .collect(),
+            )
+        } else if include_description {
+            Some(vec![
+                serde_json::from_str(self.description_seed.as_ref()?.get()).ok()?,
+            ])
         } else {
-            self.wave
-                .as_ref()
-                .and_then(|wave| serde_json::from_str::<WaveModelWire>(wave.get()).ok())
-                .and_then(|wave| wave.seeds)
-                .map(|seeds| {
-                    seeds
-                        .into_iter()
-                        .map(|seed| {
-                            let (kind, tag) = seed.split_once(':').unwrap_or((&seed, ""));
-                            SeedWire {
-                                kind: Some(kind.into()),
-                                tag: Some(tag.into()),
-                            }
-                        })
-                        .collect()
-                })
-        };
-        let Some(seeds) = seeds else {
-            return false;
-        };
-        tuning.seed_pairs().all(|(kind, tag)| {
-            let mut reported = seeds.iter().filter(|seed| {
-                seed.kind
-                    .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case(kind))
-            });
-            let matches = |seed: &SeedWire| seed.tag.as_deref() == Some(tag);
-            reported.next().is_some_and(matches) && reported.all(matches)
+            None
+        }
+    }
+
+    fn matches_exact_seed(&self, kind: &str, tag: &str, include_description: bool) -> bool {
+        self.echoed_seeds(include_description)
+            .is_some_and(|seeds| contains_exact_seed(&seeds, kind, tag))
+    }
+
+    fn matches_tuning(&self, tuning: &WaveTuning) -> bool {
+        self.echoed_seeds(false).is_some_and(|seeds| {
+            tuning
+                .seed_pairs()
+                .all(|(kind, tag)| contains_exact_seed(&seeds, kind, tag))
         })
     }
 
@@ -783,6 +847,16 @@ impl SessionWire {
             None => allow_missing,
         }
     }
+}
+
+fn contains_exact_seed(seeds: &[SeedWire], kind: &str, tag: &str) -> bool {
+    let mut reported = seeds.iter().filter(|seed| {
+        seed.kind
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(kind))
+    });
+    let matches = |seed: &SeedWire| seed.tag.as_deref() == Some(tag);
+    reported.next().is_some_and(matches) && reported.all(matches)
 }
 
 fn seed_tag_matches(kind: &str, tag: &str, wire_tag: &str) -> bool {

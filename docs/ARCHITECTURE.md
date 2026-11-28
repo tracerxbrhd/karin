@@ -126,19 +126,25 @@ that avoid clipping, and listening attribution during the overlap.
 
 [GStreamer gapless playback](https://gstreamer.freedesktop.org/documentation/playback/streamsynchronizer.html) · [MP3 trim support](https://gstreamer.freedesktop.org/releases/1.22/) · [GStreamer mixer](https://gstreamer.freedesktop.org/documentation/audiomixer/audiomixer.html)
 
-My Wave starts on request and uses the same player for the personal, track and
-Liked Tracks sources. Rotor receives a typed seed through `POST /rotor/session/new`.
+My Wave starts on request and uses the same player and feedback for every source.
+Rotor receives a typed seed through `POST /rotor/session/new`.
 The personal tuning dialog reads `GET /rotor/wave/settings` for the personal
 seed. It offers supported enum choices with matching server-provided seeds.
 The same start operation sends the selected seeds and admits the first batch
 only when the response confirms the requested source and settings.
+The Home directory combines activity contexts, the Rotor dashboard and the
+station list. It keeps the provider's names and filters unknown, malformed or
+duplicate selectors. Only this directory creates station sources. Album, artist
+and playlist actions confirm an exact source with `GET /rotor/station/{seed}/info`
+before starting; the session must echo the source before track lookup. The
+station list has a dedicated 4 MiB response bound for the full catalog.
 The liked source uses the authenticated account's kind-3 playlist as a single
 seed. Rotor derives recommendations from that collection without needing a
 local list of track IDs. Its bounded feedback queue uses actual listening
 events. An ambiguous write stops continuation. Retry starts a new session for
 the same source. Manual future-order editing is unavailable during Wave.
 
-[Track seed contract](https://ym.marshal.dev/radio/) · [Yandex's Liked Tracks Wave](https://yandexmusic.userecho.ru/communities/45/topics/10818-filtr-trekov-v-plejliste-mne-nravitsya?page=1)
+[Rotor session contract](https://ym.marshal.dev/yandex_music._client.rotor_sessions/) · [Station discovery and info](https://ym.marshal.dev/yandex_music._client.radio/) · [Yandex's Liked Tracks Wave](https://yandexmusic.userecho.ru/communities/45/topics/10818-filtr-trekov-v-plejliste-mne-nravitsya?page=1)
 
 One default-on 2 GiB budget coordinates metadata, artwork and audio. Private
 staging, atomic publication, integrity checks and shared LRU protect stored
@@ -177,9 +183,12 @@ credits on hover or focus when animations are enabled.
 Home continuation projects the currently owned ordinary queue occurrence and
 calls the same transport action as the footer. A restored continuation waits
 for Play. The Liked Tracks Wave shortcut uses the existing collection seed.
-Home keeps four successfully opened album or playlist routes in memory. They
-are current-account shortcuts, cleared at account teardown, and reopen through
-the ordinary catalog checks.
+Home ranks a bounded set of successfully opened albums and playlists by recent
+and repeated opens. Pins and this local ordering use a separate private record
+bound to the validated account. Logout removes that record through the existing
+forget barrier. A saved Wave shortcut contains an advertised selector only. It
+must match a fresh signed-in catalogue entry before starting a normal session.
+Collection shortcuts reopen through the ordinary catalog checks.
 
 The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The

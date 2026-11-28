@@ -1,0 +1,754 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Account-bound Home shortcuts and on-demand service discovery.
+
+use super::*;
+use crate::{
+    cache::AccountScope,
+    music::wave::{WaveScenario, WaveScenarioKind},
+    settings::{
+        SettingsStore,
+        home::{Entry, ItemId, MAX_PINS, Profile},
+    },
+};
+
+const PREVIEW: usize = 4;
+const SCENARIO_BATCH: usize = 8;
+
+#[derive(Clone)]
+struct Section {
+    widget: gtk::Box,
+    rows: gtk::ListBox,
+}
+
+impl Section {
+    fn new(name: &str, title: &str) -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        widget.set_widget_name(name);
+        widget.set_visible(false);
+        widget.append(&text(title, "title-3"));
+        let rows = list();
+        widget.append(&rows);
+        Self { widget, rows }
+    }
+
+    fn clear(&self) {
+        clear_list(&self.rows);
+        self.widget.set_visible(false);
+    }
+}
+
+#[derive(Default)]
+struct Local {
+    generation: Option<u64>,
+    scope: Option<AccountScope>,
+    store: Option<SettingsStore>,
+    profile: Profile,
+    loading: bool,
+    visit_intent: Option<ItemId>,
+    save_failed: bool,
+}
+
+struct DetailPin {
+    button: glib::WeakRef<gtk::Button>,
+    entry: Entry,
+}
+
+#[derive(Default)]
+enum Catalogue {
+    #[default]
+    Idle,
+    Loading,
+    Ready {
+        scenarios: Vec<WaveScenario>,
+        partial: bool,
+    },
+    Failed(MusicError),
+}
+
+#[derive(Clone)]
+pub(in crate::ui::music) struct Library {
+    local: Rc<RefCell<Local>>,
+    catalogue: Rc<RefCell<Catalogue>>,
+    pinned: Section,
+    recent: Section,
+    frequent: Section,
+    discovery: gtk::Box,
+    default_scenarios: gtk::ListBox,
+    choices: gtk::DropDown,
+    rows: gtk::ListBox,
+    more: gtk::Button,
+    fetch: gtk::Button,
+    status: gtk::Label,
+    spinner: gtk::Spinner,
+    storage_status: gtk::Label,
+    reveal: Rc<Cell<bool>>,
+    limit: Rc<Cell<usize>>,
+    detail_pin: Rc<RefCell<Option<DetailPin>>>,
+}
+
+impl Library {
+    pub(super) fn new(container: &gtk::Box) -> Self {
+        let pinned = Section::new("music-home-pinned", "Закреплённое");
+        let recent = Section::new("music-home-recent", "Недавно открывали");
+        let frequent = Section::new("music-home-frequent", "Часто открываете");
+        for section in [&pinned, &recent, &frequent] {
+            container.append(&section.widget);
+        }
+
+        let discovery = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        discovery.set_widget_name("music-home-wave-discovery");
+        discovery.append(&text("Сценарии Волны", "title-3"));
+        let default_scenarios = list();
+        discovery.append(&default_scenarios);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let fetch = gtk::Button::with_label("Подборки Яндекс Музыки");
+        fetch.set_widget_name("music-home-wave-discover");
+        controls.append(&fetch);
+        let spinner = gtk::Spinner::new();
+        spinner.set_visible(false);
+        controls.append(&spinner);
+        discovery.append(&controls);
+
+        let choices = gtk::DropDown::from_strings(&["Рекомендации", "Жанры", "Занятия"]);
+        choices.set_widget_name("music-home-wave-category");
+        choices.update_property(&[gtk::accessible::Property::Label(
+            "Категория сценариев Волны",
+        )]);
+        choices.set_halign(gtk::Align::Start);
+        choices.set_visible(false);
+        discovery.append(&choices);
+        let status = text("", "dim-label");
+        status.set_visible(false);
+        discovery.append(&status);
+        let rows = list();
+        discovery.append(&rows);
+
+        let more = gtk::Button::with_label("Показать ещё");
+        more.set_widget_name("music-home-wave-more");
+        more.set_halign(gtk::Align::Start);
+        more.set_visible(false);
+        discovery.append(&more);
+        container.append(&discovery);
+
+        let storage_status = text("", "dim-label");
+        storage_status.set_visible(false);
+        container.append(&storage_status);
+
+        Self {
+            local: Rc::default(),
+            catalogue: Rc::default(),
+            pinned,
+            recent,
+            frequent,
+            discovery,
+            default_scenarios,
+            choices,
+            rows,
+            more,
+            fetch,
+            status,
+            spinner,
+            storage_status,
+            reveal: Rc::default(),
+            limit: Rc::new(Cell::new(SCENARIO_BATCH)),
+            detail_pin: Rc::default(),
+        }
+    }
+
+    pub(in crate::ui::music) fn clear(&self) {
+        self.local.replace(Local::default());
+        self.catalogue.replace(Catalogue::Idle);
+        self.reveal.set(false);
+        self.limit.set(SCENARIO_BATCH);
+        self.detail_pin.borrow_mut().take();
+        for section in [&self.pinned, &self.recent, &self.frequent] {
+            section.clear();
+        }
+        clear_list(&self.default_scenarios);
+        clear_list(&self.rows);
+        self.choices.set_visible(false);
+        self.more.set_visible(false);
+        self.status.set_visible(false);
+        self.spinner.set_spinning(false);
+        self.spinner.set_visible(false);
+        self.storage_status.set_visible(false);
+        self.discovery.set_visible(false);
+    }
+}
+
+impl Controller {
+    pub(in crate::ui::music) fn connect_home_library(self: &Rc<Self>) {
+        let parts = &self.widgets.home_library;
+        let weak = Rc::downgrade(self);
+        parts.fetch.connect_clicked(move |_| {
+            let Some(this) = weak.upgrade() else { return };
+            let parts = &this.widgets.home_library;
+            let already_revealed = parts.reveal.replace(true);
+            parts.limit.set(SCENARIO_BATCH);
+            if !already_revealed
+                && matches!(
+                    *parts.catalogue.borrow(),
+                    Catalogue::Ready { partial: false, .. }
+                )
+            {
+                this.render_home_library();
+            } else {
+                this.discover_home();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        parts.choices.connect_selected_notify(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.widgets.home_library.limit.set(SCENARIO_BATCH);
+                this.render_home_library();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        parts.more.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                let limit = &this.widgets.home_library.limit;
+                limit.set(limit.get().saturating_add(SCENARIO_BATCH));
+                this.render_home_library();
+            }
+        });
+    }
+
+    pub(in crate::ui::music) fn home_generation(&self) -> Option<u64> {
+        let model = self.model.borrow();
+        (model.account_valid
+            && !model.closed
+            && model
+                .token
+                .as_ref()
+                .is_some_and(|token| !token.is_expired()))
+        .then_some(model.generation)
+    }
+
+    pub(in crate::ui::music) fn bind_home_account(
+        self: &Rc<Self>,
+        scope: AccountScope,
+        store: Option<SettingsStore>,
+    ) {
+        let Some(generation) = self.home_generation() else {
+            return;
+        };
+        let parts = &self.widgets.home_library;
+        parts.clear();
+        parts.local.replace(Local {
+            generation: Some(generation),
+            scope: Some(scope.clone()),
+            store: store.clone(),
+            loading: store.is_some(),
+            ..Local::default()
+        });
+        self.render_home_library();
+        let Some(store) = store else { return };
+        self.persistence_job(
+            move || store.load_home(&scope),
+            move |this, result| {
+                if this.home_generation() != Some(generation) {
+                    return;
+                }
+                let parts = &this.widgets.home_library;
+                let mut local = parts.local.borrow_mut();
+                let mut needs_save = false;
+                match result {
+                    Ok(Ok(mut saved)) => {
+                        needs_save = local.profile.recent().next().is_some();
+                        saved.merge_visits(std::mem::take(&mut local.profile));
+                        local.profile = saved;
+                    }
+                    _ => {
+                        local.save_failed = true;
+                    }
+                }
+                local.loading = false;
+                let needs_discovery = local
+                    .profile
+                    .pins()
+                    .iter()
+                    .any(|pin| matches!(pin.id, ItemId::AdvertisedWave { .. }));
+                drop(local);
+                this.render_home_library();
+                this.sync_home_detail_pin();
+                if needs_save {
+                    this.save_home_library();
+                }
+                if needs_discovery && matches!(*parts.catalogue.borrow(), Catalogue::Idle) {
+                    this.discover_home();
+                }
+            },
+        );
+    }
+
+    fn save_home_library(self: &Rc<Self>) {
+        let (write, scope, profile) = {
+            let local = self.widgets.home_library.local.borrow();
+            if local.loading {
+                return;
+            }
+            let (Some(scope), Some(store)) = (&local.scope, &local.store) else {
+                return;
+            };
+            let Ok(write) = store.reserve_home_write() else {
+                return;
+            };
+            (write, scope.clone(), local.profile.clone())
+        };
+        let generation = self.home_generation();
+        self.persistence_job(
+            move || write.save(&scope, profile),
+            move |this, result| {
+                if this.home_generation() != generation {
+                    return;
+                }
+                let parts = &this.widgets.home_library;
+                match result {
+                    Ok(Ok(true)) => parts.local.borrow_mut().save_failed = false,
+                    Ok(Ok(false)) => return,
+                    _ => parts.local.borrow_mut().save_failed = true,
+                }
+                this.render_home_storage_status();
+            },
+        );
+    }
+
+    pub(in crate::ui::music) fn home_visit_album(&self, id: &str) {
+        self.widgets.home_library.local.borrow_mut().visit_intent =
+            Some(ItemId::Album { id: id.to_owned() });
+    }
+
+    pub(in crate::ui::music) fn home_visit_playlist(&self, id: &PlaylistId) {
+        self.widgets.home_library.local.borrow_mut().visit_intent = Some(playlist_key(id));
+    }
+
+    pub(in crate::ui::music) fn record_home_collection(self: &Rc<Self>, source: &FeedSource) {
+        if self.widgets.stack.visible_child_name().as_deref() != Some("detail") {
+            return;
+        }
+        let Some(generation) = self.home_generation() else {
+            return;
+        };
+        let entry = match source {
+            FeedSource::Playlist(item) => Entry::new(playlist_key(&item.id), &item.title),
+            FeedSource::SearchPlaylist(item) => Entry::new(playlist_key(&item.id), &item.title),
+            FeedSource::Album(item) => Entry::new(
+                ItemId::Album {
+                    id: item.id.clone(),
+                },
+                &item.title,
+            ),
+            _ => None,
+        };
+        let Some(entry) = entry else { return };
+        let parts = &self.widgets.home_library;
+        let mut local = parts.local.borrow_mut();
+        if *local.generation.get_or_insert(generation) != generation {
+            return;
+        }
+        let opened = local.visit_intent.as_ref() == Some(&entry.id);
+        if opened {
+            local.visit_intent.take();
+            local.profile.record(entry.clone());
+        }
+        drop(local);
+        self.mount_home_detail_pin(entry);
+        if opened {
+            self.render_home_library();
+            self.save_home_library();
+        }
+    }
+
+    fn mount_home_detail_pin(self: &Rc<Self>, entry: Entry) {
+        let actions = self.detail_secondary_actions();
+        if let Some(previous) = actions.last_child()
+            && previous.widget_name() == "music-home-detail-pin"
+        {
+            actions.remove(&previous);
+        }
+        let generation = self.home_generation();
+        let button = gtk::Button::new();
+        button.set_widget_name("music-home-detail-pin");
+        button.set_valign(gtk::Align::Center);
+        let weak = Rc::downgrade(self);
+        let item = entry.clone();
+        button.connect_clicked(move |button| {
+            let Some(this) = weak
+                .upgrade()
+                .filter(|this| this.home_generation() == generation)
+            else {
+                return;
+            };
+            this.toggle_home_pin(item.clone());
+            this.describe_home_pin(button, &item);
+        });
+        let parts = &self.widgets.home_library;
+        self.describe_home_pin(&button, &entry);
+        parts.detail_pin.replace(Some(DetailPin {
+            button: button.downgrade(),
+            entry,
+        }));
+        actions.append(&button);
+    }
+
+    fn sync_home_detail_pin(&self) {
+        if let Some(pin) = self.widgets.home_library.detail_pin.borrow().as_ref()
+            && let Some(button) = pin.button.upgrade()
+        {
+            self.describe_home_pin(&button, &pin.entry);
+        }
+    }
+
+    pub(in crate::ui::music) fn append_detail_wave(
+        self: &Rc<Self>,
+        source: Option<WaveSource>,
+        title: &str,
+    ) {
+        if let Some(button) = source.and_then(|source| self.catalog_wave_button(source, title)) {
+            self.detail_secondary_actions().append(&button);
+        }
+    }
+
+    fn detail_secondary_actions(&self) -> gtk::Box {
+        let hero = self
+            .widgets
+            .detail
+            .first_child()
+            .and_then(|back| back.next_sibling());
+        if let Some(actions) = hero
+            .as_ref()
+            .and_then(|hero| hero.next_sibling())
+            .filter(|child| child.widget_name() == "music-detail-secondary-actions")
+            .and_downcast::<gtk::Box>()
+        {
+            return actions;
+        }
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        actions.set_widget_name("music-detail-secondary-actions");
+        actions.set_halign(gtk::Align::Start);
+        self.widgets
+            .detail
+            .insert_child_after(&actions, hero.as_ref());
+        actions
+    }
+
+    fn describe_home_pin(&self, button: &gtk::Button, entry: &Entry) {
+        let local = self.widgets.home_library.local.borrow();
+        let pinned = local.profile.pinned(&entry.id);
+        let label = if pinned {
+            "Открепить"
+        } else {
+            "Закрепить"
+        };
+        button.set_label(label);
+        button.set_sensitive(!local.loading && (pinned || local.profile.pins().len() < MAX_PINS));
+        let accessible = format!("{label} «{}» на главной", entry.title);
+        button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
+        button.set_tooltip_text(Some(if !pinned && local.profile.pins().len() >= MAX_PINS {
+            "Открепите один из сценариев или коллекций на главной"
+        } else {
+            label
+        }));
+    }
+
+    fn toggle_home_pin(self: &Rc<Self>, item: Entry) {
+        if self.home_generation().is_none() {
+            return;
+        }
+        let mut local = self.widgets.home_library.local.borrow_mut();
+        if local.loading || !local.profile.toggle_pin(item) {
+            return;
+        }
+        drop(local);
+        self.render_home_library();
+        self.sync_home_detail_pin();
+        self.save_home_library();
+    }
+
+    fn discover_home(self: &Rc<Self>) {
+        let parts = &self.widgets.home_library;
+        if matches!(*parts.catalogue.borrow(), Catalogue::Loading) {
+            return;
+        }
+        let (Some(generation), Some(service), Some(token)) = (
+            self.home_generation(),
+            self.service.clone(),
+            self.model.borrow().token.clone(),
+        ) else {
+            return;
+        };
+        parts.catalogue.replace(Catalogue::Loading);
+        self.render_home_library();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || service.personal_wave_discovery(&token))
+                .await
+                .unwrap_or(Err(MusicError::Configuration));
+            let Some(this) = weak
+                .upgrade()
+                .filter(|this| this.home_generation() == Some(generation))
+            else {
+                return;
+            };
+            let parts = &this.widgets.home_library;
+            parts.catalogue.replace(match result {
+                Ok(result) => Catalogue::Ready {
+                    scenarios: result.scenarios,
+                    partial: result.catalogue_partial,
+                },
+                Err(error) => Catalogue::Failed(error),
+            });
+            this.render_home_library();
+        });
+    }
+
+    fn render_home_storage_status(&self) {
+        let parts = &self.widgets.home_library;
+        let failed = parts.local.borrow().save_failed;
+        parts.storage_status.set_text(if failed {
+            "Не удалось сохранить главную. Изменения действуют в этом запуске."
+        } else {
+            ""
+        });
+        parts.storage_status.set_visible(failed);
+    }
+
+    pub(in crate::ui::music) fn render_home_library(self: &Rc<Self>) {
+        let Some(generation) = self.home_generation() else {
+            return;
+        };
+        let parts = &self.widgets.home_library;
+        let profile = {
+            let local = parts.local.borrow();
+            if local.generation.is_some_and(|owner| owner != generation) {
+                return;
+            }
+            local.profile.clone()
+        };
+        let catalogue = parts.catalogue.borrow();
+        let scenarios = match &*catalogue {
+            Catalogue::Ready { scenarios, .. } => scenarios.as_slice(),
+            _ => &[],
+        };
+        for (section, items, row_name) in [
+            (
+                &parts.pinned,
+                profile.pins().iter().collect::<Vec<_>>(),
+                "music-home-pinned-item",
+            ),
+            (
+                &parts.recent,
+                profile.recent().take(PREVIEW).collect(),
+                "music-home-recent-collection",
+            ),
+            (
+                &parts.frequent,
+                profile.frequent().take(PREVIEW).collect(),
+                "music-home-frequent-item",
+            ),
+        ] {
+            clear_list(&section.rows);
+            for item in &items {
+                section
+                    .rows
+                    .append(&self.home_library_row(item, scenarios, generation, row_name, false));
+            }
+            section.widget.set_visible(!items.is_empty());
+        }
+        clear_list(&parts.default_scenarios);
+        for (id, label) in [
+            (ItemId::PersonalWave, "Моя волна"),
+            (ItemId::LikedWave, "По «Мне нравится»"),
+        ] {
+            let item = Entry::new(id, label).expect("static Home actions are valid");
+            parts.default_scenarios.append(&self.home_library_row(
+                &item,
+                scenarios,
+                generation,
+                "music-home-wave-scenario",
+                false,
+            ));
+        }
+        clear_list(&parts.rows);
+        parts.discovery.set_visible(true);
+        let loading = matches!(*catalogue, Catalogue::Loading);
+        parts.spinner.set_visible(loading);
+        parts.spinner.set_spinning(loading);
+        parts.fetch.set_sensitive(!loading);
+        let revealed = parts.reveal.get();
+        parts.choices.set_visible(revealed && !scenarios.is_empty());
+        let visible_kind = match parts.choices.selected() {
+            1 => WaveScenarioKind::Genre,
+            2 => WaveScenarioKind::Activity,
+            _ => WaveScenarioKind::Recommendation,
+        };
+        let limit = parts.limit.get();
+        let mut count = 0;
+        if revealed {
+            for scenario in scenarios
+                .iter()
+                .filter(|scenario| scenario.kind() == visible_kind)
+            {
+                count += 1;
+                if count <= limit
+                    && let Some(item) = Entry::new(
+                        ItemId::AdvertisedWave { id: scenario.id() },
+                        scenario.title(),
+                    )
+                {
+                    parts.rows.append(&self.home_library_row(
+                        &item,
+                        scenarios,
+                        generation,
+                        "music-home-wave-scenario",
+                        true,
+                    ));
+                }
+            }
+        }
+        parts.more.set_visible(count > limit);
+        let status = match &*catalogue {
+            Catalogue::Loading => "Загружаем сценарии…",
+            Catalogue::Failed(error) => music_error_message(*error).1,
+            Catalogue::Ready { partial: true, .. } => {
+                "Получена часть сценариев. Остальные можно запросить снова."
+            }
+            Catalogue::Ready { .. } if revealed && count == 0 => {
+                "Сервис не предложил сценарии в этой категории."
+            }
+            _ => "",
+        };
+        parts.status.set_text(status);
+        parts.status.set_visible(!status.is_empty());
+        parts.fetch.set_label(match &*catalogue {
+            Catalogue::Failed(_) | Catalogue::Ready { partial: true, .. } => "Повторить загрузку",
+            Catalogue::Ready { .. } if revealed => "Обновить сценарии",
+            _ => "Подборки Яндекс Музыки",
+        });
+        drop(catalogue);
+        self.render_home_storage_status();
+    }
+
+    fn home_library_row(
+        self: &Rc<Self>,
+        item: &Entry,
+        scenarios: &[WaveScenario],
+        generation: u64,
+        name: &str,
+        advertised: bool,
+    ) -> adw::ActionRow {
+        let bound_scenario = match &item.id {
+            ItemId::AdvertisedWave { id } => scenarios.iter().find(|scenario| scenario.id() == *id),
+            _ => None,
+        };
+        let available =
+            !matches!(item.id, ItemId::AdvertisedWave { .. }) || bound_scenario.is_some();
+        let subtitle = match &item.id {
+            ItemId::Album { .. } => "Альбом",
+            ItemId::Playlist { .. } => "Плейлист",
+            ItemId::PersonalWave | ItemId::LikedWave => "Волна",
+            ItemId::AdvertisedWave { .. } if !available => "Сценарий пока недоступен",
+            ItemId::AdvertisedWave { .. } if advertised => "",
+            ItemId::AdvertisedWave { .. } => "Сценарий Волны",
+        };
+        let row = adw::ActionRow::builder()
+            .title(bound_scenario.map_or(item.title.as_str(), WaveScenario::title))
+            .subtitle(subtitle)
+            .title_lines(1)
+            .use_markup(false)
+            .activatable(available)
+            .focusable(available)
+            .build();
+        row.set_widget_name(name);
+        let pin = gtk::Button::new();
+        pin.set_widget_name("music-home-pin");
+        pin.set_valign(gtk::Align::Center);
+        pin.add_css_class("flat");
+        self.describe_home_pin(&pin, item);
+        row.add_suffix(&pin);
+        if available {
+            let icon = if item.id.is_collection() {
+                "go-next-symbolic"
+            } else {
+                "karin-player-play-symbolic"
+            };
+            row.add_suffix(&gtk::Image::from_icon_name(icon));
+        }
+        let weak = Rc::downgrade(self);
+        let entry = item.clone();
+        pin.connect_clicked(move |_| {
+            if let Some(this) = weak
+                .upgrade()
+                .filter(|this| this.home_generation() == Some(generation))
+            {
+                this.toggle_home_pin(entry.clone());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let entry = item.clone();
+        row.connect_activated(move |_| {
+            if let Some(this) = weak
+                .upgrade()
+                .filter(|this| this.home_generation() == Some(generation))
+            {
+                this.activate_home_entry(&entry);
+            }
+        });
+        row
+    }
+
+    fn activate_home_entry(self: &Rc<Self>, item: &Entry) {
+        match &item.id {
+            ItemId::Album { id } => self.open_album(id.clone()),
+            ItemId::Playlist { owner, kind } => {
+                let id = PlaylistId {
+                    owner: owner.clone(),
+                    kind: kind.clone(),
+                };
+                let playlist = {
+                    let model = self.model.borrow();
+                    [&model.playlists, &model.liked_playlists]
+                        .into_iter()
+                        .filter_map(|items| items.as_ref()?.as_ref().ok())
+                        .flat_map(|page| &page.items)
+                        .find(|playlist| playlist.id == id)
+                        .cloned()
+                };
+                if let Some(playlist) = playlist {
+                    self.open_playlist(playlist, 0);
+                } else {
+                    self.open_search_playlist(
+                        SearchPlaylist {
+                            id,
+                            title: item.title.clone(),
+                            track_count: None,
+                            cover: None,
+                        },
+                        0,
+                    );
+                }
+            }
+            ItemId::PersonalWave => self.listen_to_configured_wave(WaveSource::Personal),
+            ItemId::LikedWave => self.listen_to_configured_wave(WaveSource::LikedCollection),
+            ItemId::AdvertisedWave { id } => {
+                let source = match &*self.widgets.home_library.catalogue.borrow() {
+                    Catalogue::Ready { scenarios, .. } => scenarios
+                        .iter()
+                        .find(|scenario| scenario.id() == *id)
+                        .map(WaveScenario::source),
+                    _ => None,
+                };
+                if let Some(source) = source {
+                    self.listen_to_configured_wave(source);
+                }
+            }
+        }
+    }
+}
+
+fn playlist_key(id: &PlaylistId) -> ItemId {
+    ItemId::Playlist {
+        owner: id.owner.clone(),
+        kind: id.kind.clone(),
+    }
+}

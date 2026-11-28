@@ -2,6 +2,7 @@
 //! Native catalog presentation around the existing request and service contracts.
 
 use super::*;
+use crate::music::wave::WaveSource;
 
 pub(super) type CatalogMarker = Rc<dyn Fn(&PlaybackContext) -> bool>;
 
@@ -1226,6 +1227,7 @@ impl Controller {
     }
 
     pub(super) fn open_album(self: &Rc<Self>, id: String) {
+        self.home_visit_album(&id);
         self.remember_detail();
         self.open_album_policy(id, false, 0);
     }
@@ -1282,10 +1284,12 @@ impl Controller {
             "Действия с альбомом",
             crate::music::public_links::album(&album.id),
         );
+        self.append_detail_wave(WaveSource::from_album(&album), "Моя волна по альбому");
         self.request_track_feed(&feed, false);
     }
 
     pub(super) fn open_playlist(self: &Rc<Self>, playlist: Playlist, page: u32) {
+        self.home_visit_playlist(&playlist.id);
         self.remember_detail();
         self.open_playlist_policy(playlist, page, false);
     }
@@ -1322,6 +1326,10 @@ impl Controller {
         );
         self.detail_primary(Some(self.feed_play_button(&feed)));
         self.append_playlist_management_action(&playlist_for_management);
+        self.append_detail_wave(
+            WaveSource::from_playlist(&playlist_for_management.id),
+            "Моя волна по плейлисту",
+        );
         self.request_track_feed(&feed, force);
     }
 
@@ -1340,6 +1348,7 @@ impl Controller {
         self.detail_header(&artist.name, "Исполнитель");
         self.detail_cover(artist.cover.as_ref());
         let link = crate::music::public_links::artist(&artist.id);
+        let wave = WaveSource::from_artist(&artist);
         let rows = list();
         let status = gtk::Box::new(gtk::Orientation::Vertical, 6);
         self.widgets.detail.append(&rows);
@@ -1357,6 +1366,7 @@ impl Controller {
             "Действия с исполнителем",
             link,
         );
+        self.append_detail_wave(wave, "Моя волна по исполнителю");
         self.request_track_feed(&feed, force);
     }
 }
