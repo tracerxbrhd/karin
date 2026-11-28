@@ -1093,6 +1093,9 @@ impl Controller {
         });
         actions.append(&play);
         actions.append(&self.track_wave_menu_item(track, &popover));
+        if let Some(pin) = self.track_wave_pin_button(track, &popover) {
+            actions.append(&pin);
+        }
         let next = gtk::Button::with_label("Воспроизвести следующим");
         next.add_css_class("flat");
         next.set_sensitive(track.available);
@@ -1284,7 +1287,11 @@ impl Controller {
             "Действия с альбомом",
             crate::music::public_links::album(&album.id),
         );
-        self.append_detail_wave(WaveSource::from_album(&album), "Моя волна по альбому");
+        self.append_detail_wave(
+            WaveSource::from_album(&album),
+            "Моя волна по альбому",
+            &album.title,
+        );
         self.request_track_feed(&feed, false);
     }
 
@@ -1329,6 +1336,7 @@ impl Controller {
         self.append_detail_wave(
             WaveSource::from_playlist(&playlist_for_management.id),
             "Моя волна по плейлисту",
+            &playlist_for_management.title,
         );
         self.request_track_feed(&feed, force);
     }
@@ -1348,7 +1356,11 @@ impl Controller {
         self.detail_header(&artist.name, "Исполнитель");
         self.detail_cover(artist.cover.as_ref());
         let link = crate::music::public_links::artist(&artist.id);
-        let wave = WaveSource::from_artist(&artist);
+        self.append_detail_wave(
+            WaveSource::from_artist(&artist),
+            "Моя волна по исполнителю",
+            &artist.name,
+        );
         let rows = list();
         let status = gtk::Box::new(gtk::Orientation::Vertical, 6);
         self.widgets.detail.append(&rows);
@@ -1366,7 +1378,6 @@ impl Controller {
             "Действия с исполнителем",
             link,
         );
-        self.append_detail_wave(wave, "Моя волна по исполнителю");
         self.request_track_feed(&feed, force);
     }
 }

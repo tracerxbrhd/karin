@@ -7,7 +7,7 @@ use crate::{
     music::wave::{WaveScenario, WaveScenarioKind},
     settings::{
         SettingsStore,
-        home::{Entry, ItemId, MAX_PINS, Profile},
+        home::{CatalogWave, Entry, ItemId, MAX_PINS, Profile},
     },
 };
 
@@ -83,7 +83,7 @@ pub(in crate::ui::music) struct Library {
     storage_status: gtk::Label,
     reveal: Rc<Cell<bool>>,
     limit: Rc<Cell<usize>>,
-    detail_pin: Rc<RefCell<Option<DetailPin>>>,
+    detail_pins: Rc<RefCell<Vec<DetailPin>>>,
 }
 
 impl Library {
@@ -151,7 +151,7 @@ impl Library {
             storage_status,
             reveal: Rc::default(),
             limit: Rc::new(Cell::new(SCENARIO_BATCH)),
-            detail_pin: Rc::default(),
+            detail_pins: Rc::default(),
         }
     }
 
@@ -160,7 +160,7 @@ impl Library {
         self.catalogue.replace(Catalogue::Idle);
         self.reveal.set(false);
         self.limit.set(SCENARIO_BATCH);
-        self.detail_pin.borrow_mut().take();
+        self.detail_pins.borrow_mut().clear();
         for section in [&self.pinned, &self.recent, &self.frequent] {
             section.clear();
         }
@@ -361,17 +361,48 @@ impl Controller {
 
     fn mount_home_detail_pin(self: &Rc<Self>, entry: Entry) {
         let actions = self.detail_secondary_actions();
-        if let Some(previous) = actions.last_child()
-            && previous.widget_name() == "music-home-detail-pin"
-        {
+        let previous = std::iter::successors(actions.first_child(), WidgetExt::next_sibling)
+            .filter_map(|child| child.downcast::<gtk::FlowBoxChild>().ok())
+            .find(|child| {
+                child
+                    .child()
+                    .is_some_and(|button| button.widget_name() == "music-home-detail-pin")
+            });
+        if let Some(previous) = previous {
             actions.remove(&previous);
         }
+        self.insert_detail_pin(&actions, entry, "music-home-detail-pin");
+    }
+
+    fn insert_detail_pin(self: &Rc<Self>, actions: &gtk::FlowBox, entry: Entry, name: &str) {
+        let button = self.home_pin_button(&entry, name, None);
+        let parts = &self.widgets.home_library;
+        let mut pins = parts.detail_pins.borrow_mut();
+        pins.retain(|binding| {
+            binding.button.upgrade().is_some_and(|button| {
+                button.ancestor(gtk::FlowBox::static_type()).as_ref() == Some(actions.upcast_ref())
+            })
+        });
+        pins.push(DetailPin {
+            button: button.downgrade(),
+            entry,
+        });
+        insert_detail_action(actions, &button);
+    }
+
+    fn home_pin_button(
+        self: &Rc<Self>,
+        entry: &Entry,
+        name: &str,
+        popover: Option<&gtk::Popover>,
+    ) -> gtk::Button {
         let generation = self.home_generation();
         let button = gtk::Button::new();
-        button.set_widget_name("music-home-detail-pin");
+        button.set_widget_name(name);
         button.set_valign(gtk::Align::Center);
         let weak = Rc::downgrade(self);
         let item = entry.clone();
+        let close = popover.map(ObjectExt::downgrade);
         button.connect_clicked(move |button| {
             let Some(this) = weak
                 .upgrade()
@@ -381,21 +412,19 @@ impl Controller {
             };
             this.toggle_home_pin(item.clone());
             this.describe_home_pin(button, &item);
+            if let Some(popover) = close.as_ref().and_then(glib::WeakRef::upgrade) {
+                popover.popdown();
+            }
         });
-        let parts = &self.widgets.home_library;
-        self.describe_home_pin(&button, &entry);
-        parts.detail_pin.replace(Some(DetailPin {
-            button: button.downgrade(),
-            entry,
-        }));
-        actions.append(&button);
+        self.describe_home_pin(&button, entry);
+        button
     }
 
     fn sync_home_detail_pin(&self) {
-        if let Some(pin) = self.widgets.home_library.detail_pin.borrow().as_ref()
-            && let Some(button) = pin.button.upgrade()
-        {
-            self.describe_home_pin(&button, &pin.entry);
+        for pin in self.widgets.home_library.detail_pins.borrow().iter() {
+            if let Some(button) = pin.button.upgrade() {
+                self.describe_home_pin(&button, &pin.entry);
+            }
         }
     }
 
@@ -403,13 +432,37 @@ impl Controller {
         self: &Rc<Self>,
         source: Option<WaveSource>,
         title: &str,
+        entity_title: &str,
     ) {
-        if let Some(button) = source.and_then(|source| self.catalog_wave_button(source, title)) {
-            self.detail_secondary_actions().append(&button);
+        if let Some(source) = source
+            && let Some(button) = self.catalog_wave_button(source.clone(), title)
+        {
+            let actions = self.detail_secondary_actions();
+            insert_detail_action(&actions, &button);
+            if let Some(entry) = catalog_wave_entry(&source, entity_title) {
+                self.insert_detail_pin(&actions, entry, "music-home-catalog-wave-pin");
+            }
         }
     }
 
-    fn detail_secondary_actions(&self) -> gtk::Box {
+    pub(in crate::ui::music) fn track_wave_pin_button(
+        self: &Rc<Self>,
+        track: &Track,
+        popover: &gtk::Popover,
+    ) -> Option<gtk::Button> {
+        let entry = catalog_wave_entry(&WaveSource::from_track(track)?, &track.title)?;
+        let button = self.home_pin_button(&entry, "music-home-catalog-wave-pin", Some(popover));
+        button.add_css_class("flat");
+        let weak = Rc::downgrade(self);
+        button.connect_map(move |button| {
+            if let Some(this) = weak.upgrade() {
+                this.describe_home_pin(button, &entry);
+            }
+        });
+        Some(button)
+    }
+
+    fn detail_secondary_actions(&self) -> gtk::FlowBox {
         let hero = self
             .widgets
             .detail
@@ -419,13 +472,19 @@ impl Controller {
             .as_ref()
             .and_then(|hero| hero.next_sibling())
             .filter(|child| child.widget_name() == "music-detail-secondary-actions")
-            .and_downcast::<gtk::Box>()
+            .and_downcast::<gtk::FlowBox>()
         {
             return actions;
         }
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let actions = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(3)
+            .column_spacing(8)
+            .row_spacing(4)
+            .focusable(false)
+            .build();
         actions.set_widget_name("music-detail-secondary-actions");
-        actions.set_halign(gtk::Align::Start);
         self.widgets
             .detail
             .insert_child_after(&actions, hero.as_ref());
@@ -435,10 +494,11 @@ impl Controller {
     fn describe_home_pin(&self, button: &gtk::Button, entry: &Entry) {
         let local = self.widgets.home_library.local.borrow();
         let pinned = local.profile.pinned(&entry.id);
-        let label = if pinned {
-            "Открепить"
-        } else {
-            "Закрепить"
+        let label = match (pinned, button.widget_name().as_str()) {
+            (true, "music-home-catalog-wave-pin") => "Открепить волну",
+            (false, "music-home-catalog-wave-pin") => "Закрепить волну",
+            (true, _) => "Открепить",
+            (false, _) => "Закрепить",
         };
         button.set_label(label);
         button.set_sensitive(!local.loading && (pinned || local.profile.pins().len() < MAX_PINS));
@@ -647,6 +707,7 @@ impl Controller {
             ItemId::Album { .. } => "Альбом",
             ItemId::Playlist { .. } => "Плейлист",
             ItemId::PersonalWave | ItemId::LikedWave => "Волна",
+            ItemId::CatalogWave { selector } => catalog_wave_label(*selector),
             ItemId::AdvertisedWave { .. } if !available => "Сценарий пока недоступен",
             ItemId::AdvertisedWave { .. } if advertised => "",
             ItemId::AdvertisedWave { .. } => "Сценарий Волны",
@@ -730,6 +791,9 @@ impl Controller {
             }
             ItemId::PersonalWave => self.listen_to_configured_wave(WaveSource::Personal),
             ItemId::LikedWave => self.listen_to_configured_wave(WaveSource::LikedCollection),
+            ItemId::CatalogWave { selector } => {
+                self.listen_to_configured_wave(catalog_wave_source(*selector));
+            }
             ItemId::AdvertisedWave { id } => {
                 let source = match &*self.widgets.home_library.catalogue.borrow() {
                     Catalogue::Ready { scenarios, .. } => scenarios
@@ -750,5 +814,41 @@ fn playlist_key(id: &PlaylistId) -> ItemId {
     ItemId::Playlist {
         owner: id.owner.clone(),
         kind: id.kind.clone(),
+    }
+}
+
+fn insert_detail_action(actions: &gtk::FlowBox, child: &gtk::Button) {
+    actions.insert(child, -1);
+    if let Some(wrapper) = child.parent() {
+        wrapper.set_focusable(false);
+    }
+}
+
+fn catalog_wave_entry(source: &WaveSource, title: &str) -> Option<Entry> {
+    let selector = match *source {
+        WaveSource::Track(id) => CatalogWave::Track { id },
+        WaveSource::Album(id) => CatalogWave::Album { id },
+        WaveSource::Artist(id) => CatalogWave::Artist { id },
+        WaveSource::Playlist { owner, kind } => CatalogWave::Playlist { owner, kind },
+        _ => return None,
+    };
+    Entry::new(ItemId::CatalogWave { selector }, title)
+}
+
+fn catalog_wave_source(selector: CatalogWave) -> WaveSource {
+    match selector {
+        CatalogWave::Track { id } => WaveSource::Track(id),
+        CatalogWave::Album { id } => WaveSource::Album(id),
+        CatalogWave::Artist { id } => WaveSource::Artist(id),
+        CatalogWave::Playlist { owner, kind } => WaveSource::Playlist { owner, kind },
+    }
+}
+
+fn catalog_wave_label(selector: CatalogWave) -> &'static str {
+    match selector {
+        CatalogWave::Track { .. } => "Волна по треку",
+        CatalogWave::Album { .. } => "Волна по альбому",
+        CatalogWave::Artist { .. } => "Волна по исполнителю",
+        CatalogWave::Playlist { .. } => "Волна по плейлисту",
     }
 }

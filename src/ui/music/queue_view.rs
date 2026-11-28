@@ -407,6 +407,9 @@ impl Controller {
             actions.append(&add_playlist);
             let popover = gtk::Popover::new();
             actions.append(&self.track_wave_menu_item(track, &popover));
+            if let Some(pin) = self.track_wave_pin_button(track, &popover) {
+                actions.append(&pin);
+            }
             actions.append(&sharing::copy_menu_item(
                 sharing::track_link(track),
                 &popover,

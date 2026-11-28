@@ -768,7 +768,11 @@ impl Controller {
         self.widgets.detail.append(&rows);
         self.widgets.detail.append(&status);
         let id = Some(format!("{}:{}", playlist.id.owner, playlist.id.kind));
-        let wave = crate::music::wave::WaveSource::from_playlist(&playlist.id);
+        self.append_detail_wave(
+            crate::music::wave::WaveSource::from_playlist(&playlist.id),
+            "Моя волна по плейлисту",
+            &playlist.title,
+        );
         let feed = self.new_track_feed(
             continuous_loading::FeedSource::SearchPlaylist(playlist),
             ContextKind::Playlist,
@@ -777,7 +781,6 @@ impl Controller {
             &status,
         );
         self.detail_primary(Some(self.feed_play_button(&feed)));
-        self.append_detail_wave(wave, "Моя волна по плейлисту");
         self.request_track_feed(&feed, force);
     }
 }

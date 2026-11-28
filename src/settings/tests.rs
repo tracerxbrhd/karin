@@ -785,3 +785,54 @@ fn home_profile_ranks_recent_and_frequent_independently_with_bounded_pins() {
     assert!(profile.toggle_pin(album(0)));
     assert!(profile.toggle_pin(album(MAX_PINS)));
 }
+
+#[test]
+fn home_catalog_wave_pins_restore_typed_selectors_independently_of_collections() {
+    use crate::cache::AccountScope;
+    use home::{CatalogWave, Entry, ItemId, Profile};
+    use std::num::NonZeroU64;
+
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let scope = AccountScope::from_account_id("42").unwrap();
+    let id = NonZeroU64::new(42).unwrap();
+    let selectors = [
+        CatalogWave::Track { id },
+        CatalogWave::Album { id },
+        CatalogWave::Artist { id },
+        CatalogWave::Playlist {
+            owner: id,
+            kind: id,
+        },
+    ];
+    let mut profile = Profile::default();
+    assert!(
+        profile.toggle_pin(Entry::new(ItemId::Album { id: "42".into() }, "One title").unwrap())
+    );
+    for selector in selectors {
+        let item = Entry::new(ItemId::CatalogWave { selector }, "One title").unwrap();
+        profile.record(item.clone());
+        assert!(profile.toggle_pin(item));
+    }
+    assert!(
+        profile.recent().next().is_none(),
+        "pinning Wave never counts as opening a collection"
+    );
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&scope, profile.clone())
+            .unwrap()
+    );
+    assert!(fixture.store().load_home(&scope).unwrap() == profile);
+
+    for invalid in [
+        serde_json::json!({"source": "album", "id": 0}),
+        serde_json::json!({"source": "track", "id": "42"}),
+        serde_json::json!({"source": "playlist", "owner": 1, "kind": 0}),
+        serde_json::json!({"source": "artist", "id": 1, "seed": "artist:9"}),
+    ] {
+        assert!(serde_json::from_value::<CatalogWave>(invalid).is_err());
+    }
+}

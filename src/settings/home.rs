@@ -4,6 +4,7 @@
 use super::*;
 use crate::{cache::AccountScope, music::validate_id};
 use ring::digest::{SHA256, digest};
+use std::num::NonZeroU64;
 
 const FILE: &str = "home.json";
 const MAX_BYTES: u64 = 20 * 1024;
@@ -18,6 +19,18 @@ pub(crate) enum ItemId {
     PersonalWave,
     LikedWave,
     AdvertisedWave { id: String },
+    CatalogWave { selector: CatalogWave },
+}
+
+/// This record holds a normalized catalog selector only. The player still
+/// confirms support through its normal station admission path on every start.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum CatalogWave {
+    Track { id: NonZeroU64 },
+    Album { id: NonZeroU64 },
+    Artist { id: NonZeroU64 },
+    Playlist { owner: NonZeroU64, kind: NonZeroU64 },
 }
 
 impl ItemId {
@@ -28,7 +41,7 @@ impl ItemId {
         match self {
             Self::Album { id } | Self::AdvertisedWave { id } => validate_id(id).is_ok(),
             Self::Playlist { owner, kind } => numeric(owner) && numeric(kind),
-            Self::PersonalWave | Self::LikedWave => true,
+            Self::PersonalWave | Self::LikedWave | Self::CatalogWave { .. } => true,
         }
     }
 

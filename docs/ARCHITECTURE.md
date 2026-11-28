@@ -186,9 +186,10 @@ for Play. The Liked Tracks Wave shortcut uses the existing collection seed.
 Home ranks a bounded set of successfully opened albums and playlists by recent
 and repeated opens. Pins and this local ordering use a separate private record
 bound to the validated account. Logout removes that record through the existing
-forget barrier. A saved Wave shortcut contains an advertised selector only. It
-must match a fresh signed-in catalogue entry before starting a normal session.
-Collection shortcuts reopen through the ordinary catalog checks.
+forget barrier. Advertised Wave shortcuts must match a fresh signed-in catalogue
+entry. Track, artist, album and playlist Wave shortcuts store typed IDs and go
+through the ordinary Wave admission for that source. Collection shortcuts open
+their catalog route independently of any pinned Wave.
 
 The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The

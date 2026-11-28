@@ -51,6 +51,8 @@ fn native_catalog_navigation_latest_actions() {
     let server_failed = failed_requests.clone();
     let session_starts = Arc::new(AtomicUsize::new(0));
     let server_session_starts = session_starts.clone();
+    let catalog_confirmations = Arc::new(AtomicUsize::new(0));
+    let server_catalog_confirmations = catalog_confirmations.clone();
     let search_queries = Arc::new(Mutex::new(Vec::<String>::new()));
     let server_queries = search_queries.clone();
     let stale_search_lookup = Arc::new(AtomicBool::new(false));
@@ -81,6 +83,7 @@ fn native_catalog_navigation_latest_actions() {
             let search_queries = server_queries.clone();
             let stale_lookup = server_stale_lookup.clone();
             let session_starts = server_session_starts.clone();
+            let catalog_confirmations = server_catalog_confirmations.clone();
             children.push(thread::spawn(move || {
                 let mut stream = stream;
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -127,9 +130,19 @@ fn native_catalog_navigation_latest_actions() {
                     "/rotor/session/new" => {
                         assert_eq!(request.split_whitespace().next(), Some("POST"));
                         let payload: serde_json::Value = serde_json::from_slice(&form).unwrap();
-                        assert_eq!(payload["seeds"], json!(["activity:synthetic-focus"]));
-                        session_starts.fetch_add(1, Ordering::AcqRel);
+                        match session_starts.fetch_add(1, Ordering::AcqRel) {
+                            0 => assert_eq!(payload["seeds"], json!(["activity:synthetic-focus"])),
+                            1 => {
+                                assert_eq!(catalog_confirmations.load(Ordering::Acquire), 1);
+                                assert_eq!(payload["seeds"], json!(["playlist:1234_3"]));
+                            }
+                            _ => panic!("unexpected synthetic Wave session"),
+                        }
                         (400, json!({"error":"synthetic service declined the session"}))
+                    },
+                    "/rotor/station/playlist:1234_3/info" => {
+                        catalog_confirmations.fetch_add(1, Ordering::AcqRel);
+                        (200, json!({"result":[{"station":{"id":{"type":"playlist","tag":"1234_3"}}}]}))
                     },
                     "/search" => {
                         assert!(url.query_pairs().any(|(name,value)|name=="type"&&value=="track"),"this coalescing fixture explicitly requests the track scope");
@@ -556,6 +569,16 @@ fn native_catalog_navigation_latest_actions() {
     assert_eq!(pin_collection.label().as_deref(), Some("Закрепить"));
     activate_button(&pin_collection);
     pump_until(|| pin_collection.label().as_deref() == Some("Открепить"));
+    let pin_wave = named_widget(
+        this.widgets.detail.upcast_ref(),
+        "music-home-catalog-wave-pin",
+    )
+    .and_downcast::<gtk::Button>()
+    .expect("playlist Wave has its own pin action");
+    assert_eq!(pin_wave.label().as_deref(), Some("Закрепить волну"));
+    activate_button(&pin_wave);
+    pump_until(|| pin_wave.label().as_deref() == Some("Открепить волну"));
+    assert_eq!(catalog_confirmations.load(Ordering::Acquire), 0);
     back();
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("home"));
     let home = this.widgets.home_signedin.upcast_ref();
@@ -630,6 +653,37 @@ fn native_catalog_navigation_latest_actions() {
     }
     pump_until(|| matches!(this.radio_status().phase, radio::RadioPhase::Failed { .. }));
     assert_eq!(session_starts.load(Ordering::Acquire), 1);
+    let mut rows = vec![pinned.clone()];
+    let pinned_wave = loop {
+        let widget = rows.pop().expect("pinned playlist Wave row");
+        if let Some(row) = widget.downcast_ref::<adw::ActionRow>()
+            && row.title() == "Synthetic empty playlist"
+            && row.subtitle().as_deref() == Some("Волна по плейлисту")
+        {
+            break row.clone();
+        }
+        rows.extend(std::iter::successors(
+            widget.first_child(),
+            WidgetExt::next_sibling,
+        ));
+    };
+    if keyboard_window.is_some() {
+        assert!(pinned_wave.grab_focus());
+        assert!(
+            std::process::Command::new("xdotool")
+                .args(["key", "--clearmodifiers", "Return"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    } else {
+        adw::prelude::ActionRowExt::activate(&pinned_wave);
+    }
+    pump_until(|| {
+        session_starts.load(Ordering::Acquire) == 2
+            && matches!(this.radio_status().phase, radio::RadioPhase::Failed { .. })
+    });
+    assert_eq!(catalog_confirmations.load(Ordering::Acquire), 1);
     assert!(this.model.borrow().queue.items().is_empty());
     this.logout();
     assert!(this.track_feeds.borrow().is_empty());
