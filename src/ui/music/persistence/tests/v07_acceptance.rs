@@ -1105,9 +1105,10 @@ fn change_playing_volume(
             pump_until(|| percent() == value);
         }
     }
-    pump_until(|| this.system_media_available());
-    let value = property("Volume").get::<f64>().unwrap();
-    assert!((value - f64::from(after) / 100.0).abs() < 0.001);
+    pump_until(|| {
+        this.system_media_available()
+            && (property("Volume").get::<f64>().unwrap() - f64::from(after) / 100.0).abs() < 0.001
+    });
     key("Escape");
     pump_until(|| !popover.is_mapped());
 }

@@ -131,7 +131,7 @@ pub(super) fn section_button(
     icon.set_pixel_size(16);
     let label = gtk::Label::new(Some(text));
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     content.set_halign(gtk::Align::Center);
     content.append(&icon);
     content.append(&optional_label(&label));
@@ -155,7 +155,7 @@ pub(in crate::ui) fn back_button_content() -> (gtk::Box, gtk::Label) {
     let label = gtk::Label::new(Some("Назад"));
     label.set_widget_name("music-back-label");
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     content.set_halign(gtk::Align::Center);
     content.append(&icon);
     content.append(&optional_label(&label));
@@ -163,10 +163,13 @@ pub(in crate::ui) fn back_button_content() -> (gtk::Box, gtk::Label) {
 }
 
 fn optional_label(label: &gtk::Label) -> gtk::Box {
-    // Keep the natural text width while allowing the initial resize to the
-    // compact layout before its breakpoint takes effect.
-    label.set_margin_start(4);
+    // The parent supplies the icon gap. This wrapper can shrink to zero
+    // before the compact breakpoint takes effect, so its label has no margin.
     let container = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    label
+        .bind_property("visible", &container, "visible")
+        .sync_create()
+        .build();
     container.set_overflow(gtk::Overflow::Hidden);
     super::player_bar::allow_child_to_shrink(&container);
     container.append(label);
