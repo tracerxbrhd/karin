@@ -110,7 +110,6 @@ fn native_catalog_navigation_latest_actions() {
                 let mut delayed = false;
                 let mut delayed_playlist = false;
                 let (status, body) = match url.path() {
-                    "/landing3" => (200, json!({"result":{"blocks":[]}})),
                     "/account/status" => (200, json!({"result":{"account":{"uid":1234,"displayName":"Synthetic account"}}})),
                     "/users/1234/likes/tracks" => {
                         library.store(true, Ordering::Release); delayed = true;

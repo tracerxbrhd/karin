@@ -166,15 +166,17 @@ horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
 
-Home shows the ordinary player's current media and a horizontal carousel fed
-by the validated account's Yandex Music landing resource. The request stays
-account-bound and the UI admits bounded album and playlist cards through the
-existing catalog routes. Mouse-wheel and keyboard navigation share the same
-responsive carousel. Expanded Wave scenarios, pins and recent catalog state
-remain available in the underlying feature. Pins and local ordering use a
-separate private account-bound record removed through the forget barrier.
-Advertised Wave shortcuts require a fresh signed-in catalog match. Track,
-artist, album and playlist Wave actions retain their ordinary source admission.
+Home shows the ordinary player's current media and a looping carousel of
+personal Wave presets. Karin reads the validated account's advertised Wave
+settings and uses each supported choice to start a session through the shared
+player. The default card starts the ordinary personal Wave. Refresh updates
+the choices without starting a session. Mouse-wheel, buttons and keyboard
+navigation share the responsive carousel. Album and playlist recommendations
+retain their account-bound landing feed and catalog routes in an internal
+collection discovery page. Expanded Wave scenarios, pins and recent catalog
+state retain their existing services. Pins and local ordering use a separate
+private account-bound record removed through the forget barrier. Track,
+artist, album and playlist Wave actions retain their usual source admission.
 The Liked Tracks Wave shortcut uses the existing collection seed.
 
 The header Back action unwinds the current overlay or nested catalog route

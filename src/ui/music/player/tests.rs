@@ -3802,9 +3802,10 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     let fixture = Fixture::new();
     let (_app, ui) = player_window(&fixture);
     let this = &ui.music.controller;
+    // Home loads the public presets once before the separate dialog test.
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 1);
     this.widgets.stack.set_visible_child_name("wave-tools");
     pump_until(|| this.widgets.home_wave.settings.is_mapped());
-    assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 0);
     let wait_dialog = |label: &str| {
         pump_until(|| {
             ui.window.visible_dialog().is_some_and(|dialog| {
@@ -3846,7 +3847,7 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     };
     fixture.counts.lock().unwrap().wave_hold_settings = true;
     native_click(&ui.window, &this.widgets.home_wave.settings);
-    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 1);
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 2);
     let close = descendants(wait_dialog("Загружаем настройки…"))
         .find(|widget| widget.is::<gtk::Button>() && widget.has_css_class("close"))
         .expect("native title bar close button");
@@ -3857,7 +3858,7 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     fixture.counts.lock().unwrap().wave_hold_settings = false;
     fixture.release_descriptor();
     let (group, play) = wait_tuning();
-    assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 1);
+    assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 2);
     assert_eq!(fixture.counts.lock().unwrap().wave_sessions, 0);
     assert_eq!(group.selected(), 0);
     native_click(&ui.window, &group);
@@ -3898,7 +3899,7 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     fixture.counts.lock().unwrap().wave_hold_settings = true;
     pump_until(|| ui.window.visible_dialog().is_none());
     native_click(&ui.window, &this.widgets.home_wave.settings);
-    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 3);
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 4);
     wait_dialog("Загружаем настройки…");
     this.logout();
     fixture.release_descriptor();

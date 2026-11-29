@@ -53,8 +53,8 @@
   <releases>
     <release version="0.10.0" date="2026-11-28" type="stable">
       <description>
-        <p>Explore a refreshed Home with a carousel of album and playlist recommendations from Yandex Music.</p>
-        <p xml:lang="ru">На обновлённой главной появилась карусель рекомендованных альбомов и плейлистов из Яндекс Музыки.</p>
+        <p>Choose a My Wave preset from the carousel on Home. Its choices come from Yandex Music.</p>
+        <p xml:lang="ru">На главной можно выбрать вариант «Моей волны» из карусели с настройками Яндекс Музыки.</p>
         <p>Karin restores ordinary playback and volume on restart. Click the volume icon to open its slider or scroll over it for quick adjustments.</p>
         <p xml:lang="ru">После перезапуска Karin восстанавливает обычное воспроизведение и громкость. Нажмите на значок громкости, чтобы открыть ползунок, или прокрутите колесо мыши над значком.</p>
         <p>Open Yandex Music track and album links in Karin or temporarily hide Discord activity.</p>
