@@ -51,12 +51,14 @@
     <control>pointing</control>
   </supports>
   <releases>
-    <release version="0.10.0" date="2026-11-28" type="stable">
+    <release version="0.10.0" date="2026-11-29" type="stable">
       <description>
-        <p>Choose a My Wave preset from the carousel on Home. Its choices come from Yandex Music.</p>
-        <p xml:lang="ru">На главной можно выбрать вариант «Моей волны» из карусели с настройками Яндекс Музыки.</p>
-        <p>Karin restores ordinary playback and volume on restart. Click the volume icon to open its slider or scroll over it for quick adjustments.</p>
-        <p xml:lang="ru">После перезапуска Karin восстанавливает обычное воспроизведение и громкость. Нажмите на значок громкости, чтобы открыть ползунок, или прокрутите колесо мыши над значком.</p>
+        <p>Home shows the current track and a carousel of My Wave presets from Yandex Music. Swipe the track card to skip, or click it to open Now Playing.</p>
+        <p xml:lang="ru">На главной видны текущий трек и карусель вариантов «Моей волны» из Яндекс Музыки. Свайп по карточке меняет трек, клик открывает «Сейчас играет».</p>
+        <p>Now Playing shows the playback source and animates when opened or closed. The playing track stays highlighted when switching between My Collection and Liked Tracks.</p>
+        <p xml:lang="ru">«Сейчас играет» показывает источник воспроизведения и плавно открывается и закрывается. Текущий трек остаётся выделенным при переходе между «Моей коллекцией» и «Мне нравится».</p>
+        <p>Karin restores the regular queue, track position, playback state and volume on restart. Click the volume icon to open its slider or scroll over it to adjust the level.</p>
+        <p xml:lang="ru">После перезапуска Karin восстанавливает обычную очередь, позицию в треке, состояние воспроизведения и громкость. Нажмите на значок громкости, чтобы открыть ползунок, или прокрутите колесо над значком.</p>
         <p>Open Yandex Music track and album links in Karin or temporarily hide Discord activity.</p>
         <p xml:lang="ru">Открывайте ссылки Яндекс Музыки на треки и альбомы в Karin или временно скрывайте активность в Discord.</p>
       </description>
