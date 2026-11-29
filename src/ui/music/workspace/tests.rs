@@ -788,11 +788,15 @@ fn native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup() 
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
     click(&ui.window, id, &this.collection_overview.open_liked);
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("library"));
-    for width in [720, 900] {
+    for width in [720, crate::ui::NAV_LABELS_MIN_WIDTH, 900] {
         resize_logical(&ui, width, 650);
         assert_eq!(presentation(), InfoPresentation::Medium);
         assert!(this.info_is_open());
         assert_eq!(content.margin_end(), 328);
+        for label in &this.widgets.nav_labels {
+            assert_eq!(label.is_mapped(), width >= crate::ui::NAV_LABELS_MIN_WIDTH);
+            assert!(!label.is_mapped() || !label.layout().is_ellipsized());
+        }
         super::super::design_tests::assert_information_spacing(&ui);
         let menu = assert_central_row_actions(&ui, &this, &content);
         click(&ui.window, id, &menu);

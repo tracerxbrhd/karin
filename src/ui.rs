@@ -37,6 +37,8 @@ pub fn prepare_typography() -> Result<(), FontError> {
 
 use crate::{application::ConnectionService, config};
 
+const NAV_LABELS_MIN_WIDTH: i32 = 760;
+
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
     stack: adw::ViewStack,
@@ -686,6 +688,19 @@ fn build_shell(
         Some(&300_i32.to_value()),
     );
     workspace_bin.add_breakpoint(compact_information);
+    let narrow_header = adw::Breakpoint::new(
+        adw::BreakpointCondition::parse(&format!("max-width: {}sp", NAV_LABELS_MIN_WIDTH - 1))
+            .expect("constant breakpoint"),
+    );
+    // The full title can clip beside the native title-bar controls before
+    // the information pane needs its own page. Keep that boundary independent.
+    music.add_navigation_label_setters(&narrow_header);
+    narrow_header.add_setter(
+        &information_view,
+        "width-request",
+        Some(&300_i32.to_value()),
+    );
+    workspace_bin.add_breakpoint(narrow_header);
     let compact_navigation = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 719sp").expect("constant breakpoint"),
     );
