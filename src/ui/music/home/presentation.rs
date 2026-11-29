@@ -30,8 +30,8 @@ impl Player {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.set_widget_name("music-home-player");
         widget.add_css_class("music-home-player");
-        widget.set_vexpand(true);
-        widget.set_height_request(284);
+        widget.set_vexpand(false);
+        widget.set_layout_manager(Some(glib::Object::new::<hero_layout::Layout>()));
         widget.set_overflow(gtk::Overflow::Hidden);
 
         let idle = gtk::Box::new(gtk::Orientation::Vertical, 16);
@@ -164,6 +164,74 @@ fn centered(value: &str, class: &str) -> gtk::Label {
     label.set_lines(2);
     label.set_width_chars(1);
     label
+}
+
+mod hero_layout {
+    use gtk::{glib, prelude::*, subclass::prelude::*};
+
+    const MINIMUM_HEIGHT: i32 = 284;
+    const NATURAL_HEIGHT: i32 = 460;
+
+    fn visible_content(widget: &gtk::Widget) -> Option<gtk::Widget> {
+        std::iter::successors(widget.first_child(), WidgetExt::next_sibling)
+            .find(WidgetExt::should_layout)
+    }
+
+    mod imp {
+        use super::*;
+
+        #[derive(Default)]
+        pub struct Layout;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Layout {
+            const NAME: &'static str = "KarinHomePlayerLayout";
+            type Type = super::Layout;
+            type ParentType = gtk::LayoutManager;
+        }
+
+        impl ObjectImpl for Layout {}
+
+        impl LayoutManagerImpl for Layout {
+            fn request_mode(&self, _widget: &gtk::Widget) -> gtk::SizeRequestMode {
+                gtk::SizeRequestMode::HeightForWidth
+            }
+
+            fn measure(
+                &self,
+                widget: &gtk::Widget,
+                orientation: gtk::Orientation,
+                for_size: i32,
+            ) -> (i32, i32, i32, i32) {
+                let Some(content) = visible_content(widget) else {
+                    return (0, 0, -1, -1);
+                };
+                let (minimum, natural, min_baseline, natural_baseline) =
+                    content.measure(orientation, for_size);
+                if orientation == gtk::Orientation::Vertical {
+                    // A natural height participates in GTK's distribution
+                    // without reserving desktop space in shorter windows.
+                    return (
+                        minimum.max(MINIMUM_HEIGHT),
+                        natural.max(NATURAL_HEIGHT),
+                        -1,
+                        -1,
+                    );
+                }
+                (minimum, natural, min_baseline, natural_baseline)
+            }
+
+            fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, baseline: i32) {
+                if let Some(content) = visible_content(widget) {
+                    content.allocate(width, height, baseline, None);
+                }
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct Layout(ObjectSubclass<imp::Layout>) @extends gtk::LayoutManager;
+    }
 }
 
 impl Controller {
