@@ -118,8 +118,8 @@ The personal tuning dialog reads `GET /rotor/wave/settings` for the personal
 seed. It offers supported enum choices with matching server-provided seeds.
 The same start operation sends the selected seeds and admits the first batch
 only when the response confirms the requested source and settings.
-The Home directory combines activity contexts, the Rotor dashboard and the
-station list. It keeps the provider's names and filters unknown, malformed or
+The Wave scenario directory combines activity contexts, the Rotor dashboard and
+the station list. It keeps the provider's names and filters unknown, malformed or
 duplicate selectors. Only this directory creates station sources. Album, artist
 and playlist actions confirm an exact source with `GET /rotor/station/{seed}/info`
 before starting; the session must echo the source before track lookup. The
