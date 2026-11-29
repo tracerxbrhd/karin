@@ -34,7 +34,7 @@ impl HomeParts {
         let home = gtk::Box::new(gtk::Orientation::Vertical, 0);
         home.set_widget_name("music-home");
         home.set_vexpand(true);
-        let home_signedin = gtk::Box::new(gtk::Orientation::Vertical, 24);
+        let home_signedin = gtk::Box::new(gtk::Orientation::Vertical, 16);
         home_signedin.set_widget_name("music-home-library");
         home_signedin.set_vexpand(true);
         let home_player = Player::new();
