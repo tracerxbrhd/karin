@@ -9,8 +9,7 @@ use crate::music::{
 
 const GAP: i32 = 12;
 const CARD_SIZE: i32 = 136;
-const WAVE_CARD_WIDTH: i32 = 184;
-const WAVE_CARD_HEIGHT: i32 = 116;
+const WAVE_CARD_SIDE: i32 = 144;
 const WHEEL_STEP: f64 = 112.0;
 
 #[derive(Clone)]
@@ -286,6 +285,10 @@ impl Carousel {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.set_widget_name(name);
         widget.set_margin_bottom(8);
+        if matches!(shelf, Shelf::WavePresets) {
+            widget.set_vexpand(false);
+            widget.set_valign(gtk::Align::Start);
+        }
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let heading = text(title, "title-3");
@@ -468,7 +471,9 @@ fn preset_icon(category: WaveSettingCategory, tag: &str) -> (&'static str, &'sta
 
 fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Button {
     let button = gtk::Button::new();
-    button.set_size_request(WAVE_CARD_WIDTH, WAVE_CARD_HEIGHT);
+    button.set_size_request(WAVE_CARD_SIDE, WAVE_CARD_SIDE);
+    button.set_vexpand(false);
+    button.set_valign(gtk::Align::Start);
     button.set_widget_name(if category.is_some() {
         "music-home-wave-preset"
     } else {
@@ -479,7 +484,7 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     button.set_tooltip_text(Some(title));
     button.update_property(&[gtk::accessible::Property::Label(title)]);
 
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let (glyph, color) = icon;
     let icon = gtk::Image::from_icon_name(glyph);
     icon.add_css_class("music-home-wave-preset-icon");
@@ -495,10 +500,15 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     name.set_wrap(false);
     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     name.set_width_chars(1);
-    name.set_max_width_chars(16);
+    // Measure the tile from its side, then paint as much text as fits.
+    name.set_max_width_chars(1);
     labels.append(&name);
     if let Some(category) = category {
         let category = text(category, "caption");
+        category.set_wrap(false);
+        category.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        category.set_width_chars(1);
+        category.set_max_width_chars(1);
         category.add_css_class("dim-label");
         labels.append(&category);
     }
@@ -677,7 +687,7 @@ mod tests {
         let window = gtk::Window::builder()
             .title("Karin synthetic Home recommendation rail")
             .default_width(340)
-            .default_height(260)
+            .default_height(720)
             .build();
         let rail = Rail::new("music-home-wave-presets", "Назад", "Далее");
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -694,7 +704,7 @@ mod tests {
             for card in 0..4 {
                 let tag = ["active", "fun", "calm", "sad"][card];
                 let button = wave_card(
-                    &format!("Вариант {card}"),
+                    &format!("Длинное название варианта {card}"),
                     Some("Настроение"),
                     preset_icon(WaveSettingCategory::Mood, tag),
                 );
@@ -704,13 +714,13 @@ mod tests {
         }
         window.present();
         pump_until(|| rail.viewport.is_mapped() && rail.period.get() > 0.0);
-        let first_card = rail.copies[1].first_child().unwrap();
-        let card_bounds = first_card.compute_bounds(&rail.copies[1]).unwrap();
-        assert!(
-            card_bounds.width() >= WAVE_CARD_WIDTH as f32
-                && card_bounds.height() >= WAVE_CARD_HEIGHT as f32,
-            "expected minimum card bounds, got {card_bounds:?}"
-        );
+        let assert_square_card = || {
+            let first_card = rail.copies[1].first_child().unwrap();
+            let bounds = first_card.compute_bounds(&rail.copies[1]).unwrap();
+            let side = WAVE_CARD_SIDE as f32;
+            assert_eq!((bounds.width(), bounds.height()), (side, side));
+        };
+        assert_square_card();
         let span = rail.period.get();
         let adjustment = rail.viewport.hadjustment();
         assert_eq!(adjustment.value(), span);
@@ -757,13 +767,14 @@ mod tests {
         wheel("5");
         pump_until(|| (adjustment.value() - (span + WHEEL_STEP)).abs() < 1.0);
 
-        window.set_default_size(1100, 260);
+        window.set_default_size(1100, 720);
         pump_until(|| {
             rail.period.get() == 0.0 && !rail.copies[0].is_mapped() && !rail.copies[2].is_mapped()
         });
         assert!(!rail.backwards.is_sensitive() && !rail.forwards.is_sensitive());
         assert_eq!(adjustment.value(), 0.0);
-        window.set_default_size(340, 260);
+        assert_square_card();
+        window.set_default_size(340, 720);
         pump_until(|| rail.period.get() == span && adjustment.value() == span);
         assert!(rail.backwards.is_sensitive() && rail.forwards.is_sensitive());
         window.close();

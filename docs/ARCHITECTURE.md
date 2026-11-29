@@ -167,9 +167,11 @@ rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
 
 Home shows the current track in a compact panel above a looping carousel of
-personal Wave presets. Karin reads the validated account's advertised Wave
-settings. Each card identifies its mode with a symbol selected from the
-normalized category and tag, and starts a session through the shared player.
+personal Wave presets. The square cards keep their size as the window grows,
+leaving vertical space available below the carousel. Karin reads the validated
+account's advertised Wave settings. Each card identifies its mode with a symbol
+selected from the normalized category and tag, and starts a session through the
+shared player.
 The default card starts the ordinary personal Wave. Refresh updates
 the choices without starting a session. Mouse-wheel, buttons and keyboard
 navigation share the responsive carousel. Album and playlist recommendations

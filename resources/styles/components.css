@@ -23,7 +23,7 @@
 .karin-presentation-root .music-home-player-art { border-radius: 12px; }
 .karin-presentation-root .music-home-player-play { min-width: 46px; min-height: 46px; }
 .karin-presentation-root .music-home-wave-preset {
-    padding: 10px 12px;
+    padding: 8px 12px;
     border-radius: 16px;
     background: alpha(@theme_fg_color, .06);
 }

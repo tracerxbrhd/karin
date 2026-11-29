@@ -54,7 +54,9 @@ impl Player {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 7);
         content.set_valign(gtk::Align::Center);
         content.set_vexpand(true);
-        super::super::super::margins(&content, 16);
+        super::super::super::margins(&content, 8);
+        content.set_margin_start(16);
+        content.set_margin_end(16);
         content.set_visible(false);
         let art = gtk::Box::new(gtk::Orientation::Vertical, 0);
         art.set_widget_name("music-home-player-art");
@@ -125,7 +127,7 @@ impl Player {
         {
             clear_box(&self.art);
             self.art
-                .append(&cover_widget(artwork, track.cover.as_ref(), 144));
+                .append(&cover_widget(artwork, track.cover.as_ref(), 132));
             self.cover.replace(track.cover.clone());
         }
         if self.title.text() != track.title {
@@ -169,7 +171,7 @@ fn centered(value: &str, class: &str) -> gtk::Label {
 mod hero_layout {
     use gtk::{glib, prelude::*, subclass::prelude::*};
 
-    const MINIMUM_HEIGHT: i32 = 284;
+    const MINIMUM_HEIGHT: i32 = 256;
     const NATURAL_HEIGHT: i32 = 460;
 
     fn visible_content(widget: &gtk::Widget) -> Option<gtk::Widget> {
