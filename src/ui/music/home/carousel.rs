@@ -651,8 +651,10 @@ mod tests {
         let ids = String::from_utf8(search.stdout).unwrap();
         let id = ids.lines().next().unwrap();
         let target = rail.viewport.compute_bounds(&window).unwrap();
-        let x = (target.x() + target.width() / 2.0).round() as i32;
-        let y = (target.y() + target.height() / 2.0).round() as i32;
+        let scale = f64::from(window.scale_factor());
+        let (dx, dy) = window.surface_transform();
+        let x = ((f64::from(target.x() + target.width() / 2.0) + dx) * scale).round() as i32;
+        let y = ((f64::from(target.y() + target.height() / 2.0) + dy) * scale).round() as i32;
         let wheel = |button: &str| {
             assert!(
                 Command::new("xdotool")
