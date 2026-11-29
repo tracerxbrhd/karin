@@ -2402,18 +2402,30 @@ fn assert_inline_transport_target(ui: &crate::ui::MainWindow, widget: &gtk::Widg
     );
 }
 
-fn inline_transport_layout_ready(ui: &crate::ui::MainWindow) -> bool {
+fn inline_transport_layout_result(ui: &crate::ui::MainWindow) -> Result<(), String> {
     let this = &ui.music.controller;
-    this.widgets.player_revealer.is_child_revealed()
-        && this.widgets.player_revealer.child().is_some_and(|content| {
-            let available =
-                ui.music.player_bar.width() - content.margin_start() - content.margin_end();
-            available > 0 && content.has_css_class("music-player-compact") == (available < 720)
-        })
-        && inline_transport_controls(this)
-            .iter()
-            .all(|widget| inline_transport_target_ready(ui, widget))
-        && ui.verify_layout().is_ok()
+    let revealer = &this.widgets.player_revealer;
+    if !revealer.is_child_revealed() {
+        return Err("the native footer is still revealing".into());
+    }
+    let content = revealer
+        .child()
+        .ok_or("the revealed footer has no content")?;
+    let available = ui.music.player_bar.width() - content.margin_start() - content.margin_end();
+    if available <= 0 || content.has_css_class("music-player-compact") != (available < 720) {
+        return Err(format!(
+            "the footer has not adapted to its {available}px allocation"
+        ));
+    }
+    for widget in inline_transport_controls(this) {
+        if !inline_transport_target_ready(ui, &widget) {
+            return Err(format!(
+                "{} has no usable native target",
+                widget.widget_name()
+            ));
+        }
+    }
+    ui.verify_layout()
 }
 
 /// A GDK resize notification precedes its descendant allocation. Observe the
@@ -2423,7 +2435,7 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
     let this = &ui.music.controller;
     let previous = RefCell::new(None);
     pump_until(|| {
-        let ready = inline_transport_layout_ready(ui);
+        let layout = inline_transport_layout_result(ui);
         let controls = inline_transport_controls(this)
             .iter()
             .map(|widget| {
@@ -2437,21 +2449,25 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
                 )
             })
             .collect::<Vec<_>>();
-        if previous.borrow().as_ref() != Some(&controls) {
+        let details = (layout, controls);
+        if previous.borrow().as_ref() != Some(&details) {
             eprintln!(
-                "Karin synthetic inline transport: ready={ready} window={}x{} controls={controls:?}",
+                "Karin synthetic inline transport: layout={:?} window={}x{} controls={:?}",
+                details.0,
                 ui.window.width(),
-                ui.window.height()
+                ui.window.height(),
+                details.1,
             );
-            previous.replace(Some(controls));
         }
+        let ready = details.0.is_ok();
+        previous.replace(Some(details));
         ready
     });
     for widget in inline_transport_controls(this) {
         super::super::test_input::wait_for_layout(&ui.window, &widget);
         assert_inline_transport_target(ui, &widget);
     }
-    pump_until(|| inline_transport_layout_ready(ui));
+    pump_until(|| inline_transport_layout_result(ui).is_ok());
 }
 
 /// Wait on actual native state, not an arbitrary delay: the panel must finish
@@ -2460,20 +2476,18 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
 /// for each measured control before the before/after anchoring comparison.
 fn wait_settled_player_error_layout(ui: &crate::ui::MainWindow) {
     let this = &ui.music.controller;
-    let ready = || {
-        let panel_ready = this
-            .info_host
+    let panel_ready = || {
+        this.info_host
             .borrow()
             .as_ref()
             .and_then(|host| host.revealer())
-            .is_some_and(|panel| panel.is_child_revealed());
-        panel_ready && inline_transport_layout_ready(ui)
+            .is_some_and(|panel| panel.is_child_revealed())
     };
-    pump_until(ready);
+    pump_until(panel_ready);
     wait_inline_transport_layout(ui);
     super::super::test_input::wait_for_layout(&ui.window, &this.widgets.play);
     super::super::test_input::wait_for_layout(&ui.window, &this.widgets.progress);
-    pump_until(ready);
+    pump_until(|| panel_ready() && inline_transport_layout_result(ui).is_ok());
     ui.verify_layout()
         .expect("the measured error-test layout must be structurally settled");
 }

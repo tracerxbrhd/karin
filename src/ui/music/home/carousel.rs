@@ -49,6 +49,8 @@ impl Rail {
             copy
         });
         let viewport = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        viewport.set_widget_name(crate::ui::MUSIC_CAROUSEL_VIEWPORT);
+        viewport.set_overflow(gtk::Overflow::Hidden);
         viewport.set_scroll_to_focus(true);
         viewport.set_hscroll_policy(gtk::ScrollablePolicy::Natural);
         viewport.set_child(Some(&track));
@@ -965,6 +967,19 @@ mod tests {
         assert_eq!(rail.viewport.width(), 5 * WAVE_CARD_SIDE + 4 * GAP);
         window.set_default_size(340, 360);
         pump_until(|| window.width() == 340 && centered());
+        let viewport = rail.viewport.child().unwrap();
+        let offscreen = rail.copies[0].first_child().unwrap();
+        let bounds = offscreen.compute_bounds(&window).unwrap();
+        assert!(offscreen.is_mapped() && bounds.x() + bounds.width() < 0.0);
+        crate::ui::check_widget_geometry(window.upcast_ref(), window.upcast_ref())
+            .expect("the native viewport clips the mapped carousel cards");
+        viewport.set_widget_name("synthetic-unmarked-viewport");
+        assert!(
+            crate::ui::check_widget_geometry(window.upcast_ref(), window.upcast_ref())
+                .unwrap_err()
+                .contains("Widget exceeds window width")
+        );
+        viewport.set_widget_name(crate::ui::MUSIC_CAROUSEL_VIEWPORT);
 
         let search = Command::new("xdotool")
             .args(["search", "--onlyvisible", "--name", &format!("^{TITLE}$")])

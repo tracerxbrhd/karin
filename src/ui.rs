@@ -1050,9 +1050,10 @@ fn check_widget_geometry(widget: &gtk::Widget, window: &gtk::Widget) -> Result<(
         let content = widget.is::<gtk::Button>()
             || widget.is::<gtk::Label>()
             || widget.is::<adw::PreferencesGroup>()
-            || widget.is::<adw::ToolbarView>();
+            || widget.is::<adw::ToolbarView>()
+            || widget.widget_name() == MUSIC_CAROUSEL_VIEWPORT;
         if content
-            && let Some(bounds) = widget.compute_bounds(window)
+            && let Some(bounds) = horizontal_painted_bounds(widget, window)
             && (bounds.x() < -2.0 || bounds.x() + bounds.width() > window.width() as f32 + 2.0)
         {
             return Err(format!(
@@ -1103,4 +1104,25 @@ fn check_widget_geometry(widget: &gtk::Widget, window: &gtk::Widget) -> Result<(
         child = current.next_sibling();
     }
     Ok(())
+}
+
+const MUSIC_CAROUSEL_VIEWPORT: &str = "music-carousel-viewport";
+
+fn horizontal_painted_bounds(
+    widget: &gtk::Widget,
+    window: &gtk::Widget,
+) -> Option<gtk::graphene::Rect> {
+    let bounds = widget.compute_bounds(window)?;
+    // A carousel lays out complete cards, including loop copies beyond the
+    // viewport. Only the portion inside its own native clip reaches the window.
+    // The viewport's allocation and each label's local readability still get
+    // checked, and unrelated scrolled content still uses its full bounds.
+    let clip = widget
+        .ancestor(gtk::Viewport::static_type())
+        .filter(|viewport| {
+            viewport.widget_name() == MUSIC_CAROUSEL_VIEWPORT
+                && viewport.overflow() == gtk::Overflow::Hidden
+        })
+        .and_then(|viewport| viewport.compute_bounds(window));
+    clip.map_or(Some(bounds), |clip| bounds.intersection(&clip))
 }
