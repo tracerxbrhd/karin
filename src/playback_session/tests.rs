@@ -95,13 +95,6 @@ fn private_account_bound_roundtrip_survives_reopen_without_display_or_service_se
     let reopened = fixture.store().load(&scope()).unwrap();
     assert_eq!(reopened.status, LoadStatus::Loaded);
     assert_eq!(reopened.snapshot, Some(saved.clone()));
-    let restored = reopened
-        .snapshot
-        .unwrap()
-        .restore(&[track("one"), track("two")])
-        .unwrap();
-    assert!(restored.resume_playing);
-    assert_eq!(restored.position, Duration::from_secs(102));
     let other = AccountScope::from_account_id("102").unwrap();
     assert_eq!(store.load(&other).unwrap().status, LoadStatus::Missing);
     let file = std::fs::metadata(fixture.path()).unwrap();
@@ -139,6 +132,7 @@ fn private_account_bound_roundtrip_survives_reopen_without_display_or_service_se
     );
     let normalized = [track("one"), track("two")];
     let restored = reopened.snapshot.unwrap().restore(&normalized).unwrap();
+    assert!(restored.resume_playing);
     assert_eq!(restored.position, Duration::from_secs(102));
     assert_eq!(restored.queue.current_index(), Some(2));
     assert_eq!(restored.queue.items().len(), 3);
