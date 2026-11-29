@@ -22,7 +22,8 @@ pub(super) struct HomeParts {
     pub home: gtk::Box,
     pub home_signedin: gtk::Box,
     pub home_player: Player,
-    pub home_recommendations: carousel::Recommendations,
+    pub home_wave_presets: carousel::Carousel,
+    pub home_recommendations: carousel::Carousel,
     pub wave_tools: gtk::Box,
     pub home_wave: WaveParts,
     pub home_library: library::Library,
@@ -38,8 +39,9 @@ impl HomeParts {
         home_signedin.set_vexpand(true);
         let home_player = Player::new();
         home_signedin.append(&home_player.widget);
-        let home_recommendations = carousel::Recommendations::new();
-        home_signedin.append(&home_recommendations.widget);
+        let home_wave_presets = carousel::Carousel::new(carousel::Shelf::WavePresets);
+        home_signedin.append(&home_wave_presets.widget);
+        let home_recommendations = carousel::Carousel::new(carousel::Shelf::Collections);
         home.append(&home_signedin);
 
         // The next discovery page is deliberately kept out of public navigation.
@@ -53,6 +55,7 @@ impl HomeParts {
             home,
             home_signedin,
             home_player,
+            home_wave_presets,
             home_recommendations,
             wave_tools,
             home_wave,
@@ -269,6 +272,7 @@ impl Controller {
     pub(super) fn render_wave(&self) {
         let status = self.radio_status();
         self.widgets.home_wave.render(status);
+        self.widgets.home_wave_presets.sync_wave_sensitivity(status);
         self.widgets.home_wave.liked.set_sensitive(
             status.authenticated
                 && !matches!(status.phase, RadioPhase::Starting | RadioPhase::Finishing)

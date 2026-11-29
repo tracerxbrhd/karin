@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Account-scoped catalog recommendations in a looping native card rail.
+//! Account-scoped Wave presets and catalog cards in looping native rails.
 
 use super::*;
-use crate::music::home_recommendations::HomeRecommendation;
+use crate::music::{
+    home_recommendations::HomeRecommendation,
+    wave::{WaveSettingGroup, WaveTuning},
+};
 
 const GAP: i32 = 12;
 const CARD_SIZE: i32 = 136;
@@ -20,14 +23,14 @@ struct Rail {
 }
 
 impl Rail {
-    fn new() -> Self {
+    fn new(name: &str, previous: &str, next: &str) -> Self {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(false)
             .hexpand(true)
             .build();
-        scroller.set_widget_name("music-home-recommendations-rail");
+        scroller.set_widget_name(&format!("{name}-rail"));
         let track = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
         track.set_halign(gtk::Align::Start);
         let copies = std::array::from_fn(|index| {
@@ -47,13 +50,10 @@ impl Rail {
         viewport.set_child(Some(&track));
         scroller.set_child(Some(&viewport));
 
-        let backwards = icon_button("karin-chevron-left-symbolic", "Предыдущие подборки");
-        let forwards = icon_button("go-next-symbolic", "Следующие подборки");
-        for (button, name) in [
-            (&backwards, "music-home-recommendations-previous"),
-            (&forwards, "music-home-recommendations-next"),
-        ] {
-            button.set_widget_name(name);
+        let backwards = icon_button("karin-chevron-left-symbolic", previous);
+        let forwards = icon_button("go-next-symbolic", next);
+        for (button, suffix) in [(&backwards, "previous"), (&forwards, "next")] {
+            button.set_widget_name(&format!("{name}-{suffix}"));
             button.add_css_class("flat");
             button.add_css_class("circular");
             button.set_visible(false);
@@ -180,14 +180,33 @@ impl Rail {
         for (button, direction) in [(&self.backwards, -1.0), (&self.forwards, 1.0)] {
             let adjustment = self.viewport.hadjustment().downgrade();
             let period = self.period.clone();
+            let center = self.copies[1].downgrade();
             button.connect_clicked(move |_| {
                 let span = period.get();
-                if let Some(adjustment) = adjustment.upgrade().filter(|_| span > 0.0) {
-                    let step = f64::from(CARD_SIZE + 16 + GAP) * direction;
+                if let (Some(adjustment), Some(first)) = (
+                    adjustment.upgrade().filter(|_| span > 0.0),
+                    center.upgrade().and_then(|strip| strip.first_child()),
+                ) {
+                    let width = first.measure(gtk::Orientation::Horizontal, -1).1;
+                    let step = f64::from(width + GAP) * direction;
                     adjustment.set_value(loop_position(adjustment.value() + step, span));
                 }
             });
         }
+    }
+
+    fn set_cards(&self, count: usize, render: impl Fn(usize) -> gtk::Button) {
+        self.clear();
+        for (copy_index, copy) in self.copies.iter().enumerate() {
+            for index in 0..count {
+                let button = render(index);
+                button.set_focusable(copy_index == 1);
+                copy.append(&button);
+            }
+        }
+        self.viewport.set_visible(count > 0);
+        self.backwards.set_visible(count > 1);
+        self.forwards.set_visible(count > 1);
     }
 
     fn clear(&self) {
@@ -214,8 +233,28 @@ enum Request {
     Finished,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui::music) enum Shelf {
+    WavePresets,
+    Collections,
+}
+
+impl Shelf {
+    pub(in crate::ui::music) fn parts(self, this: &Controller) -> &Carousel {
+        match self {
+            Self::WavePresets => &this.widgets.home_wave_presets,
+            Self::Collections => &this.widgets.home_recommendations,
+        }
+    }
+}
+
+enum Items {
+    Presets(Vec<WaveSettingGroup>),
+    Collections(Vec<HomeRecommendation>),
+}
+
 #[derive(Clone)]
-pub(in crate::ui::music) struct Recommendations {
+pub(in crate::ui::music) struct Carousel {
     pub widget: gtk::Box,
     rail: Rail,
     feedback: gtk::Box,
@@ -226,17 +265,31 @@ pub(in crate::ui::music) struct Recommendations {
     serial: Rc<Cell<u64>>,
 }
 
-impl Recommendations {
-    pub(super) fn new() -> Self {
+impl Carousel {
+    pub(super) fn new(shelf: Shelf) -> Self {
+        let (name, title, previous, next) = match shelf {
+            Shelf::WavePresets => (
+                "music-home-wave-presets",
+                "Варианты «Моей волны»",
+                "Предыдущие варианты волны",
+                "Следующие варианты волны",
+            ),
+            Shelf::Collections => (
+                "music-home-recommendations",
+                "Подборки",
+                "Предыдущие подборки",
+                "Следующие подборки",
+            ),
+        };
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.set_widget_name("music-home-recommendations");
+        widget.set_widget_name(name);
         widget.set_margin_bottom(8);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let heading = text("Подборки", "title-3");
+        let heading = text(title, "title-3");
         heading.set_hexpand(true);
         header.append(&heading);
-        let rail = Rail::new();
+        let rail = Rail::new(name, previous, next);
         header.append(&rail.backwards);
         header.append(&rail.forwards);
         widget.append(&header);
@@ -271,16 +324,19 @@ impl Recommendations {
 
     pub(in crate::ui::music) fn clear(&self) {
         if self.request.replace(Request::Idle) != Request::Idle {
-            self.rail.clear();
-            self.rail.viewport.set_visible(false);
-            self.rail.backwards.set_visible(false);
-            self.rail.forwards.set_visible(false);
+            self.rail.set_cards(0, |_| unreachable!());
             self.feedback("", false, false);
         }
     }
 
     pub(in crate::ui::music) fn loading(&self) -> bool {
         matches!(self.request.get(), Request::Loading(_))
+    }
+
+    pub(super) fn sync_wave_sensitivity(&self, status: RadioStatus) {
+        for copy in &self.rail.copies {
+            copy.set_sensitive(can_start_wave(status));
+        }
     }
 
     fn feedback(&self, message: &str, loading: bool, retry: bool) {
@@ -292,50 +348,127 @@ impl Recommendations {
         self.retry.set_visible(retry);
     }
 
-    fn populate(
+    fn show_presets(
+        &self,
+        this: &Rc<Controller>,
+        generation: u64,
+        serial: u64,
+        groups: Vec<WaveSettingGroup>,
+    ) {
+        let mut cards = vec![("Моя волна".to_owned(), None, WaveSource::Personal)];
+        for group in groups {
+            for (index, label) in group.labels().enumerate().skip(1) {
+                let mut tuning = WaveTuning::default();
+                tuning.choose(&group, index);
+                cards.push((label.to_owned(), Some(group.label()), tuning.into_source()));
+            }
+        }
+
+        self.rail.set_cards(cards.len(), |index| {
+            let (title, category, source) = &cards[index];
+            let button = wave_card(title, *category);
+            let weak = Rc::downgrade(this);
+            let source = source.clone();
+            button.connect_clicked(move |button| {
+                let Some(this) = weak.upgrade() else { return };
+                let model = this.model.borrow();
+                if !button.is_mapped()
+                    || model.generation != generation
+                    || model.closed
+                    || !model.account_valid
+                {
+                    return;
+                }
+                drop(model);
+                let shelf = &this.widgets.home_wave_presets;
+                if !shelf.widget.is_mapped()
+                    || (index != 0 && (shelf.serial.get() != serial || shelf.loading()))
+                    || !can_start_wave(this.radio_status())
+                {
+                    return;
+                }
+                this.listen_to_configured_wave(source.clone());
+            });
+            button
+        });
+        self.sync_wave_sensitivity(this.radio_status());
+    }
+
+    fn show_collections(
         &self,
         this: &Rc<Controller>,
         generation: u64,
         recommendations: Vec<HomeRecommendation>,
     ) {
-        self.rail.clear();
-        let has_cards = !recommendations.is_empty();
-        self.rail.viewport.set_visible(has_cards);
-        self.rail.backwards.set_visible(recommendations.len() > 1);
-        self.rail.forwards.set_visible(recommendations.len() > 1);
-        for (copy_index, copy) in self.rail.copies.iter().enumerate() {
-            for recommendation in &recommendations {
-                let button = recommendation_card(this.artwork.as_ref(), recommendation);
-                button.set_focusable(copy_index == 1);
-                let weak = Rc::downgrade(this);
-                let recommendation = recommendation.clone();
-                button.connect_clicked(move |_| {
-                    let Some(this) = weak.upgrade() else { return };
-                    let model = this.model.borrow();
-                    if model.closed || !model.account_valid || model.generation != generation {
-                        return;
+        self.rail.set_cards(recommendations.len(), |index| {
+            let recommendation = recommendations[index].clone();
+            let button = recommendation_card(this.artwork.as_ref(), &recommendation);
+            let weak = Rc::downgrade(this);
+            button.connect_clicked(move |_| {
+                let Some(this) = weak.upgrade() else { return };
+                let model = this.model.borrow();
+                if model.closed || !model.account_valid || model.generation != generation {
+                    return;
+                }
+                drop(model);
+                match &recommendation {
+                    HomeRecommendation::Album { id, .. } => this.open_album(id.clone()),
+                    HomeRecommendation::Playlist(playlist) => {
+                        this.open_search_playlist(playlist.clone(), 0)
                     }
-                    drop(model);
-                    match &recommendation {
-                        HomeRecommendation::Album { id, .. } => this.open_album(id.clone()),
-                        HomeRecommendation::Playlist(playlist) => {
-                            this.open_search_playlist(playlist.clone(), 0)
-                        }
-                    }
-                });
-                copy.append(&button);
-            }
-        }
+                }
+            });
+            button
+        });
         self.feedback(
-            if has_cards {
-                ""
-            } else {
+            if recommendations.is_empty() {
                 "Подборок пока нет."
+            } else {
+                ""
             },
             false,
             false,
         );
     }
+}
+
+fn can_start_wave(status: RadioStatus) -> bool {
+    status.authenticated && !matches!(status.phase, RadioPhase::Starting | RadioPhase::Finishing)
+}
+
+fn wave_card(title: &str, category: Option<&str>) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.set_width_request(156);
+    button.set_widget_name(if category.is_some() {
+        "music-home-wave-preset"
+    } else {
+        "music-home-wave-default"
+    });
+    button.add_css_class("flat");
+    button.add_css_class("music-home-wave-preset");
+    button.set_tooltip_text(Some(title));
+    button.update_property(&[gtk::accessible::Property::Label(title)]);
+
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let icon = gtk::Image::from_icon_name("karin-player-play-symbolic");
+    icon.add_css_class("music-home-wave-preset-icon");
+    icon.set_pixel_size(18);
+    icon.set_valign(gtk::Align::Center);
+    content.append(&icon);
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    labels.set_valign(gtk::Align::Center);
+    let name = text(title, "heading");
+    name.set_wrap(false);
+    name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    name.set_width_chars(1);
+    name.set_max_width_chars(10);
+    labels.append(&name);
+    if let Some(category) = category {
+        labels.append(&text(category, "caption"));
+    }
+    content.append(&labels);
+    button.set_child(Some(&content));
+    button
 }
 
 fn recommendation_card(
@@ -366,31 +499,30 @@ fn recommendation_card(
 }
 
 impl Controller {
-    pub(in crate::ui::music) fn connect_home_recommendations(self: &Rc<Self>) {
-        let parts = &self.widgets.home_recommendations;
-        let weak = Rc::downgrade(self);
-        parts.widget.connect_map(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.load_home_recommendations(false);
-            }
-        });
-        let weak = Rc::downgrade(self);
-        parts.retry.connect_clicked(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.load_home_recommendations(true);
-            }
-        });
+    pub(in crate::ui::music) fn connect_home_carousels(self: &Rc<Self>) {
+        for shelf in [Shelf::WavePresets, Shelf::Collections] {
+            let parts = shelf.parts(self);
+            let weak = Rc::downgrade(self);
+            parts.widget.connect_map(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.load_home_carousel(shelf, false);
+                }
+            });
+            let weak = Rc::downgrade(self);
+            parts.retry.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.load_home_carousel(shelf, true);
+                }
+            });
+        }
     }
 
-    pub(in crate::ui::music) fn load_home_recommendations(self: &Rc<Self>, refresh: bool) {
-        let parts = &self.widgets.home_recommendations;
+    pub(in crate::ui::music) fn load_home_carousel(self: &Rc<Self>, shelf: Shelf, refresh: bool) {
+        let parts = shelf.parts(self);
         let request = parts.request.get();
-        if matches!(request, Request::Loading(_)) || (!refresh && request != Request::Idle) {
+        if parts.loading() || (!refresh && request != Request::Idle) {
             return;
         }
-        let Some(service) = self.service.clone() else {
-            return;
-        };
         let (generation, token) = {
             let model = self.model.borrow();
             if !model.account_valid || model.closed {
@@ -403,15 +535,35 @@ impl Controller {
         };
         let serial = parts.serial.get().wrapping_add(1);
         parts.serial.set(serial);
+        if matches!(shelf, Shelf::WavePresets) {
+            // This entry uses the ordinary personal seed and is available
+            // while the service settings load or when they are unavailable.
+            parts.show_presets(self, generation, serial, Vec::new());
+        }
+        let Some(service) = self.service.clone() else {
+            parts.request.set(Request::Finished);
+            return;
+        };
         parts.request.set(Request::Loading(serial));
-        parts.feedback("Загружаем подборки…", true, false);
+        let (loading, failure) = match shelf {
+            Shelf::WavePresets => (
+                "Загружаем варианты…",
+                "Не удалось загрузить варианты волны.",
+            ),
+            Shelf::Collections => ("Загружаем подборки…", "Не удалось загрузить подборки."),
+        };
+        parts.feedback(loading, true, false);
         self.render_catalog_refresh();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || service.home_recommendations(&token)).await;
+            let result = gio::spawn_blocking(move || match shelf {
+                Shelf::WavePresets => service.personal_wave_settings(&token).map(Items::Presets),
+                Shelf::Collections => service.home_recommendations(&token).map(Items::Collections),
+            })
+            .await;
             let Some(this) = weak.upgrade() else { return };
             let model = this.model.borrow();
-            let parts = &this.widgets.home_recommendations;
+            let parts = shelf.parts(&this);
             if model.closed
                 || !model.account_valid
                 || model.generation != generation
@@ -422,10 +574,14 @@ impl Controller {
             drop(model);
             parts.request.set(Request::Finished);
             match result {
-                Ok(Ok(recommendations)) => parts.populate(&this, generation, recommendations),
-                Ok(Err(_)) | Err(_) => {
-                    parts.feedback("Не удалось загрузить подборки.", false, true)
+                Ok(Ok(Items::Presets(groups))) => {
+                    parts.show_presets(&this, generation, serial, groups);
+                    parts.feedback("", false, false);
                 }
+                Ok(Ok(Items::Collections(recommendations))) => {
+                    parts.show_collections(&this, generation, recommendations);
+                }
+                Ok(Err(_)) | Err(_) => parts.feedback(failure, false, true),
             }
             this.render_catalog_refresh();
         });
@@ -457,7 +613,7 @@ mod tests {
             .default_width(340)
             .default_height(260)
             .build();
-        let rail = Rail::new();
+        let rail = Rail::new("music-home-wave-presets", "Назад", "Далее");
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         for button in [&rail.backwards, &rail.forwards] {
@@ -470,12 +626,7 @@ mod tests {
         window.set_child(Some(&surface));
         for (index, copy) in rail.copies.iter().enumerate() {
             for card in 0..4 {
-                let recommendation = HomeRecommendation::Album {
-                    id: card.to_string(),
-                    title: format!("Fixture card {card}"),
-                    cover: None,
-                };
-                let button = recommendation_card(None, &recommendation);
+                let button = wave_card(&format!("Вариант {card}"), Some("Настроение"));
                 button.set_focusable(index == 1);
                 copy.append(&button);
             }

@@ -1029,6 +1029,7 @@ impl Controller {
             home::PlaybackControls::default(),
             self.artwork.as_ref(),
         );
+        self.widgets.home_wave_presets.clear();
         self.widgets.home_recommendations.clear();
         self.retire_catalog_rows();
         self.retire_playlist_management();

@@ -142,7 +142,8 @@ struct Widgets {
     status_revealer: gtk::Revealer,
     home_signedin: gtk::Box,
     home_player: home::Player,
-    home_recommendations: home::carousel::Recommendations,
+    home_wave_presets: home::carousel::Carousel,
+    home_recommendations: home::carousel::Carousel,
     home_wave: home::WaveParts,
     home_library: home::library::Library,
     stack: gtk::Stack,
@@ -479,13 +480,16 @@ impl MusicPane {
             home,
             home_signedin,
             home_player,
+            home_wave_presets,
             home_recommendations,
             wave_tools,
             home_wave,
             home_library,
         } = home::HomeParts::new();
         stack.add_titled(&home, Some("home"), "Главная");
+        // These retained discovery views are loaded only when shown.
         stack.add_named(&wave_tools, Some("wave-tools"));
+        stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -693,6 +697,7 @@ impl MusicPane {
             status_revealer,
             home_signedin,
             home_player,
+            home_wave_presets,
             home_recommendations,
             home_wave,
             home_library,
@@ -1087,7 +1092,7 @@ impl Controller {
         });
         self.connect_account_menu();
         self.connect_home_player();
-        self.connect_home_recommendations();
+        self.connect_home_carousels();
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1316,6 +1321,7 @@ impl Controller {
                 home::PlaybackControls::default(),
                 self.artwork.as_ref(),
             );
+            self.widgets.home_wave_presets.clear();
             self.widgets.home_recommendations.clear();
         }
         self.widgets.player_surface.set_visible(ready);
@@ -2051,8 +2057,10 @@ mod tests {
     /// Empty responses for small read-only features unrelated to a fixture.
     /// All other server assertions remain enforced.
     pub(super) fn empty_secondary_catalog_response(path: &str) -> Option<serde_json::Value> {
-        if path == "/landing3" {
-            return Some(json!({"result":{"blocks":[]}}));
+        match path {
+            "/rotor/wave/settings" => return Some(json!({"result":{}})),
+            "/landing3" => return Some(json!({"result":{"blocks":[]}})),
+            _ => {}
         }
         let id = path.strip_prefix("/tracks/")?.strip_suffix("/similar")?;
         if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2309,9 +2317,9 @@ mod tests {
                         assert!(request.len() < 32 * 1024);
                     }
                     let request = String::from_utf8(request).unwrap();
-                    if request.starts_with("GET /landing3?") {
+                    if request.starts_with("GET /rotor/wave/settings?") {
                         assert!(request.contains("authorization: OAuth synthetic-ui-token"));
-                        let body = empty_secondary_catalog_response("/landing3")
+                        let body = empty_secondary_catalog_response("/rotor/wave/settings")
                             .unwrap()
                             .to_string();
                         let _ = write!(
@@ -2753,7 +2761,8 @@ mod tests {
         assert!(!this.widgets.welcome.page.is_visible());
         assert!(this.widgets.workspace.is_visible());
         assert!(this.widgets.home_player.widget.is_mapped());
-        assert!(this.widgets.home_recommendations.widget.is_mapped());
+        assert!(this.widgets.home_wave_presets.widget.is_mapped());
+        assert!(!this.widgets.home_recommendations.widget.is_mapped());
         for retired_notice in ["Функция проходит проверку", "Предварительная версия"]
         {
             assert!(!contains_text(
