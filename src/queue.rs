@@ -99,6 +99,8 @@ pub struct PlaybackContext {
     source_kind: ContextKind,
     source_id: Option<String>,
     origin: PlaybackOrigin,
+    // Presentation belongs to this admitted queue and is kept in memory.
+    display_name: Option<Arc<str>>,
     items: Arc<Vec<Track>>,
     // Original loaded occurrence positions survive queue edits. Manual extras
     // have no source position; track IDs cannot identify duplicate occurrences.
@@ -171,6 +173,7 @@ impl PlaybackContext {
             source_kind,
             origin: PlaybackOrigin::from_source(source_kind, source_id.as_deref()),
             source_id,
+            display_name: None,
             source_positions: Arc::new((0..loaded_items).map(Some).collect()),
             items: Arc::new(items),
             current_index,
@@ -223,6 +226,7 @@ impl PlaybackContext {
         self.source_kind == other.source_kind
             && self.source_id == other.source_id
             && self.origin == other.origin
+            && self.display_name == other.display_name
             && self.current_index == other.current_index
             && self.loaded_items == other.loaded_items
             && self.partial == other.partial
@@ -236,6 +240,13 @@ impl PlaybackContext {
     pub(crate) fn with_origin(mut self, origin: PlaybackOrigin) -> Self {
         self.origin = origin;
         self
+    }
+    pub(crate) fn with_display_name(mut self, name: Option<Arc<str>>) -> Self {
+        self.display_name = name;
+        self
+    }
+    pub(crate) fn display_name(&self) -> Option<&str> {
+        self.display_name.as_deref()
     }
     pub fn source_id(&self) -> Option<&str> {
         self.source_id.as_deref()
@@ -340,6 +351,7 @@ impl MusicQueue {
                 source_kind: ContextKind::Queue,
                 source_id: None,
                 origin: PlaybackOrigin::Queue,
+                display_name: None,
                 items: Arc::new(vec![track]),
                 source_positions: Arc::new(vec![None]),
                 current_index: 0,

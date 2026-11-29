@@ -1091,6 +1091,7 @@ impl Controller {
         );
         let marker = batch.marker();
         let context_id = format!("wave-{epoch}");
+        let source_name = wave_display_name(&self.radio.borrow().source);
         let Ok(context) = PlaybackContext::new(
             ContextKind::Wave,
             Some(context_id.clone()),
@@ -1110,7 +1111,9 @@ impl Controller {
             let saved = (model.queue.shuffle(), model.queue.repeat_mode());
             model.queue.set_shuffle(false);
             model.queue.set_repeat_mode(RepeatMode::Off);
-            model.queue.replace_context(context);
+            model
+                .queue
+                .replace_context(context.with_display_name(source_name));
             let bindings = (0..model.queue.items().len())
                 .map(|position| Binding {
                     occurrence: model.queue.occurrence_id(position).unwrap().clone(),
@@ -1194,6 +1197,22 @@ impl Controller {
             self.skip_music(true, eos);
         }
     }
+}
+
+fn wave_display_name(source: &WaveSource) -> Option<Arc<str>> {
+    let label = match source {
+        WaveSource::Personal | WaveSource::Station(_) => return None,
+        WaveSource::Track(_) => "По треку",
+        WaveSource::Album(_) => "По альбому",
+        WaveSource::Artist(_) => "По исполнителю",
+        WaveSource::Playlist { .. } => "По плейлисту",
+        WaveSource::LikedCollection => "По «Мне нравится»",
+        WaveSource::TunedPersonal(tuning) => {
+            let labels = tuning.selected_labels().collect::<Vec<_>>().join(" · ");
+            return (!labels.is_empty()).then(|| Arc::from(labels));
+        }
+    };
+    Some(Arc::from(label))
 }
 
 fn event_capacity(queued: usize, additional: usize) -> bool {

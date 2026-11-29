@@ -63,6 +63,7 @@ pub(super) struct LoadedTracks {
     kind: ContextKind,
     source_key: String,
     origin: crate::queue::PlaybackOrigin,
+    display_name: Option<Arc<str>>,
     pub filter: collection_filter::CollectionFilter,
     positions: Vec<usize>,
     removals: Vec<Option<PlaylistTrackRemoval>>,
@@ -94,6 +95,7 @@ impl LoadedTracks {
             kind,
             source_key: format!("continuous:{epoch}:{opaque}"),
             origin: crate::queue::PlaybackOrigin::from_source(kind, source.as_deref()),
+            display_name: None,
             filter: collection_filter::CollectionFilter::default(),
             positions: Vec::new(),
             removals: Vec::new(),
@@ -245,7 +247,8 @@ impl LoadedTracks {
             positions,
         )
         .ok()?
-        .with_origin(self.origin.clone());
+        .with_origin(self.origin.clone())
+        .with_display_name(self.display_name.clone());
         let mut contexts = self.contexts.borrow_mut();
         if !contexts.contains_key(&start)
             && contexts.len() >= 4
@@ -266,6 +269,20 @@ pub(super) enum FeedSource {
     SearchPlaylist(crate::music::SearchPlaylist),
     Artist(Artist),
     Album(Arc<Album>),
+}
+
+impl FeedSource {
+    fn display_name(&self) -> Option<Arc<str>> {
+        let label = match self {
+            Self::Playlist(playlist) => &playlist.title,
+            Self::SearchPlaylist(playlist) => &playlist.title,
+            Self::Artist(artist) => &artist.name,
+            Self::Album(album) => &album.title,
+            Self::Liked | Self::Search(_) => return None,
+        };
+        let label = label.trim();
+        (!label.is_empty()).then(|| Arc::from(label))
+    }
 }
 
 pub(super) struct TrackFeed {
@@ -410,12 +427,10 @@ impl Controller {
         status: &gtk::Box,
     ) -> Feed {
         self.feed_epoch.set(self.feed_epoch.get().wrapping_add(1));
+        let mut data = LoadedTracks::new(kind, source_id, self.feed_epoch.get());
+        data.display_name = source.display_name();
         let feed = Rc::new(TrackFeed {
-            data: Rc::new(RefCell::new(LoadedTracks::new(
-                kind,
-                source_id,
-                self.feed_epoch.get(),
-            ))),
+            data: Rc::new(RefCell::new(data)),
             source: source.clone(),
             rows: rows.clone(),
             status: status.clone(),

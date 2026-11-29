@@ -7,6 +7,7 @@ use super::{
     now_playing::{Action, NowPlaying, Section},
     workspace::{InfoHost, PanelMode},
 };
+use crate::queue::{ContextKind, PlaybackContext, PlaybackOrigin};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::Cell;
@@ -127,8 +128,7 @@ impl Controller {
         host.view.panel_host.append(&self.track_pane.widget);
         host.view.set_section(Section::Player);
         host.view.set_queue_available(!self.is_wave_queue());
-        host.view
-            .render(&snapshot, self.now_playing_status().as_deref());
+        self.render_now_playing_snapshot(&snapshot);
         self.sync_now_playing_panel();
         shell.set_visible_child_name("now-playing");
         self.sync_music_back();
@@ -158,7 +158,7 @@ impl Controller {
         if let Some(shell) = host.shell.upgrade() {
             shell.set_visible_child_name("workspace");
         }
-        host.view.render(&Default::default(), None);
+        host.view.render(&Default::default(), None, None);
         self.sync_music_back();
         if return_focus && self.widgets.current_art_button.is_mapped() {
             self.widgets.current_art_button.grab_focus();
@@ -174,13 +174,34 @@ impl Controller {
             }
             self.now_playing.view.set_queue_available(queue_available);
             if let Some(snapshot) = self.mini_snapshot().filter(|state| state.title.is_some()) {
-                self.now_playing
-                    .view
-                    .render(&snapshot, self.now_playing_status().as_deref());
+                self.render_now_playing_snapshot(&snapshot);
             } else {
                 self.close_now_playing(false);
             }
         }
+    }
+
+    fn render_now_playing_snapshot(&self, snapshot: &super::mini::MiniSnapshot) {
+        self.now_playing.view.render(
+            snapshot,
+            self.now_playing_source().as_deref(),
+            self.now_playing_status().as_deref(),
+        );
+    }
+
+    fn now_playing_source(&self) -> Option<String> {
+        let model = self.model.borrow();
+        let context = model.queue.context()?;
+        let playlist_name = || match context.origin() {
+            PlaybackOrigin::Playlist { owner, kind } => [&model.playlists, &model.liked_playlists]
+                .into_iter()
+                .filter_map(|page| page.as_ref()?.as_ref().ok())
+                .flat_map(|page| &page.items)
+                .find(|playlist| playlist.id.owner == *owner && playlist.id.kind == *kind)
+                .map(|playlist| playlist.title.as_str()),
+            _ => None,
+        };
+        Some(source_label(context, playlist_name))
     }
 
     fn now_playing_status(&self) -> Option<glib::GString> {
@@ -240,5 +261,100 @@ impl Controller {
                 Action::Playback(command) => MiniPlayback::new(self).command(command),
             }
         }
+    }
+}
+
+fn source_label<'a>(
+    context: &PlaybackContext,
+    playlist_name: impl FnOnce() -> Option<&'a str>,
+) -> String {
+    // A manually added occurrence retains no position in the containing feed.
+    if context.source_position(context.current_index()).is_none() {
+        return "Ваша очередь".into();
+    }
+    let kind = context.source_kind();
+    let label = match kind {
+        ContextKind::LikedTracks => "Понравившиеся треки",
+        ContextKind::Playlist => "Плейлист",
+        ContextKind::Album => "Альбом",
+        ContextKind::Artist => "Исполнитель",
+        ContextKind::Search => "Результаты поиска",
+        ContextKind::Wave => "Моя волна",
+        ContextKind::Queue => "Ваша очередь",
+        ContextKind::SingleTrack => "Выбранный трек",
+    };
+    let name = context
+        .display_name()
+        .or_else(|| {
+            (kind == ContextKind::Playlist)
+                .then(playlist_name)
+                .flatten()
+        })
+        .filter(|name| !name.is_empty());
+    name.map_or_else(|| label.into(), |name| format!("{label} · {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{music::Track, playback_session::PlaybackSnapshot, queue::MusicQueue};
+    use std::time::Duration;
+
+    fn track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: "Synthetic track".into(),
+            artists: Vec::new(),
+            artist_links: Vec::new(),
+            album_id: None,
+            album_title: None,
+            duration_ms: None,
+            cover: None,
+            explicit: false,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn named_playback_source_stays_with_the_original_occurrences_and_restores_its_type() {
+        let first = track("1");
+        let second = track("2");
+        let extra = track("3");
+        let mut queue = MusicQueue::new();
+        let context = PlaybackContext::new(
+            ContextKind::Playlist,
+            Some("9:7".into()),
+            vec![first.clone(), second.clone()],
+            0,
+            false,
+        )
+        .unwrap()
+        .with_display_name(Some("Original fixture playlist".into()));
+        assert_eq!(
+            source_label(&context, || Some("Unrelated title")),
+            "Плейлист · Original fixture playlist"
+        );
+        queue.replace_context(context);
+        queue.append(extra.clone()).unwrap();
+        let context = queue.context().unwrap();
+        assert_eq!(
+            source_label(&context.with_current_index(1).unwrap(), || None),
+            "Плейлист · Original fixture playlist"
+        );
+        assert_eq!(
+            source_label(&context.with_current_index(2).unwrap(), || None),
+            "Ваша очередь"
+        );
+
+        let saved = PlaybackSnapshot::capture(&queue, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        let restored = saved.restore(&[first, second, extra]).unwrap().queue;
+        let context = restored.context().unwrap();
+        assert_eq!(source_label(context, || None), "Плейлист");
+        assert_eq!(
+            source_label(context, || Some("Restored member playlist")),
+            "Плейлист · Restored member playlist"
+        );
     }
 }

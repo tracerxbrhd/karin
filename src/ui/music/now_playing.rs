@@ -52,6 +52,7 @@ pub(super) struct NowPlaying {
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
+    source: gtk::Label,
     status: gtk::Label,
     position: gtk::Label,
     duration: gtk::Label,
@@ -100,7 +101,21 @@ impl NowPlaying {
         header.set_start_widget(Some(&start));
         let heading = gtk::Label::new(Some("Сейчас играет"));
         heading.add_css_class("heading");
-        header.set_center_widget(Some(&heading));
+        let source = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .width_chars(1)
+            .max_width_chars(44)
+            .visible(false)
+            .build();
+        source.set_widget_name("music-now-playing-source");
+        source.add_css_class("caption");
+        source.add_css_class("dim-label");
+        let heading_group = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        heading_group.set_valign(gtk::Align::Center);
+        heading_group.append(&heading);
+        heading_group.append(&source);
+        header.set_center_widget(Some(&heading_group));
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_widget_name("music-now-playing-window-controls-end");
         super::super::bind_window_decoration_layout(&end_controls);
@@ -373,6 +388,7 @@ impl NowPlaying {
             artwork,
             title,
             artist,
+            source,
             status,
             position,
             duration,
@@ -385,7 +401,7 @@ impl NowPlaying {
             volume,
         };
         view.set_section(Section::Player);
-        view.render(&MiniSnapshot::default(), None);
+        view.render(&MiniSnapshot::default(), None, None);
         view
     }
 
@@ -418,7 +434,12 @@ impl NowPlaying {
         self.compact.get()
     }
 
-    pub(super) fn render(&self, snapshot: &MiniSnapshot, status: Option<&str>) {
+    pub(super) fn render(
+        &self,
+        snapshot: &MiniSnapshot,
+        source: Option<&str>,
+        status: Option<&str>,
+    ) {
         let (title, missing) = snapshot
             .title
             .as_deref()
@@ -431,6 +452,8 @@ impl NowPlaying {
         let artist = snapshot.artist.as_deref().unwrap_or_default();
         set_track_label(&self.artist, artist);
         self.artist.set_visible(!artist.is_empty());
+        set_track_label(&self.source, source.unwrap_or_default());
+        self.source.set_visible(source.is_some());
         let status = status.filter(|status| !status.is_empty());
         set_track_label(&self.status, status.unwrap_or_default());
         self.status.set_visible(status.is_some());

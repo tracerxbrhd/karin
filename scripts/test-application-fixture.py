@@ -636,6 +636,10 @@ try:
         lambda: log_contains("event=home-wave-track-started"),
         "tuned Wave reported the actual track start",
     )
+    click(widget("Сейчас играет: Original Wave song · Karin original recording", "button"))
+    widget("Моя волна · Незнакомое", "label")
+    key("Escape")
+    wait(lambda: not find("Моя волна · Незнакомое", "label"), "closed Now Playing")
     playerctl("stop")
     wait(lambda: media_property("PlaybackStatus") == "Stopped", "tuned Wave stopped")
     widget("Незнакомое", "button")
@@ -684,6 +688,10 @@ try:
         "real GStreamer source request for the liked track",
     )
     wait(lambda: media_property("PlaybackStatus") == "Playing", "MPRIS confirms playback")
+    click(widget("Сейчас играет: Original river song · Karin original recording", "button"))
+    widget("Понравившиеся треки", "label")
+    key("Escape")
+    wait(lambda: not find("Понравившиеся треки", "label"), "closed Now Playing")
     playing = media_snapshot()
     enter_catalog_link("https://music.yandex.ru/track/47")
     key("Return")

@@ -34,28 +34,41 @@ impl WaveSettingCategory {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct WaveTuning {
-    tags: [Option<String>; WaveSettingCategory::ALL.len()],
+    selected: [Option<Choice>; WaveSettingCategory::ALL.len()],
 }
+
+impl PartialEq for WaveTuning {
+    fn eq(&self, other: &Self) -> bool {
+        // The advertised title can change without changing the session seed.
+        self.seed_pairs().eq(other.seed_pairs())
+    }
+}
+impl Eq for WaveTuning {}
 
 impl WaveTuning {
     pub(crate) fn selection(&self, group: &WaveSettingGroup) -> u32 {
-        self.tags[group.category as usize]
+        self.selected[group.category as usize]
             .as_ref()
-            .and_then(|tag| group.choices.iter().position(|option| option.tag == *tag))
+            .and_then(|choice| {
+                group
+                    .choices
+                    .iter()
+                    .position(|option| option.tag == choice.tag)
+            })
             .map_or(0, |index| index as u32 + 1)
     }
 
     pub(crate) fn choose(&mut self, group: &WaveSettingGroup, index: usize) {
-        self.tags[group.category as usize] = index
+        self.selected[group.category as usize] = index
             .checked_sub(1)
             .and_then(|index| group.choices.get(index))
-            .map(|option| option.tag.clone());
+            .cloned();
     }
 
     pub(crate) fn into_source(self) -> WaveSource {
-        if self.tags.iter().all(Option::is_none) {
+        if self.selected.iter().all(Option::is_none) {
             WaveSource::Personal
         } else {
             WaveSource::TunedPersonal(self)
@@ -65,8 +78,15 @@ impl WaveTuning {
     pub(super) fn seed_pairs(&self) -> impl Iterator<Item = (&'static str, &str)> {
         WaveSettingCategory::ALL
             .into_iter()
-            .zip(&self.tags)
-            .filter_map(|(category, tag)| Some((category.kind(), tag.as_deref()?)))
+            .zip(&self.selected)
+            .filter_map(|(category, choice)| Some((category.kind(), choice.as_ref()?.tag.as_str())))
+    }
+
+    pub(crate) fn selected_labels(&self) -> impl Iterator<Item = &str> {
+        self.selected
+            .iter()
+            .flatten()
+            .map(|choice| choice.label.as_str())
     }
 }
 
@@ -96,6 +116,7 @@ impl WaveSettingGroup {
     }
 }
 
+#[derive(Clone)]
 struct Choice {
     label: String,
     tag: String,
