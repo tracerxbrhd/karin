@@ -126,6 +126,7 @@ impl Controller {
         self.track_pane.set_embedded(true);
         host.view.panel_host.append(&self.track_pane.widget);
         host.view.set_section(Section::Player);
+        host.view.set_queue_available(!self.is_wave_queue());
         host.view
             .render(&snapshot, self.now_playing_status().as_deref());
         self.sync_now_playing_panel();
@@ -167,6 +168,11 @@ impl Controller {
 
     pub(super) fn render_now_playing(&self) {
         if self.now_playing.is_active() {
+            let queue_available = !self.is_wave_queue();
+            if !queue_available && self.now_playing.section.get() == Some(Section::Queue) {
+                self.show_now_playing_section(Section::Player);
+            }
+            self.now_playing.view.set_queue_available(queue_available);
             if let Some(snapshot) = self.mini_snapshot().filter(|state| state.title.is_some()) {
                 self.now_playing
                     .view
@@ -183,7 +189,10 @@ impl Controller {
     }
 
     pub(super) fn show_now_playing_section(&self, section: Section) {
-        if !self.now_playing.is_active() || self.now_playing.section.get() == Some(section) {
+        if !self.now_playing.is_active()
+            || self.now_playing.section.get() == Some(section)
+            || (section == Section::Queue && self.is_wave_queue())
+        {
             return;
         }
         self.track_pane.menu.popdown();

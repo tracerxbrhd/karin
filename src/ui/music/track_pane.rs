@@ -238,7 +238,7 @@ impl TrackPane {
         let lyrics_action = track_action(&group, &state, "lyrics", PaneAction::Lyrics);
         let delivery_action = track_action(&group, &state, "delivery", PaneAction::DeliveryProbe);
         menu.insert_action_group("track-pane", Some(&group));
-        let popover = gtk::PopoverMenu::from_model(Some(&menu_model(false)));
+        let popover = gtk::PopoverMenu::from_model(Some(&menu_model(false, true)));
         let reactions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         reactions.set_widget_name("music-track-pane-reactions");
         assert!(popover.add_child(&reactions, "track-reactions"));
@@ -275,10 +275,13 @@ impl TrackPane {
         metadata.append(&album);
         content.append(&transport);
         content.append(&status);
-        let extras = super::track_extras::ExtrasView::new(Rc::new({
-            let state = Rc::clone(&state);
-            move |action| (state.action)(PaneAction::Extras(action))
-        }));
+        let extras = super::track_extras::ExtrasView::new(
+            &enqueue,
+            Rc::new({
+                let state = Rc::clone(&state);
+                move |action| (state.action)(PaneAction::Extras(action))
+            }),
+        );
         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
         separator.set_margin_top(4);
         separator.set_margin_bottom(4);
@@ -382,17 +385,32 @@ impl TrackPane {
     }
 
     pub(super) fn set_delivery_enabled(&self, enabled: bool) {
-        if self.delivery_enabled.replace(enabled) != enabled
-            && let Some(popover) = self.menu.popover().and_downcast::<gtk::PopoverMenu>()
-        {
-            self.menu.popdown();
-            popover.remove_child(&self.reactions);
-            popover.set_menu_model(Some(&menu_model(enabled)));
-            assert!(popover.add_child(&self.reactions, "track-reactions"));
+        if self.delivery_enabled.replace(enabled) != enabled {
+            self.refresh_menu();
         }
         self.delivery_action.set_enabled(
             enabled && self.state.navigation_enabled.get() && self.selected().is_some(),
         );
+    }
+
+    pub(super) fn set_queue_available(&self, available: bool) {
+        if self.enqueue.is_visible() != available {
+            self.enqueue.set_visible(available);
+            self.refresh_menu();
+        }
+    }
+
+    fn refresh_menu(&self) {
+        let Some(popover) = self.menu.popover().and_downcast::<gtk::PopoverMenu>() else {
+            return;
+        };
+        self.menu.popdown();
+        popover.remove_child(&self.reactions);
+        popover.set_menu_model(Some(&menu_model(
+            self.delivery_enabled.get(),
+            self.enqueue.is_visible(),
+        )));
+        assert!(popover.add_child(&self.reactions, "track-reactions"));
     }
 
     pub(super) fn set_reaction_controls(&self, controls: &gtk::Box) {
@@ -775,15 +793,17 @@ fn track_action(
     action
 }
 
-fn menu_model(delivery: bool) -> gio::Menu {
+fn menu_model(delivery: bool, queue_available: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     let queue = gio::Menu::new();
     queue.append(
         Some(super::radio::TRACK_WAVE_LABEL),
         Some("track-pane.wave"),
     );
-    queue.append(Some("Воспроизвести следующим"), Some("track-pane.next"));
-    queue.append(Some("Добавить в очередь"), Some("track-pane.enqueue"));
+    if queue_available {
+        queue.append(Some("Воспроизвести следующим"), Some("track-pane.next"));
+        queue.append(Some("Добавить в очередь"), Some("track-pane.enqueue"));
+    }
     queue.append(Some("Добавить в плейлист"), Some("track-pane.playlist"));
     menu.append_section(None, &queue);
     let information = gio::Menu::new();

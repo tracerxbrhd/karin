@@ -246,26 +246,13 @@ impl NowPlaying {
 
         let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         reactions_slot.set_widget_name("music-now-playing-reactions");
-        let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
-        volume.set_widget_name("music-now-playing-volume");
-        volume.set_draw_value(false);
-        volume.set_width_request(96);
-        volume.set_hexpand(true);
-        volume.set_tooltip_text(Some("Громкость"));
-        volume.update_property(&[gtk::accessible::Property::Label("Громкость")]);
-        let volume_readout = crate::ui::volume_readout::new(&volume);
-        let speaker = gtk::Image::from_icon_name("karin-volume-symbolic");
-        speaker.set_pixel_size(16);
-        speaker.add_css_class("dim-label");
-        let loudness = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        loudness.append(&speaker);
-        loudness.append(&volume);
-        loudness.append(&volume_readout);
+        let volume_control = crate::ui::volume_readout::control("music-now-playing-volume", 0.0);
+        let volume = volume_control.scale;
         let additional = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         additional.add_css_class("music-now-playing-additional-controls");
         additional.set_halign(gtk::Align::Center);
         additional.append(&reactions_slot);
-        additional.append(&loudness);
+        additional.append(&volume_control.widget);
 
         let status = track_label("music-now-playing-status", "dim-label", 2);
         status.add_css_class("caption");
@@ -413,6 +400,14 @@ impl NowPlaying {
             self.compact.get(),
             Some(tab),
         );
+    }
+
+    pub(super) fn set_queue_available(&self, available: bool) {
+        let queue = &self.tabs[Section::Queue as usize];
+        if !available && queue.has_focus() {
+            self.tabs[Section::Player as usize].grab_focus();
+        }
+        queue.set_visible(available);
     }
 
     pub(super) fn focus_back(&self) {

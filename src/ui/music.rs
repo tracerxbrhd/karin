@@ -59,7 +59,7 @@ mod system_media;
 mod test_input;
 mod track_extras;
 mod track_pane;
-mod volume_scroll;
+pub(super) mod volume_scroll;
 mod wave_settings;
 mod welcome;
 mod workspace;
@@ -1264,6 +1264,7 @@ impl Controller {
             }
         }
         let queue_action = gio::SimpleAction::new("music-queue", None);
+        queue_action.set_enabled(false);
         let weak = Rc::downgrade(self);
         queue_action.connect_activate(move |_, _| {
             if let Some(this) = weak.upgrade() {
@@ -1310,7 +1311,6 @@ impl Controller {
             self.widgets.home_recommendations.clear();
         }
         self.widgets.player_surface.set_visible(ready);
-        self.widgets.queue.set_sensitive(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
         self.widgets.nav_liked.set_sensitive(ready);
@@ -1332,7 +1332,6 @@ impl Controller {
                 "music-library",
                 "music-playlists",
                 "music-search",
-                "music-queue",
             ] {
                 if let Some(action) = window
                     .lookup_action(name)
@@ -1360,6 +1359,7 @@ impl Controller {
         self.widgets.status_revealer.set_visible(show_status);
         self.widgets.status_revealer.set_reveal_child(show_status);
         drop(model);
+        self.sync_queue_availability();
         self.sync_music_back();
         self.render_catalog_refresh();
         // The shell's visibility handler may synchronously reconcile Music

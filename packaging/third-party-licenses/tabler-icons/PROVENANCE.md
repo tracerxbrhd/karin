@@ -22,11 +22,12 @@ embedded in Karin. Copyright (c) 2020–2026 Paweł Kuna.
 - Karin's application icon and platform window controls are separate from the
   Tabler artwork.
 
-For each bundled `karin-{name}-symbolic.svg`, the original is
-`icons/outline/{name}.svg` at the pinned revision. The one exception is
-`karin-heart-filled-symbolic.svg`, copied from `icons/filled/heart.svg`.
-The source resource manifest `resources/karin.gresource.xml` lists the exact
-selected files. Original upstream metadata is retained.
+Bundled `karin-{name}-symbolic.svg` files use `icons/outline/{name}.svg` from the
+pinned revision. `karin-heart-filled-symbolic.svg` comes from
+`icons/filled/heart.svg`. The low, medium and muted volume variants use the same
+speaker path as `icons/outline/volume.svg`, with adjusted sound-wave marks to
+distinguish volume levels. The resource manifest `resources/karin.gresource.xml`
+lists the selected files. Unmodified artwork retains its upstream metadata.
 
 GTK's symbolic format and class semantics are documented at
 https://gitlab.gnome.org/GNOME/gtk/-/blob/4.22.5/docs/symbolic-icons.md .

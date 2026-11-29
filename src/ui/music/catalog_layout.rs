@@ -1118,6 +1118,13 @@ impl Controller {
             }
         });
         actions.append(&add);
+        for button in [&next, &add] {
+            self.widgets
+                .queue
+                .bind_property("visible", button, "visible")
+                .sync_create()
+                .build();
+        }
         let playlist = gtk::Button::with_label("Добавить в плейлист");
         playlist.set_widget_name("music-track-add-playlist");
         playlist.add_css_class("flat");

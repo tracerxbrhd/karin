@@ -2416,7 +2416,7 @@ struct MotionTick {
     has_render_node: bool,
 }
 
-fn named_widget(root: &impl IsA<gtk::Widget>, name: &str) -> gtk::Widget {
+pub(super) fn named_widget(root: &impl IsA<gtk::Widget>, name: &str) -> gtk::Widget {
     descendants(root.as_ref())
         .into_iter()
         .find(|widget| widget.widget_name() == name)
@@ -2424,6 +2424,10 @@ fn named_widget(root: &impl IsA<gtk::Widget>, name: &str) -> gtk::Widget {
 }
 
 fn native_click(ui: &crate::ui::MainWindow, widget: &impl IsA<gtk::Widget>) {
+    native_pointer_button(ui, widget, "1");
+}
+
+fn native_pointer_button(ui: &crate::ui::MainWindow, widget: &impl IsA<gtk::Widget>, button: &str) {
     let started = Instant::now();
     let clock = ui.window.frame_clock().unwrap();
     let initial_frame_time = clock.frame_time();
@@ -2459,7 +2463,7 @@ fn native_click(ui: &crate::ui::MainWindow, widget: &impl IsA<gtk::Widget>) {
             &x.to_string(),
             &y.to_string(),
             "click",
-            "1",
+            button,
         ])
         .spawn()
         .unwrap();
@@ -3162,6 +3166,13 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         click("music-now-playing-repeat");
         pump(|| this.model.borrow().queue.repeat_mode() == expected);
     }
+    let volume_menu = part("music-now-playing-volume-menu")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    let volume_popover = volume_menu.popover().unwrap();
+    let wheel_percent = part("music-now-playing-volume-wheel-percent")
+        .downcast::<gtk::Label>()
+        .unwrap();
     let volume = part("music-now-playing-volume")
         .downcast::<gtk::Scale>()
         .unwrap();
@@ -3169,9 +3180,19 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         .downcast::<gtk::Label>()
         .unwrap();
     this.set_music_volume(0.423);
-    pump(|| volume_readout.is_mapped() && volume_readout.text() == "42%");
+    assert!(!volume_popover.is_mapped() && !volume.is_mapped());
+    assert_eq!(
+        volume_menu.tooltip_text().as_deref(),
+        Some("Громкость: 42%")
+    );
     assert!((this.music_volume() - 0.423).abs() < f64::EPSILON);
     assert!((volume.value() - 0.423).abs() < f64::EPSILON);
+    native_pointer_button(&ui, &volume_menu, "4");
+    pump(|| wheel_percent.is_mapped() && wheel_percent.text() == "47%");
+    assert!((this.music_volume() - 0.473).abs() < f64::EPSILON);
+    assert!(!volume_popover.is_mapped() && !volume.is_mapped());
+    native_click(&ui, &volume_menu);
+    pump(|| volume_readout.is_mapped() && volume_readout.text() == "47%");
     let font = volume_readout
         .layout()
         .iter()
@@ -3191,6 +3212,19 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     );
     pump(|| (this.music_volume() - 1.0).abs() < 0.005);
     assert_eq!(volume_readout.text(), "100%");
+    assert_eq!(
+        volume_menu.icon_name().as_deref(),
+        Some("karin-volume-symbolic")
+    );
+    assert!(
+        Command::new("xdotool")
+            .args(["key", "Escape"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| !volume_popover.is_mapped());
+    assert!(now.is_mapped());
     assert!(part("music-now-playing-reactions").first_child().is_some());
     click("music-now-playing-info");
     pump(|| {
@@ -3313,14 +3347,22 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     assert!(back.compute_bounds(&handle).unwrap().y() >= 6.0);
     let play_bounds = part("music-now-playing-play").compute_bounds(&now).unwrap();
     assert!(play_bounds.y() + play_bounds.height() <= now.height() as f32);
-    let volume_bounds = part("music-now-playing-volume")
-        .compute_bounds(&now)
-        .unwrap();
+    let volume_bounds = volume_menu.compute_bounds(&now).unwrap();
     assert!(volume_bounds.y() + volume_bounds.height() <= now.height() as f32);
-    let readout_bounds = volume_readout.compute_bounds(&now).unwrap();
-    assert!(volume_readout.is_mapped());
-    assert!(readout_bounds.x() + readout_bounds.width() <= now.width() as f32);
-    assert!(readout_bounds.y() + readout_bounds.height() <= now.height() as f32);
+    assert!(!volume_popover.is_mapped() && !volume_readout.is_mapped());
+    native_click(&ui, &volume_menu);
+    pump(|| volume_popover.is_mapped() && volume_readout.is_mapped());
+    let readout_bounds = volume_readout.compute_bounds(&volume_popover).unwrap();
+    assert!(readout_bounds.x() + readout_bounds.width() <= volume_popover.width() as f32);
+    assert!(readout_bounds.y() + readout_bounds.height() <= volume_popover.height() as f32);
+    assert!(
+        Command::new("xdotool")
+            .args(["key", "Escape"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| !volume_popover.is_mapped());
     if std::env::var_os("KARIN_TEST_CAPTURE_DIR").is_some() {
         compare_render_readback(&ui, "now-playing-compact");
     }

@@ -3911,7 +3911,10 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
 #[test]
 #[ignore = "requires isolated session D-Bus, Xvfb, playerctl and actual generated MP3 playback"]
 fn native_wave_shared_player_feedback_batches_and_cleanup() {
-    use super::super::radio::{RadioFailure, RadioPhase, RadioStage};
+    use super::super::{
+        radio::{RadioFailure, RadioPhase, RadioStage},
+        workspace::PanelMode,
+    };
     use crate::queue::{ContextKind, RepeatMode};
     gtk::init().unwrap();
     adw::init().unwrap();
@@ -3976,6 +3979,22 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     assert_eq!(this.model.borrow().queue.repeat_mode(), RepeatMode::Off);
     assert!(!this.widgets.shuffle.is_sensitive());
     assert!(!this.widgets.repeat.is_sensitive());
+    let queue_action = ui.window.lookup_action("music-queue").unwrap();
+    let queue_tab = super::super::design_tests::named_widget(&ui.window, "music-now-playing-queue");
+    assert!(!this.widgets.queue.is_visible());
+    assert!(!queue_action.is_enabled());
+    native_click(&ui.window, &this.widgets.current_art_button);
+    pump_until(|| this.now_playing.is_active());
+    assert!(!queue_tab.is_visible());
+    assert_eq!(this.effective_panel_mode(), PanelMode::Closed);
+    assert!(
+        std::process::Command::new("xdotool")
+            .args(["key", "--clearmodifiers", "ctrl+j"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(this.close_now_playing(true));
     this.set_music_shuffle(true);
     this.set_music_repeat(RepeatMode::One);
     assert!(!this.model.borrow().queue.shuffle());
@@ -4325,6 +4344,8 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     pump_until(|| this.radio_idle_for_test() && this.radio_status().phase == RadioPhase::Ready);
     assert!(this.model.borrow().queue.shuffle());
     assert_eq!(this.model.borrow().queue.repeat_mode(), RepeatMode::Queue);
+    assert!(this.widgets.queue.is_mapped());
+    assert!(queue_action.is_enabled());
     let ordinary_serial = this.music_serial();
     this.play_music_context(first_context);
     assert_eq!(
@@ -4337,9 +4358,23 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     // but cannot unsend the HTTP already admitted by the worker.
     fixture.hold_descriptor();
     fixture.counts.lock().unwrap().wave_hold_feedback = true;
+    native_click(&ui.window, &this.widgets.queue);
+    pump_until(|| this.panel_mode.get() == PanelMode::Queue);
+    native_click(&ui.window, &this.widgets.current_art_button);
+    pump_until(|| queue_tab.is_mapped());
+    native_click(&ui.window, &queue_tab);
+    pump_until(|| {
+        this.effective_panel_mode() == PanelMode::Queue && this.widgets.queue_rows.is_mapped()
+    });
     this.start_wave();
     wait_playing(this, 0);
     pump_until(|| fixture.counts.lock().unwrap().slow_started);
+    assert!(this.now_playing.is_active());
+    assert_eq!(this.effective_panel_mode(), PanelMode::Closed);
+    assert_eq!(this.panel_mode.get(), PanelMode::Closed);
+    assert!(!queue_tab.is_visible());
+    assert!(!this.widgets.queue_rows.is_mapped());
+    assert!(!queue_action.is_enabled());
     let sent = fixture.counts.lock().unwrap().wave_events.len();
     let closing = this.player.borrow().controller.clone().unwrap();
     this.logout();

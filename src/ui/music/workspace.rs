@@ -404,7 +404,30 @@ impl Controller {
         self.sync_info_visibility();
     }
 
+    pub(super) fn sync_queue_availability(&self) {
+        let available = !self.is_wave_queue();
+        self.widgets.queue.set_visible(available);
+        self.track_pane.set_queue_available(available);
+        let ready = {
+            let model = self.model.borrow();
+            model.account_valid && !model.closed
+        };
+        if let Some(action) = self
+            .window
+            .upgrade()
+            .and_then(|window| window.lookup_action("music-queue"))
+            .and_downcast::<gio::SimpleAction>()
+        {
+            action.set_enabled(available && ready);
+        }
+    }
+
     pub(super) fn sync_info_visibility(&self) {
+        self.sync_queue_availability();
+        let wave = self.is_wave_queue();
+        if wave && self.panel_mode.get() == PanelMode::Queue {
+            self.panel_mode.set(PanelMode::Closed);
+        }
         if self.now_playing.is_active() {
             self.sync_now_playing_panel();
             return;
@@ -422,7 +445,11 @@ impl Controller {
             let model = self.model.borrow();
             model.account_valid && !model.closed
         };
-        if ready && self.panel_mode.get() == PanelMode::Closed && self.track_info_preference() {
+        if ready
+            && !wave
+            && self.panel_mode.get() == PanelMode::Closed
+            && self.track_info_preference()
+        {
             self.panel_mode.set(PanelMode::TrackInfo);
         }
         let selected_mode = self.panel_mode.get();
@@ -672,6 +699,9 @@ impl Controller {
     }
 
     pub(super) fn set_panel_mode(self: &Rc<Self>, mode: PanelMode) {
+        if mode == PanelMode::Queue && self.is_wave_queue() {
+            return;
+        }
         self.panel_mode.set(mode);
         let open = mode != PanelMode::Closed;
         if self.track_info_preference() != open {
@@ -681,7 +711,7 @@ impl Controller {
     }
 
     pub(super) fn toggle_queue_panel(self: &Rc<Self>) {
-        if !self.model.borrow().account_valid {
+        if !self.model.borrow().account_valid || self.is_wave_queue() {
             return;
         }
         if let Some(mode) = self.now_playing.panel_mode() {

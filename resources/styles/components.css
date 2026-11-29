@@ -177,7 +177,14 @@
 .karin-presentation-root .music-now-playing-cover picture { border-radius: 16px; }
 .karin-presentation-root .music-now-playing-title { font-size: 1.9em; font-weight: 750; }
 .karin-presentation-root .music-now-playing-timeline scale { padding-top: 0; padding-bottom: 0; }
-.karin-presentation-root .music-now-playing-additional-controls scale { padding: 0 4px; }
+.karin-presentation-root .karin-volume-wheel-percent {
+    background: @popover_bg_color;
+    color: @popover_fg_color;
+    border-radius: 6px;
+    padding: 0 4px;
+    font-size: .8em;
+    font-weight: 600;
+}
 .karin-presentation-root .music-now-playing-panel { margin: 0 12px 12px; }
 .karin-presentation-root .music-now-playing-panel .music-information-view,
 .karin-presentation-root.karin-high-contrast .music-now-playing-panel .music-information-view {

@@ -44,6 +44,9 @@
     <file>icons/scalable/actions/karin-sort-ascending-symbolic.svg</file>
     <file>icons/scalable/actions/karin-thumb-down-symbolic.svg</file>
     <file>icons/scalable/actions/karin-trash-symbolic.svg</file>
+    <file>icons/scalable/actions/karin-volume-low-symbolic.svg</file>
+    <file>icons/scalable/actions/karin-volume-medium-symbolic.svg</file>
+    <file>icons/scalable/actions/karin-volume-mute-symbolic.svg</file>
     <file>icons/scalable/actions/karin-volume-symbolic.svg</file>
     <file>icons/scalable/actions/karin-x-symbolic.svg</file>
   </gresource>

@@ -208,6 +208,14 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     this.set_music_volume(0.5);
     pump_until(|| (playing.snapshot().volume - 0.5).abs() < 0.001);
     let popup = this.widgets.volume_menu.popover().unwrap();
+    let feedback = this
+        .widgets
+        .volume_menu
+        .parent()
+        .and_then(|overlay| overlay.last_child())
+        .and_downcast::<gtk::Label>()
+        .unwrap();
+    assert!(!feedback.is_mapped());
     let percentage = this
         .widgets
         .volume
@@ -248,6 +256,15 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     pump_until(|| (playing.snapshot().volume - 0.55).abs() < 0.001);
     assert!((this.widgets.volume.value() - 0.55).abs() < 0.001);
     assert_eq!(percentage.text(), "55%");
+    assert_eq!(
+        this.widgets.volume_menu.tooltip_text().as_deref(),
+        Some("Громкость: 55%")
+    );
+    assert_eq!(
+        this.widgets.volume_menu.icon_name().as_deref(),
+        Some("karin-volume-medium-symbolic")
+    );
+    pump_until(|| feedback.is_mapped() && feedback.text() == "55%");
     assert_desktop_volume(&observed_volume, 0.55);
     assert!(!popup.is_mapped(), "wheel must not open the volume popup");
     assert_eq!(
@@ -283,6 +300,10 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         &delivered,
     );
     assert_eq!(this.music_volume(), 0.0);
+    assert_eq!(
+        this.widgets.volume_menu.icon_name().as_deref(),
+        Some("karin-volume-mute-symbolic")
+    );
     desktop_volume(Some("0.35"));
     pump_until(|| (playing.snapshot().volume - 0.35).abs() < 0.001);
     assert!((this.widgets.volume.value() - 0.35).abs() < 0.001);
@@ -461,6 +482,63 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     assert_eq!(playing.snapshot().generation, generation);
     assert_eq!(playing.snapshot().state, PlaybackState::Paused);
     assert_eq!(escaped.get(), 0);
+
+    ui.enable_tray_preferences();
+    let mini = ui.tray.show_mini_for_test();
+    pump_until(|| mini.is_mapped());
+    let id = Command::new("xdotool")
+        .args([
+            "search",
+            "--sync",
+            "--onlyvisible",
+            "--name",
+            "^Karin Mini$",
+        ])
+        .output()
+        .unwrap();
+    assert!(id.status.success());
+    let id = String::from_utf8(id.stdout).unwrap();
+    let id = id.lines().next().unwrap();
+    input(&["windowfocus", id]);
+    let find = |name| {
+        let mut pending = vec![mini.clone().upcast::<gtk::Widget>()];
+        loop {
+            let widget = pending.pop().expect("Mini volume control exists");
+            if widget.widget_name() == name {
+                break widget;
+            }
+            pending.extend(std::iter::successors(
+                widget.first_child(),
+                gtk::Widget::next_sibling,
+            ));
+        }
+    };
+    let mini_volume = find("karin-mini-volume").downcast::<gtk::Scale>().unwrap();
+    let mini_menu = find("karin-mini-volume-menu")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    let mini_feedback = find("karin-mini-volume-wheel-percent")
+        .downcast::<gtk::Label>()
+        .unwrap();
+    let mini_popup = mini_menu.popover().unwrap();
+    assert!(!mini_popup.is_mapped() && !mini_volume.is_mapped());
+    assert_eq!(mini_menu.tooltip_text().as_deref(), Some("Громкость: 41%"));
+    pointer_input(&mini, id, &mini_menu, "5");
+    pump_until(|| mini_feedback.is_mapped() && mini_feedback.text() == "36%");
+    assert!(!mini_popup.is_mapped() && !mini_volume.is_mapped());
+    assert_desktop_volume(&observed_volume, 0.36);
+    click(&mini, id, &mini_menu);
+    pump_until(|| mini_popup.is_mapped() && mini_volume.is_mapped());
+    assert!(mini_volume.grab_focus());
+    input(&["key", "--clearmodifiers", "Home"]);
+    pump_until(|| playing.snapshot().volume == 0.0);
+    assert_eq!(
+        mini_menu.icon_name().as_deref(),
+        Some("karin-volume-mute-symbolic")
+    );
+    input(&["key", "--clearmodifiers", "Escape"]);
+    pump_until(|| !mini_popup.is_mapped());
+    assert!(mini.is_mapped());
     drop(volume_subscription);
     let cleanup = ui.close_for_smoke();
     drop(this);
