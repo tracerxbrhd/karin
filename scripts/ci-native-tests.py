@@ -50,6 +50,7 @@ FUNCTIONAL = [
     "native_wave_retirement_supported_feedback_and_cleanup",
     "native_wave_home_experiment_layout_and_controls",
     "native_home_recommendation_rail_wheel_and_resize",
+    "native_home_wave_center_is_visible_after_resize_and_drag",
     "native_music_playback_context_occurrences_and_shared_transport",
     "native_music_player_progress_duration_transitions",
     "native_music_playback_media_error_visibility_stop_retry_and_catalog_preservation",

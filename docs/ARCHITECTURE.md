@@ -172,10 +172,13 @@ leaving vertical space available below the carousel. Karin reads the validated
 account's advertised Wave settings. Each card identifies its mode with a symbol
 selected from the normalized category and tag, and starts a session through the
 shared player.
-The default card starts the ordinary personal Wave. Refresh updates
-the choices without starting a session. Mouse-wheel, buttons and keyboard
-navigation share the responsive carousel. Album and playlist recommendations
-retain their account-bound landing feed and catalog routes in an internal
+The default card starts the ordinary personal Wave and is centered when Home
+opens. Its looping copies stay mounted through resizing, and the viewport
+settles on the center after GTK allocates it. Refresh updates the choices
+without starting a session. Mouse-wheel, primary-button drag, buttons and
+keyboard navigation share the carousel. A drag is claimed after the horizontal
+threshold so it cannot accidentally start playback. Album and playlist
+recommendations retain their account-bound landing feed and catalog routes in an internal
 collection discovery page. Expanded Wave scenarios, pins and recent catalog
 state retain their existing services. Pins and local ordering use a separate
 private account-bound record removed through the forget barrier. Track,
@@ -202,7 +205,9 @@ The footer track opens Now Playing inside the same window. Its heading uses a
 native window handle and the desktop's window controls. Closing follows the
 existing window lifecycle, including the opt-in tray behavior. The regular
 workspace keeps its widgets in the navigation stack, preserving page, scroll and
-side panel intent. Now Playing borrows the existing Info, Lyrics and Queue
+side panel intent. The heading shows the admitted playback source across tabs,
+including the selected Wave preset. Restored queues recover their typed source
+without storing display titles. Now Playing borrows the existing Info, Lyrics and Queue
 surface in the expanded layout and follows the active synchronized lyric line.
 Now Playing, Mini and the footer share the player's transport, queue order,
 volume and verified reaction state. The volume icon reflects the current level,

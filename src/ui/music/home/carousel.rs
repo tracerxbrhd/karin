@@ -15,6 +15,7 @@ const WHEEL_STEP: f64 = 112.0;
 #[derive(Clone)]
 struct Rail {
     viewport: gtk::ScrolledWindow,
+    wave_clamp: Option<adw::Clamp>,
     copies: [gtk::Box; 3],
     backwards: gtk::Button,
     forwards: gtk::Button,
@@ -24,7 +25,7 @@ struct Rail {
 }
 
 impl Rail {
-    fn new(name: &str, previous: &str, next: &str) -> Self {
+    fn new(name: &str, previous: &str, next: &str, wave: bool) -> Self {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -59,8 +60,10 @@ impl Rail {
             button.add_css_class("circular");
             button.set_visible(false);
         }
+        let wave_clamp = wave.then(|| adw::Clamp::builder().hexpand(true).child(&scroller).build());
         let rail = Self {
             viewport: scroller,
+            wave_clamp,
             copies,
             backwards,
             forwards,
@@ -68,11 +71,83 @@ impl Rail {
             centered: Rc::default(),
             wrapping: Rc::default(),
         };
+        if wave {
+            rail.connect_wave_position();
+            rail.connect_drag();
+        } else {
+            rail.connect_leading_position();
+        }
         rail.connect_motion();
         rail
     }
 
-    fn connect_motion(&self) {
+    fn widget(&self) -> &gtk::Widget {
+        self.wave_clamp
+            .as_ref()
+            .map_or(self.viewport.upcast_ref(), |clamp| clamp.upcast_ref())
+    }
+
+    fn connect_wave_position(&self) {
+        let viewport = self.viewport.downgrade();
+        let center = self.copies[1].downgrade();
+        let mirrors = self.copies[0].downgrade();
+        let period = self.period.clone();
+        let centered = self.centered.clone();
+        let pending = Rc::new(Cell::new(false));
+        let schedule = Rc::new(move || {
+            if pending.replace(true) {
+                return;
+            }
+            let (viewport, center, mirrors) = (viewport.clone(), center.clone(), mirrors.clone());
+            let (period, centered, pending) = (period.clone(), centered.clone(), pending.clone());
+            // GtkViewport changes the adjustment during allocation. Position its
+            // already-mounted strips after that pass, at the final page width.
+            glib::idle_add_local_once(move || {
+                pending.set(false);
+                let (Some(viewport), Some(center), Some(mirrors)) =
+                    (viewport.upgrade(), center.upgrade(), mirrors.upgrade())
+                else {
+                    return;
+                };
+                if !viewport.is_mapped() {
+                    return;
+                }
+                let adjustment = viewport.hadjustment();
+                if !mirrors.is_visible() {
+                    adjustment.set_value(0.0);
+                    return;
+                }
+                let span = f64::from(center.measure(gtk::Orientation::Horizontal, -1).1 + GAP);
+                let page = adjustment.page_size();
+                if page <= 0.0
+                    || page > span
+                    || adjustment.upper() + 2.0 < span * 3.0 - f64::from(GAP)
+                {
+                    return;
+                }
+                let Some(card) =
+                    std::iter::successors(center.first_child(), WidgetExt::next_sibling)
+                        .find(|card| card.widget_name() == "music-home-wave-default")
+                else {
+                    return;
+                };
+                let Some(bounds) = card.compute_bounds(&center) else {
+                    return;
+                };
+                let card_center = f64::from(bounds.x() + bounds.width() * 0.5);
+                period.set(span);
+                centered.set(true);
+                adjustment.set_value(loop_position(span + card_center - page * 0.5, span));
+            });
+        });
+        let on_map = schedule.clone();
+        self.viewport.connect_map(move |_| on_map());
+        self.viewport
+            .hadjustment()
+            .connect_changed(move |_| schedule());
+    }
+
+    fn connect_leading_position(&self) {
         // Avoid cycles between the widget/controller closures and the rail.
         let viewport = self.viewport.downgrade();
         let copies = self.copies.each_ref().map(|copy| copy.downgrade());
@@ -134,22 +209,37 @@ impl Rail {
                 adjustment.set_value(span);
             }
         });
+    }
 
+    fn connect_motion(&self) {
         let period = self.period.clone();
         let centered = self.centered.clone();
         let wrapping = self.wrapping.clone();
-        adjustment.connect_value_changed(move |adjustment| {
-            let span = period.get();
-            if span <= 0.0 || !centered.get() || wrapping.replace(true) {
-                return;
-            }
-            let value = adjustment.value();
-            let wrapped = loop_position(value, span);
-            if (value - wrapped).abs() > 0.1 {
-                adjustment.set_value(wrapped);
-            }
-            wrapping.set(false);
-        });
+        self.viewport
+            .hadjustment()
+            .connect_value_changed(move |adjustment| {
+                let span = period.get();
+                if span <= 0.0 || !centered.get() || wrapping.get() {
+                    return;
+                }
+                let value = adjustment.value();
+                if (value - loop_position(value, span)).abs() <= 0.1 {
+                    return;
+                }
+                // Native focus scrolling can cross a seam. Coalesce its
+                // correction so a clamped resize never writes during allocation.
+                wrapping.set(true);
+                let adjustment = adjustment.downgrade();
+                let (period, wrapping) = (period.clone(), wrapping.clone());
+                glib::idle_add_local_once(move || {
+                    if let Some(adjustment) = adjustment.upgrade()
+                        && period.get() > 0.0
+                    {
+                        adjustment.set_value(loop_position(adjustment.value(), period.get()));
+                    }
+                    wrapping.set(false);
+                });
+            });
 
         let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -196,18 +286,110 @@ impl Rail {
         }
     }
 
+    fn connect_drag(&self) {
+        let gesture = gtk::GestureDrag::new();
+        gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let origin = Rc::new(Cell::new(None));
+        let period = self.period.clone();
+        let start_origin = origin.clone();
+        gesture.connect_drag_begin(move |gesture, _, _| {
+            start_origin.set(None);
+            if period.get() <= 0.0 {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        });
+
+        let drag_origin = origin.clone();
+        let period = self.period.clone();
+        gesture.connect_drag_update(move |gesture, dx, dy| {
+            let Some(viewport) = gesture.widget().and_downcast::<gtk::ScrolledWindow>() else {
+                return;
+            };
+            let span = period.get();
+            if span <= 0.0 {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            let adjustment = viewport.hadjustment();
+            let start = if let Some(start) = drag_origin.get() {
+                start
+            } else {
+                let threshold = f64::from(
+                    viewport
+                        .settings()
+                        .property::<i32>("gtk-dnd-drag-threshold"),
+                );
+                if dy.abs() > threshold && dy.abs() > dx.abs() {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                }
+                if dx.abs() <= threshold || !gesture.set_state(gtk::EventSequenceState::Claimed) {
+                    return;
+                }
+                let start = adjustment.value();
+                drag_origin.set(Some(start));
+                viewport.set_cursor_from_name(Some("grabbing"));
+                start
+            };
+            adjustment.set_value(loop_position(start - dx, span));
+        });
+
+        let reset_origin = origin.clone();
+        let reset = move |gesture: &gtk::GestureDrag| {
+            if reset_origin.take().is_some()
+                && let Some(widget) = gesture.widget()
+            {
+                widget.set_cursor_from_name(Some("grab"));
+            }
+        };
+        let reset_cancel = reset.clone();
+        gesture.connect_drag_end(move |gesture, _, _| reset(gesture));
+        gesture.connect_cancel(move |gesture, _| reset_cancel(gesture));
+        let unmap_gesture = gesture.downgrade();
+        self.viewport.connect_unmap(move |_| {
+            if let Some(gesture) = unmap_gesture.upgrade() {
+                gesture.reset();
+            }
+        });
+        self.viewport.add_controller(gesture);
+    }
+
     fn set_cards(&self, count: usize, render: impl Fn(usize) -> gtk::Button) {
+        if let Some(clamp) = &self.wave_clamp {
+            // Keep the mirrors mounted across allocation changes, and the
+            // viewport narrower than a complete lap of the carousel.
+            clamp.set_visible(false);
+            let width = count as i32 * (WAVE_CARD_SIDE + GAP) - GAP;
+            clamp.set_maximum_size(width.max(0));
+            clamp.set_tightening_threshold(width.max(0));
+            self.viewport
+                .set_cursor_from_name((count > 1).then_some("grab"));
+        }
         self.clear();
+        let wave = self.wave_clamp.is_some();
         for (copy_index, copy) in self.copies.iter().enumerate() {
             for index in 0..count {
+                let index = if wave {
+                    (index + count.div_ceil(2)) % count
+                } else {
+                    index
+                };
                 let button = render(index);
                 button.set_focusable(copy_index == 1);
                 copy.append(&button);
             }
+            if wave && count > 1 {
+                copy.set_visible(true);
+            }
         }
-        self.viewport.set_visible(count > 0);
+        self.widget().set_visible(count > 0);
         self.backwards.set_visible(count > 1);
         self.forwards.set_visible(count > 1);
+        if wave {
+            self.backwards.set_sensitive(count > 1);
+            self.forwards.set_sensitive(count > 1);
+        }
     }
 
     fn clear(&self) {
@@ -294,12 +476,12 @@ impl Carousel {
         let heading = text(title, "title-3");
         heading.set_hexpand(true);
         header.append(&heading);
-        let rail = Rail::new(name, previous, next);
+        let rail = Rail::new(name, previous, next, matches!(shelf, Shelf::WavePresets));
         header.append(&rail.backwards);
         header.append(&rail.forwards);
         widget.append(&header);
-        rail.viewport.set_visible(false);
-        widget.append(&rail.viewport);
+        rail.widget().set_visible(false);
+        widget.append(rail.widget());
 
         let feedback = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let spinner = gtk::Spinner::new();
@@ -492,7 +674,22 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     icon.set_pixel_size(34);
     icon.set_halign(gtk::Align::Start);
     icon.update_state(&[gtk::accessible::State::Hidden(true)]);
-    content.append(&icon);
+    if category.is_none() {
+        button.add_css_class("music-home-wave-featured");
+        let motif = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        motif.add_css_class("music-home-wave-featured-motif");
+        motif.set_halign(gtk::Align::Center);
+        for glyph in ["go-next-symbolic", "karin-chevron-left-symbolic"] {
+            let arrow = gtk::Image::from_icon_name(glyph);
+            arrow.set_pixel_size(14);
+            arrow.update_state(&[gtk::accessible::State::Hidden(true)]);
+            motif.append(&arrow);
+        }
+        motif.insert_child_after(&icon, motif.first_child().as_ref());
+        content.append(&motif);
+    } else {
+        content.append(&icon);
+    }
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
     labels.set_valign(gtk::Align::End);
     labels.set_vexpand(true);
@@ -502,6 +699,9 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     name.set_width_chars(1);
     // Measure the tile from its side, then paint as much text as fits.
     name.set_max_width_chars(1);
+    if category.is_none() {
+        name.set_xalign(0.5);
+    }
     labels.append(&name);
     if let Some(category) = category {
         let category = text(category, "caption");
@@ -677,6 +877,117 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Xvfb with native pointer input"]
+    fn native_home_wave_center_is_visible_after_resize_and_drag() {
+        use crate::ui::music::tests::pump_until;
+        use std::process::Command;
+
+        const TITLE: &str = "Karin synthetic Wave center and drag";
+        gtk::init().unwrap();
+        adw::init().unwrap();
+        let window = gtk::Window::builder()
+            .title(TITLE)
+            .default_width(340)
+            .default_height(360)
+            .build();
+        let rail = Rail::new("music-home-wave-presets", "Назад", "Далее", true);
+        let clicks = Rc::new(Cell::new(0));
+        rail.set_cards(5, |index| {
+            let button = wave_card(
+                if index == 0 {
+                    "Моя волна"
+                } else {
+                    "Вариант"
+                },
+                (index != 0).then_some("Настроение"),
+                ("karin-waveform-symbolic", "wave-preset-accent"),
+            );
+            let clicks = clicks.clone();
+            button.connect_clicked(move |_| clicks.set(clicks.get() + 1));
+            button
+        });
+        window.set_child(Some(rail.widget()));
+        window.present();
+        let card = std::iter::successors(rail.copies[1].first_child(), WidgetExt::next_sibling)
+            .find(|card| card.widget_name() == "music-home-wave-default")
+            .unwrap();
+        let centered = || {
+            rail.period.get() > 0.0
+                && card.compute_bounds(&rail.viewport).is_some_and(|bounds| {
+                    (bounds.x() + bounds.width() / 2.0 - rail.viewport.width() as f32 / 2.0).abs()
+                        <= 1.0
+                })
+        };
+        pump_until(centered);
+        window.set_default_size(1300, 360);
+        pump_until(|| window.width() == 1300 && centered());
+        assert!(rail.copies.iter().all(WidgetExt::is_mapped));
+        assert_eq!(rail.viewport.width(), 5 * WAVE_CARD_SIDE + 4 * GAP);
+        window.set_default_size(340, 360);
+        pump_until(|| window.width() == 340 && centered());
+
+        let search = Command::new("xdotool")
+            .args(["search", "--onlyvisible", "--name", &format!("^{TITLE}$")])
+            .output()
+            .unwrap();
+        assert!(search.status.success());
+        let ids = String::from_utf8(search.stdout).unwrap();
+        let id = ids.lines().next().unwrap();
+        let bounds = card.compute_bounds(&window).unwrap();
+        let scale = f64::from(window.scale_factor());
+        let (dx, dy) = window.surface_transform();
+        let x = ((f64::from(bounds.x() + bounds.width() / 2.0) + dx) * scale).round() as i32;
+        let y = ((f64::from(bounds.y() + bounds.height() / 2.0) + dy) * scale).round() as i32;
+        let moved = x + 54 * window.scale_factor();
+        assert!(
+            Command::new("xdotool")
+                .args([
+                    "mousemove",
+                    "--window",
+                    id,
+                    &x.to_string(),
+                    &y.to_string(),
+                    "mousedown",
+                    "1",
+                    "mousemove",
+                    "--window",
+                    id,
+                    &moved.to_string(),
+                    &y.to_string(),
+                    "sleep",
+                    "0.05",
+                    "mouseup",
+                    "1",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        pump_until(|| !centered());
+        assert_eq!(clicks.get(), 0);
+        rail.widget().set_visible(false);
+        rail.widget().set_visible(true);
+        pump_until(centered);
+        assert!(
+            Command::new("xdotool")
+                .args([
+                    "mousemove",
+                    "--window",
+                    id,
+                    &x.to_string(),
+                    &y.to_string(),
+                    "click",
+                    "1"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        pump_until(|| clicks.get() == 1);
+        window.close();
+    }
+
+    #[test]
     #[ignore = "requires Xvfb with native wheel input"]
     fn native_home_recommendation_rail_wheel_and_resize() {
         use crate::ui::music::tests::pump_until;
@@ -689,7 +1000,7 @@ mod tests {
             .default_width(340)
             .default_height(720)
             .build();
-        let rail = Rail::new("music-home-wave-presets", "Назад", "Далее");
+        let rail = Rail::new("music-home-wave-presets", "Назад", "Далее", false);
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         for button in [&rail.backwards, &rail.forwards] {
