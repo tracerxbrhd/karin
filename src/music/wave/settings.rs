@@ -8,13 +8,13 @@ use serde::Deserialize;
 const MAX_OPTIONS: usize = 24;
 
 #[derive(Clone, Copy)]
-enum Category {
+pub(crate) enum WaveSettingCategory {
     Diversity,
     Mood,
     Language,
 }
 
-impl Category {
+impl WaveSettingCategory {
     const ALL: [Self; 3] = [Self::Diversity, Self::Mood, Self::Language];
 
     fn kind(self) -> &'static str {
@@ -36,7 +36,7 @@ impl Category {
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WaveTuning {
-    tags: [Option<String>; Category::ALL.len()],
+    tags: [Option<String>; WaveSettingCategory::ALL.len()],
 }
 
 impl WaveTuning {
@@ -63,7 +63,7 @@ impl WaveTuning {
     }
 
     pub(super) fn seed_pairs(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        Category::ALL
+        WaveSettingCategory::ALL
             .into_iter()
             .zip(&self.tags)
             .filter_map(|(category, tag)| Some((category.kind(), tag.as_deref()?)))
@@ -71,19 +71,28 @@ impl WaveTuning {
 }
 
 pub(crate) struct WaveSettingGroup {
-    category: Category,
+    category: WaveSettingCategory,
     default_label: String,
     choices: Vec<Choice>,
 }
 
 impl WaveSettingGroup {
+    pub(crate) fn category(&self) -> WaveSettingCategory {
+        self.category
+    }
+
     pub(crate) fn label(&self) -> &'static str {
         self.category.label()
     }
 
     pub(crate) fn labels(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.default_label.as_str())
-            .chain(self.choices.iter().map(|choice| choice.label.as_str()))
+        std::iter::once(self.default_label.as_str()).chain(self.choices().map(|(label, _)| label))
+    }
+
+    pub(crate) fn choices(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.choices
+            .iter()
+            .map(|choice| (choice.label.as_str(), choice.tag.as_str()))
     }
 }
 
@@ -127,7 +136,7 @@ struct ChoiceWire {
 }
 
 impl GroupWire {
-    fn normalize(self, category: Category) -> Option<WaveSettingGroup> {
+    fn normalize(self, category: WaveSettingCategory) -> Option<WaveSettingGroup> {
         if self.kind.as_deref() != Some("enum") {
             return None;
         }
@@ -195,7 +204,7 @@ impl MusicService {
         let Some(groups) = response.setting_restrictions else {
             return Ok(Vec::new());
         };
-        Ok(Category::ALL
+        Ok(WaveSettingCategory::ALL
             .into_iter()
             .zip([groups.diversity, groups.mood_energy, groups.language])
             .filter_map(|(category, group)| group?.normalize(category))

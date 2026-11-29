@@ -36,8 +36,8 @@ mod discovery;
 mod settings;
 pub use discovery::WaveStation;
 pub(crate) use discovery::{WaveScenario, WaveScenarioKind};
-pub(crate) use settings::WaveSettingGroup;
 pub use settings::WaveTuning;
+pub(crate) use settings::{WaveSettingCategory, WaveSettingGroup};
 
 /// A supported Rotor recommendation source. Seeds are encoded only at the
 /// session boundary, independently of the selected track's queue occurrence.

@@ -23,8 +23,8 @@
 .karin-presentation-root .music-home-player-art { border-radius: 12px; }
 .karin-presentation-root .music-home-player-play { min-width: 46px; min-height: 46px; }
 .karin-presentation-root .music-home-wave-preset {
-    padding: 7px 10px;
-    border-radius: 12px;
+    padding: 10px 12px;
+    border-radius: 16px;
     background: alpha(@theme_fg_color, .06);
 }
 .karin-presentation-root .music-home-wave-preset:hover {
@@ -32,9 +32,28 @@
 }
 .karin-presentation-root .music-home-wave-preset-icon {
     padding: 8px;
-    border-radius: 9px;
-    background: alpha(@accent_bg_color, .15);
+    border-radius: 12px;
+}
+.karin-presentation-root .wave-preset-accent {
+    background: alpha(@accent_bg_color, .16);
     color: @accent_color;
+}
+.karin-presentation-root .wave-preset-amber {
+    background: alpha(@warning_color, .15);
+    color: @warning_color;
+}
+.karin-presentation-root .wave-preset-rose {
+    background: alpha(@destructive_color, .13);
+    color: @destructive_color;
+}
+.karin-presentation-root .wave-preset-green {
+    background: alpha(@success_color, .14);
+    color: @success_color;
+}
+.karin-presentation-root.karin-high-contrast .music-home-wave-preset-icon {
+    background: @window_bg_color;
+    color: @window_fg_color;
+    box-shadow: inset 0 0 0 1px @window_fg_color;
 }
 .karin-presentation-root.karin-high-contrast .music-home-wave-preset {
     box-shadow: inset 0 0 0 1px @window_fg_color;

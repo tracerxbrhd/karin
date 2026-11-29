@@ -4,11 +4,13 @@
 use super::*;
 use crate::music::{
     home_recommendations::HomeRecommendation,
-    wave::{WaveSettingGroup, WaveTuning},
+    wave::{WaveSettingCategory, WaveSettingGroup, WaveTuning},
 };
 
 const GAP: i32 = 12;
 const CARD_SIZE: i32 = 136;
+const WAVE_CARD_WIDTH: i32 = 184;
+const WAVE_CARD_HEIGHT: i32 = 116;
 const WHEEL_STEP: f64 = 112.0;
 
 #[derive(Clone)]
@@ -355,18 +357,28 @@ impl Carousel {
         serial: u64,
         groups: Vec<WaveSettingGroup>,
     ) {
-        let mut cards = vec![("Моя волна".to_owned(), None, WaveSource::Personal)];
+        let mut cards = vec![(
+            "Моя волна".to_owned(),
+            None,
+            WaveSource::Personal,
+            ("karin-waveform-symbolic", "wave-preset-accent"),
+        )];
         for group in groups {
-            for (index, label) in group.labels().enumerate().skip(1) {
+            for (index, (label, tag)) in group.choices().enumerate() {
                 let mut tuning = WaveTuning::default();
-                tuning.choose(&group, index);
-                cards.push((label.to_owned(), Some(group.label()), tuning.into_source()));
+                tuning.choose(&group, index + 1);
+                cards.push((
+                    label.to_owned(),
+                    Some(group.label()),
+                    tuning.into_source(),
+                    preset_icon(group.category(), tag),
+                ));
             }
         }
 
         self.rail.set_cards(cards.len(), |index| {
-            let (title, category, source) = &cards[index];
-            let button = wave_card(title, *category);
+            let (title, category, source, icon) = &cards[index];
+            let button = wave_card(title, *category, *icon);
             let weak = Rc::downgrade(this);
             let source = source.clone();
             button.connect_clicked(move |button| {
@@ -436,9 +448,27 @@ fn can_start_wave(status: RadioStatus) -> bool {
     status.authenticated && !matches!(status.phase, RadioPhase::Starting | RadioPhase::Finishing)
 }
 
-fn wave_card(title: &str, category: Option<&str>) -> gtk::Button {
+fn preset_icon(category: WaveSettingCategory, tag: &str) -> (&'static str, &'static str) {
+    use WaveSettingCategory::{Diversity, Language, Mood};
+    match (category, tag) {
+        (Diversity, "discover") => ("karin-discover-symbolic", "wave-preset-amber"),
+        (Diversity, "favorite") => ("karin-heart-symbolic", "wave-preset-rose"),
+        (Diversity, "popular") => ("karin-trend-symbolic", "wave-preset-green"),
+        (Diversity, _) => ("karin-arrows-shuffle-symbolic", "wave-preset-accent"),
+        (Mood, "active") => ("karin-energy-symbolic", "wave-preset-rose"),
+        (Mood, "fun") => ("karin-sun-symbolic", "wave-preset-amber"),
+        (Mood, "calm") => ("karin-calm-symbolic", "wave-preset-green"),
+        (Mood, "sad") => ("karin-rain-symbolic", "wave-preset-accent"),
+        (Mood, _) => ("karin-waveform-symbolic", "wave-preset-accent"),
+        (Language, "russian") => ("karin-speech-symbolic", "wave-preset-accent"),
+        (Language, "without-words") => ("karin-music-symbolic", "wave-preset-green"),
+        (Language, _) => ("karin-language-symbolic", "wave-preset-accent"),
+    }
+}
+
+fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Button {
     let button = gtk::Button::new();
-    button.set_width_request(156);
+    button.set_size_request(WAVE_CARD_WIDTH, WAVE_CARD_HEIGHT);
     button.set_widget_name(if category.is_some() {
         "music-home-wave-preset"
     } else {
@@ -449,22 +479,28 @@ fn wave_card(title: &str, category: Option<&str>) -> gtk::Button {
     button.set_tooltip_text(Some(title));
     button.update_property(&[gtk::accessible::Property::Label(title)]);
 
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let icon = gtk::Image::from_icon_name("karin-player-play-symbolic");
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let (glyph, color) = icon;
+    let icon = gtk::Image::from_icon_name(glyph);
     icon.add_css_class("music-home-wave-preset-icon");
-    icon.set_pixel_size(18);
-    icon.set_valign(gtk::Align::Center);
+    icon.add_css_class(color);
+    icon.set_pixel_size(34);
+    icon.set_halign(gtk::Align::Start);
+    icon.update_state(&[gtk::accessible::State::Hidden(true)]);
     content.append(&icon);
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    labels.set_valign(gtk::Align::Center);
+    labels.set_valign(gtk::Align::End);
+    labels.set_vexpand(true);
     let name = text(title, "heading");
     name.set_wrap(false);
     name.set_ellipsize(gtk::pango::EllipsizeMode::End);
     name.set_width_chars(1);
-    name.set_max_width_chars(10);
+    name.set_max_width_chars(16);
     labels.append(&name);
     if let Some(category) = category {
-        labels.append(&text(category, "caption"));
+        let category = text(category, "caption");
+        category.add_css_class("dim-label");
+        labels.append(&category);
     }
     content.append(&labels);
     button.set_child(Some(&content));
@@ -593,6 +629,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn standard_wave_presets_use_distinct_icons_for_their_normalized_tags() {
+        use WaveSettingCategory::{Diversity, Language, Mood};
+
+        let cases = [
+            (Diversity, "discover", "karin-discover-symbolic"),
+            (Diversity, "favorite", "karin-heart-symbolic"),
+            (Diversity, "popular", "karin-trend-symbolic"),
+            (Mood, "active", "karin-energy-symbolic"),
+            (Mood, "fun", "karin-sun-symbolic"),
+            (Mood, "calm", "karin-calm-symbolic"),
+            (Mood, "sad", "karin-rain-symbolic"),
+            (Language, "russian", "karin-speech-symbolic"),
+            (Language, "not-russian", "karin-language-symbolic"),
+            (Language, "without-words", "karin-music-symbolic"),
+        ];
+        for (category, tag, icon) in cases {
+            assert_eq!(preset_icon(category, tag).0, icon);
+        }
+        assert_eq!(
+            preset_icon(Diversity, "new-character").0,
+            "karin-arrows-shuffle-symbolic"
+        );
+        assert_eq!(preset_icon(Mood, "new-mood").0, "karin-waveform-symbolic");
+        assert_eq!(
+            preset_icon(Language, "new-language").0,
+            "karin-language-symbolic"
+        );
+    }
+
+    #[test]
     fn loop_position_preserves_offset_and_wraps_both_directions() {
         assert_eq!(loop_position(500.0, 500.0), 500.0);
         assert_eq!(loop_position(475.0, 500.0), 975.0);
@@ -626,13 +692,20 @@ mod tests {
         window.set_child(Some(&surface));
         for (index, copy) in rail.copies.iter().enumerate() {
             for card in 0..4 {
-                let button = wave_card(&format!("Вариант {card}"), Some("Настроение"));
+                let tag = ["active", "fun", "calm", "sad"][card];
+                let button = wave_card(
+                    &format!("Вариант {card}"),
+                    Some("Настроение"),
+                    preset_icon(WaveSettingCategory::Mood, tag),
+                );
                 button.set_focusable(index == 1);
                 copy.append(&button);
             }
         }
         window.present();
         pump_until(|| rail.viewport.is_mapped() && rail.period.get() > 0.0);
+        let first_card = rail.copies[1].first_child().unwrap();
+        assert!(first_card.width() >= WAVE_CARD_WIDTH && first_card.height() >= WAVE_CARD_HEIGHT);
         let span = rail.period.get();
         let adjustment = rail.viewport.hadjustment();
         assert_eq!(adjustment.value(), span);

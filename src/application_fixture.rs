@@ -296,7 +296,20 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             json!({"result": {"settingRestrictions": {
                 "diversity": {"type":"enum","possibleValues":[
                     {"name":"Любое","value":"default","serializedSeed":"settingDiversity:default","unspecified":true},
-                    {"name":"Незнакомое","value":"discover","serializedSeed":"settingDiversity:discover"}
+                    {"name":"Незнакомое","value":"discover","serializedSeed":"settingDiversity:discover"},
+                    {"name":"Любимое","value":"favorite","serializedSeed":"settingDiversity:favorite"},
+                    {"name":"Популярное","value":"popular","serializedSeed":"settingDiversity:popular"}
+                ]},
+                "moodEnergy": {"type":"enum","possibleValues":[
+                    {"name":"Бодрое","value":"active","serializedSeed":"settingMoodEnergy:active"},
+                    {"name":"Весёлое","value":"fun","serializedSeed":"settingMoodEnergy:fun"},
+                    {"name":"Спокойное","value":"calm","serializedSeed":"settingMoodEnergy:calm"},
+                    {"name":"Грустное","value":"sad","serializedSeed":"settingMoodEnergy:sad"}
+                ]},
+                "language": {"type":"enum","possibleValues":[
+                    {"name":"Русский","value":"russian","serializedSeed":"settingLanguage:russian"},
+                    {"name":"Иностранный","value":"not-russian","serializedSeed":"settingLanguage:not-russian"},
+                    {"name":"Без слов","value":"without-words","serializedSeed":"settingLanguage:without-words"}
                 ]}
             }}})
         }

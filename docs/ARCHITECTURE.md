@@ -166,10 +166,11 @@ horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
 
-Home shows the ordinary player's current media and a looping carousel of
+Home shows the current track in a compact panel above a looping carousel of
 personal Wave presets. Karin reads the validated account's advertised Wave
-settings and uses each supported choice to start a session through the shared
-player. The default card starts the ordinary personal Wave. Refresh updates
+settings. Each card identifies its mode with a symbol selected from the
+normalized category and tag, and starts a session through the shared player.
+The default card starts the ordinary personal Wave. Refresh updates
 the choices without starting a session. Mouse-wheel, buttons and keyboard
 navigation share the responsive carousel. Album and playlist recommendations
 retain their account-bound landing feed and catalog routes in an internal
