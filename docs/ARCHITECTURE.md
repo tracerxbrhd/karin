@@ -161,9 +161,10 @@ Native window chrome and embedded sign-in keep the platform typography.
 
 The collection overview reads the account-scoped liked and playlist feeds
 used by the full sections. Preview playback uses the same loaded occurrence
-and queue context as the full liked list. When playback began before the full
-feed opened, both views identify the current occurrence through its original
-position and track IDs in the overlapping positions. Two preview columns share a
+and queue context as the full liked list. When their feed revisions differ,
+both views use the collection index's track identity rule to match the playing
+entry across bare and album-qualified IDs. A duplicate still needs its original
+position and agreement in the overlapping positions. Two preview columns share a
 horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
@@ -172,9 +173,9 @@ Home shows the current track in a compact panel above a looping carousel of
 personal Wave presets. A click on the track opens Now Playing. Horizontal
 swipes move the cover and metadata together in a stationary card and use the
 shared transport to skip forward or back. The moving content follows GTK's
-animation setting. The square cards keep
-their size as the window grows, leaving space below the carousel. Karin reads the validated
-account's advertised Wave settings. Each card identifies its mode with a symbol
+animation setting. The square cards keep their size as the window grows,
+leaving space below the carousel. Karin reads the validated account's advertised
+Wave settings. Each card identifies its mode with a symbol
 selected from the normalized category and tag, and starts a session through the
 shared player.
 The default card starts the ordinary personal Wave. Home highlights the active
