@@ -111,6 +111,7 @@ impl Rail {
             }
             if !looping {
                 period.set(0.0);
+                adjustment.set_value(0.0);
                 return;
             }
             let span = f64::from(content_width + GAP);

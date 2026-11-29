@@ -2564,11 +2564,12 @@ mod tests {
                 let independent_dislike = request.starts_with("GET /users/1234/dislikes/tracks");
                 let independent_membership = !request.starts_with(prefix)
                     && (request.starts_with("GET /users/1234/likes/tracks") || independent_dislike);
-                let independent_similar = request
+                let independent_catalog = request
                     .strip_prefix("GET ")
                     .and_then(|line| line.split_whitespace().next())
+                    .and_then(|target| target.split('?').next())
                     .and_then(empty_secondary_catalog_response);
-                let independent_read = independent_membership || independent_similar.is_some();
+                let independent_read = independent_membership || independent_catalog.is_some();
                 assert!(request.starts_with(prefix) || independent_read);
                 assert!(
                     !request
@@ -2592,7 +2593,7 @@ mod tests {
                         .recv_timeout(Duration::from_secs(8))
                         .unwrap();
                 }
-                let body = if let Some(response) = independent_similar {
+                let body = if let Some(response) = independent_catalog {
                     response.to_string()
                 } else if independent_dislike {
                     dislike_body.clone()
