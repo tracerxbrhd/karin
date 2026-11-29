@@ -2,7 +2,9 @@
 //! A bounded, occurrence-preserving loaded view, separate from the live queue.
 
 use super::*;
-use crate::music::library_index::{CollectionSnapshot, CollectionSource, IndexedBatch};
+use crate::music::library_index::{
+    CollectionSnapshot, CollectionSource, IndexedBatch, track_matches_selector,
+};
 use crate::music::playlist_management::{PlaylistTrackRemoval, PlaylistViewReceipt};
 use std::time::Duration;
 mod index;
@@ -202,24 +204,16 @@ impl LoadedTracks {
             .find(|index| self.items[*index].available)
     }
     pub(super) fn matches_current(&self, index: usize, current: &PlaybackContext) -> bool {
-        if self.filter.rank(index).is_none()
-            || current.source_kind() != self.kind
-            || current.source_position(current.current_index())
-                != self.positions.get(index).copied()
-            || self.items[index].id != current.items()[current.current_index()].id
-        {
+        if self.filter.rank(index).is_none() || current.source_kind() != self.kind {
             return false;
         }
-        current.source_id() == Some(self.source_key.as_str())
-            // Playback started from the preview before this feed existed.
-            || (self.kind == ContextKind::LikedTracks
-                && current.source_id().is_none()
-                && liked_projections_agree(current, |position| {
-                    self.positions
-                        .binary_search(&position)
-                        .ok()
-                        .map(|index| &self.items[index])
-                }))
+        if current.source_id() == Some(self.source_key.as_str()) {
+            return current.source_position(current.current_index())
+                == self.positions.get(index).copied()
+                && self.items[index].id == current.items()[current.current_index()].id;
+        }
+        self.kind == ContextKind::LikedTracks
+            && liked_occurrence_matches(&self.items, Some(&self.positions), index, current)
     }
     pub(super) fn context(&self, index: usize) -> Option<PlaybackContext> {
         let rank = self.filter.rank(index)?;
@@ -275,23 +269,66 @@ pub(super) fn liked_preview_matches_current(
     current: &PlaybackContext,
 ) -> bool {
     current.source_kind() == ContextKind::LikedTracks
-        && index < preview.len()
-        && current.source_position(current.current_index()) == Some(index)
-        && liked_projections_agree(current, |position| preview.get(position))
+        && liked_occurrence_matches(preview, None, index, current)
 }
 
-fn liked_projections_agree<'a>(
+fn liked_occurrence_matches(
+    tracks: &[Track],
+    positions: Option<&[usize]>,
+    index: usize,
     current: &PlaybackContext,
-    mut track_at: impl FnMut(usize) -> Option<&'a Track>,
 ) -> bool {
-    // Selection already matches a position in both views. Check its ID and
-    // all other shared positions so a changed provider order cannot alias it.
-    current.items().iter().enumerate().all(|(index, track)| {
-        current
-            .source_position(index)
-            .and_then(&mut track_at)
-            .is_none_or(|other| track.id == other.id)
-    })
+    let Some(current_position) = current.source_position(current.current_index()) else {
+        return false;
+    };
+    let playing = &current.items()[current.current_index()];
+    if !tracks
+        .get(index)
+        .is_some_and(|track| same_liked_track(track, playing))
+    {
+        return false;
+    }
+
+    // Different feeds may expand the same track as a bare or album-qualified
+    // ID and may come from different revisions. An unambiguous match survives
+    // dropped records and changes in provider order.
+    let unique_here = tracks
+        .iter()
+        .filter(|track| same_liked_track(track, playing))
+        .nth(1)
+        .is_none();
+    let unique_in_queue = current
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(index, track)| {
+            current.source_position(*index).is_some() && same_liked_track(track, playing)
+        })
+        .nth(1)
+        .is_none();
+    if unique_here && unique_in_queue {
+        return true;
+    }
+
+    // With duplicate IDs, keep exact source-position matching and require the
+    // overlapping projection to agree before assigning the occurrence.
+    let row_position = positions.map_or(index, |positions| positions[index]);
+    row_position == current_position
+        && current.items().iter().enumerate().all(|(index, track)| {
+            current
+                .source_position(index)
+                .and_then(|position| {
+                    positions.map_or(Some(position), |positions| {
+                        positions.binary_search(&position).ok()
+                    })
+                })
+                .and_then(|index| tracks.get(index))
+                .is_none_or(|other| same_liked_track(track, other))
+        })
+}
+
+fn same_liked_track(first: &Track, second: &Track) -> bool {
+    track_matches_selector(first, &second.id) || track_matches_selector(second, &first.id)
 }
 
 #[derive(Clone)]

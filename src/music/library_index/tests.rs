@@ -72,6 +72,9 @@ pub(crate) fn fixture(count: usize, malformed: bool) -> Fixture {
 pub(crate) fn fixture_native(count: usize) -> Fixture {
     make_fixture(count, false, true, false)
 }
+pub(crate) fn fixture_with_first_album(count: usize) -> Fixture {
+    make_fixture(count, false, true, true)
+}
 fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

@@ -313,6 +313,43 @@ fn assert_collection_preview(window: &adw::ApplicationWindow, this: &Rc<Controll
         occurrence.as_ref()
     );
 
+    // A fresh full feed can use album-qualified index entries and have a
+    // different preceding row than the overview's cached page.
+    let mut newer = this
+        .model
+        .borrow()
+        .queue
+        .context()
+        .unwrap()
+        .items()
+        .to_vec();
+    newer.remove(2);
+    for index in [0, 3] {
+        let track = &mut newer[index];
+        track.id = format!("{}:{}", track.id, track.album_id.as_deref().unwrap());
+    }
+    this.render_liked(
+        Ok(Page {
+            items: newer,
+            has_more: false,
+        }),
+        0,
+    );
+    let shifted_row = this.widgets.library_rows.row_at_index(3).unwrap();
+    assert!(shifted_row.has_css_class("music-current"));
+    assert!(
+        !this
+            .widgets
+            .library_rows
+            .row_at_index(4)
+            .unwrap()
+            .has_css_class("music-current")
+    );
+    assert_eq!(
+        this.model.borrow().queue.current_occurrence_id(),
+        occurrence.as_ref()
+    );
+
     let first = this.widgets.library_rows.row_at_index(0).unwrap();
     let full_play = children(&first)
         .into_iter()
