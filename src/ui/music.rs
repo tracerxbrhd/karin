@@ -1316,11 +1316,7 @@ impl Controller {
         self.widgets.home_signedin.set_visible(ready);
         if !ready {
             self.widgets.home_library.clear();
-            self.widgets.home_player.render(
-                None,
-                home::PlaybackControls::default(),
-                self.artwork.as_ref(),
-            );
+            self.widgets.home_player.render(None, self.artwork.as_ref());
             self.widgets.home_wave_presets.clear();
             self.widgets.home_recommendations.clear();
         }

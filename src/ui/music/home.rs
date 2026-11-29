@@ -13,7 +13,7 @@ pub(super) mod carousel;
 pub(super) mod library;
 mod presentation;
 
-pub(super) use presentation::{PlaybackControls, Player};
+pub(super) use presentation::Player;
 
 #[cfg(test)]
 mod tests;

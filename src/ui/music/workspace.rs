@@ -1024,11 +1024,7 @@ impl Controller {
         self.retire_navigation_history();
         self.retire_wave_settings();
         self.widgets.home_library.clear();
-        self.widgets.home_player.render(
-            None,
-            home::PlaybackControls::default(),
-            self.artwork.as_ref(),
-        );
+        self.widgets.home_player.render(None, self.artwork.as_ref());
         self.widgets.home_wave_presets.clear();
         self.widgets.home_recommendations.clear();
         self.retire_catalog_rows();

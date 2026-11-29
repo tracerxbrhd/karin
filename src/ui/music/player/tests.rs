@@ -4188,15 +4188,16 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("home"));
     assert_eq!(this.music_serial(), home_serial);
     assert_eq!(fixture.counts.lock().unwrap().wave_sessions, home_sessions);
-    let hero_clicks = Rc::new(Cell::new(0));
-    let observed_clicks = hero_clicks.clone();
-    this.widgets.home_player.play.connect_clicked(move |_| {
-        observed_clicks.set(observed_clicks.get() + 1);
-    });
-    pump_until(|| inline_transport_target_ready(&ui, this.widgets.home_player.play.upcast_ref()));
-    assert_inline_transport_target(&ui, this.widgets.home_player.play.upcast_ref());
-    native_click(&ui.window, &this.widgets.home_player.play);
-    pump_until(|| hero_clicks.get() == 1);
+    let hero = &this.widgets.home_player.open;
+    pump_until(|| inline_transport_target_ready(&ui, hero.upcast_ref()));
+    assert_inline_transport_target(&ui, hero.upcast_ref());
+    native_click(&ui.window, hero);
+    pump_until(|| this.now_playing.is_active());
+    assert_eq!(engine.snapshot().state, PlaybackState::Playing);
+    assert_eq!(this.music_serial(), home_serial);
+    assert!(this.close_now_playing(false));
+    pump_until(|| inline_transport_target_ready(&ui, this.widgets.play.upcast_ref()));
+    native_click(&ui.window, &this.widgets.play);
     pump_until(|| engine.snapshot().state == PlaybackState::Paused);
     let paused = engine.snapshot().playing_time;
     let until = Instant::now() + Duration::from_millis(300);

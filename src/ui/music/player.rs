@@ -1682,12 +1682,6 @@ impl Controller {
         );
         self.widgets.home_player.render(
             selected.filter(|_| controls.ready && active_footer),
-            home::PlaybackControls {
-                playing: state == PlaybackState::Playing,
-                play_pause: controls.play_pause && !controls.loading,
-                previous: controls.previous,
-                next: controls.next,
-            },
             self.artwork.as_ref(),
         );
         drop(player);

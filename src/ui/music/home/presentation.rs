@@ -1,25 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Home player presents the selected track and the same transport as the footer.
+//! The Home track card opens Now Playing and routes horizontal swipes to the shared queue.
 
 use super::*;
-
-#[derive(Clone, Copy, Default)]
-pub(in crate::ui::music) struct PlaybackControls {
-    pub playing: bool,
-    pub play_pause: bool,
-    pub previous: bool,
-    pub next: bool,
-}
 
 #[derive(Clone)]
 pub(in crate::ui::music) struct Player {
     pub widget: gtk::Box,
-    pub(in crate::ui::music) play: gtk::Button,
-    previous: gtk::Button,
-    next: gtk::Button,
+    pub(in crate::ui::music) open: gtk::Button,
     art: gtk::Box,
     idle: gtk::Box,
-    content: gtk::Box,
     title: gtk::Label,
     artist: gtk::Label,
     cover: Rc<RefCell<Option<CoverArt>>>,
@@ -57,7 +46,6 @@ impl Player {
         super::super::super::margins(&content, 8);
         content.set_margin_start(16);
         content.set_margin_end(16);
-        content.set_visible(false);
         let art = gtk::Box::new(gtk::Orientation::Vertical, 0);
         art.set_widget_name("music-home-player-art");
         art.add_css_class("music-home-player-art");
@@ -71,34 +59,29 @@ impl Player {
         artist.add_css_class("dim-label");
         content.append(&artist);
 
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        controls.set_halign(gtk::Align::Center);
-        controls.set_margin_top(4);
-        let previous = icon_button("karin-player-skip-back-symbolic", "Предыдущий трек");
-        previous.add_css_class("flat");
-        previous.add_css_class("circular");
-        let play = icon_button("karin-player-play-symbolic", "Воспроизвести");
-        play.set_widget_name("music-home-player-play");
-        play.add_css_class("music-home-player-play");
-        play.add_css_class("suggested-action");
-        play.add_css_class("circular");
-        let next = icon_button("karin-player-skip-forward-symbolic", "Следующий трек");
-        next.add_css_class("flat");
-        next.add_css_class("circular");
-        controls.append(&previous);
-        controls.append(&play);
-        controls.append(&next);
-        content.append(&controls);
-        widget.append(&content);
+        let open = gtk::Button::new();
+        open.set_widget_name("music-home-open-now-playing");
+        open.add_css_class("flat");
+        open.add_css_class("music-home-player-button");
+        open.set_cursor_from_name(Some("pointer"));
+        open.set_tooltip_text(Some(
+            "Открыть «Сейчас играет». Смахните влево или вправо, чтобы сменить трек.",
+        ));
+        open.update_property(&[
+            gtk::accessible::Property::Label("Открыть «Сейчас играет»"),
+            gtk::accessible::Property::Description(
+                "Смахните влево для следующего трека или вправо для предыдущего.",
+            ),
+        ]);
+        open.set_child(Some(&content));
+        open.set_visible(false);
+        widget.append(&open);
 
         Self {
             widget,
-            play,
-            previous,
-            next,
+            open,
             art,
             idle,
-            content,
             title,
             artist,
             cover: Rc::default(),
@@ -108,11 +91,10 @@ impl Player {
     pub(in crate::ui::music) fn render(
         &self,
         track: Option<&Track>,
-        controls: PlaybackControls,
         artwork: Option<&ArtworkLoader>,
     ) {
         self.idle.set_visible(track.is_none());
-        self.content.set_visible(track.is_some());
+        self.open.set_visible(track.is_some());
         let Some(track) = track else {
             if self.art.first_child().is_some() {
                 self.cover.take();
@@ -140,22 +122,65 @@ impl Player {
             self.artist.set_tooltip_text(Some(&artists));
         }
         self.artist.set_visible(!artists.is_empty());
-
-        let (icon, label) = if controls.playing {
-            ("karin-player-pause-symbolic", "Пауза")
-        } else {
-            ("karin-player-play-symbolic", "Воспроизвести")
-        };
-        if self.play.icon_name().as_deref() != Some(icon) {
-            self.play.set_icon_name(icon);
-            self.play.set_tooltip_text(Some(label));
-            self.play
-                .update_property(&[gtk::accessible::Property::Label(label)]);
-        }
-        self.play.set_sensitive(controls.play_pause);
-        self.previous.set_sensitive(controls.previous);
-        self.next.set_sensitive(controls.next);
     }
+
+    fn connect_swipe(&self, skip: impl Fn(bool) + 'static) {
+        let gesture = gtk::GestureDrag::new();
+        gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let claimed = Rc::new(Cell::new(false));
+        let open = self.open.downgrade();
+        let started = Rc::clone(&claimed);
+        gesture.connect_drag_begin(move |gesture, _, _| {
+            started.set(false);
+            if open.upgrade().is_none_or(|button| !button.is_mapped()) {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        });
+
+        let moved = Rc::clone(&claimed);
+        gesture.connect_drag_update(move |gesture, dx, dy| {
+            if moved.get() {
+                return;
+            }
+            let threshold = swipe_threshold(gesture);
+            if swipe_forward(dx, dy, threshold).is_some() {
+                // Claim before the button receives release, even if this
+                // direction has reached the edge of the queue.
+                moved.set(gesture.set_state(gtk::EventSequenceState::Claimed));
+            } else if dy.abs() > threshold && dy.abs() >= dx.abs() {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        });
+        let finished = Rc::clone(&claimed);
+        let open = self.open.downgrade();
+        gesture.connect_drag_end(move |gesture, dx, dy| {
+            if finished.replace(false)
+                && open.upgrade().is_some_and(|button| button.is_mapped())
+                && let Some(forward) = swipe_forward(dx, dy, swipe_threshold(gesture))
+            {
+                skip(forward);
+            }
+        });
+        gesture.connect_cancel(move |_, _| claimed.set(false));
+        let drag = gesture.downgrade();
+        self.open.connect_unmap(move |_| {
+            if let Some(gesture) = drag.upgrade() {
+                gesture.reset();
+            }
+        });
+        self.widget.add_controller(gesture);
+    }
+}
+
+fn swipe_threshold(gesture: &gtk::GestureDrag) -> f64 {
+    gesture.widget().map_or(0.0, |widget| {
+        f64::from(widget.settings().property::<i32>("gtk-dnd-drag-threshold"))
+    })
+}
+
+fn swipe_forward(dx: f64, dy: f64, threshold: f64) -> Option<bool> {
+    (dx.abs() > threshold && dx.abs() > dy.abs()).then_some(dx < 0.0)
 }
 
 fn centered(value: &str, class: &str) -> gtk::Label {
@@ -240,18 +265,137 @@ impl Controller {
     pub(in crate::ui::music) fn connect_home_player(self: &Rc<Self>) {
         let player = &self.widgets.home_player;
         let weak = Rc::downgrade(self);
-        player.play.connect_clicked(move |_| {
+        player.open.connect_clicked(move |button| {
             if let Some(this) = weak.upgrade() {
-                this.toggle_music();
+                this.open_now_playing_from(button);
             }
         });
-        for (button, forward) in [(&player.previous, false), (&player.next, true)] {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
+        let weak = Rc::downgrade(self);
+        player.connect_swipe(move |forward| {
+            if let Some(this) = weak.upgrade() {
+                let transport = if forward {
+                    &this.widgets.next
+                } else {
+                    &this.widgets.previous
+                };
+                if transport.is_sensitive() {
                     this.skip_music(forward, false);
                 }
-            });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::music::tests::pump_until;
+    use std::process::Command;
+
+    #[test]
+    fn home_swipe_requires_horizontal_distance_in_the_release_direction() {
+        assert_eq!(swipe_forward(-34.0, 4.0, 8.0), Some(true));
+        assert_eq!(swipe_forward(34.0, -4.0, 8.0), Some(false));
+        assert_eq!(swipe_forward(8.0, 1.0, 8.0), None);
+        assert_eq!(swipe_forward(20.0, 30.0, 8.0), None);
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb with native pointer and keyboard input"]
+    fn native_home_track_card_swipe_and_activation() {
+        const TITLE: &str = "Karin synthetic Home track card fixture";
+        gtk::init().unwrap();
+        adw::init().unwrap();
+        let window = gtk::Window::builder()
+            .title(TITLE)
+            .default_width(420)
+            .default_height(480)
+            .build();
+        let player = Player::new();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let swipes = Rc::clone(&events);
+        player.connect_swipe(move |forward| swipes.borrow_mut().push(Some(forward)));
+        let activations = Rc::clone(&events);
+        player
+            .open
+            .connect_clicked(move |_| activations.borrow_mut().push(None));
+        window.set_child(Some(&player.widget));
+        window.present();
+        pump_until(|| player.idle.is_mapped());
+        assert!(!player.open.is_visible());
+        player.render(
+            Some(&Track {
+                id: "12".into(),
+                title: "Synthetic title".into(),
+                artists: vec!["Synthetic artist".into()],
+                artist_links: Vec::new(),
+                album_id: None,
+                album_title: None,
+                duration_ms: None,
+                cover: None,
+                explicit: false,
+                available: true,
+            }),
+            None,
+        );
+        pump_until(|| player.open.width() > 0);
+        assert!(player.open.has_css_class("music-home-player-button"));
+        let bounds = player.open.compute_bounds(&window).unwrap();
+        assert!((bounds.width() - window.width() as f32).abs() <= 2.0);
+        assert_eq!(player.title.text(), "Synthetic title");
+
+        let result = Command::new("xdotool")
+            .args(["search", "--onlyvisible", "--name", &format!("^{TITLE}$")])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let ids = String::from_utf8(result.stdout).unwrap();
+        let id = ids.lines().next().unwrap();
+        let input = |args: &[&str]| {
+            assert!(
+                Command::new("xdotool")
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        let scale = f64::from(window.scale_factor());
+        let (dx, dy) = window.surface_transform();
+        let x = ((f64::from(bounds.x() + bounds.width() / 2.0) + dx) * scale).round() as i32;
+        // Use the open space at the top of the card, outside the artwork.
+        let y = ((f64::from(bounds.y() + 20.0) + dy) * scale).round() as i32;
+        let x_string = x.to_string();
+        let y = y.to_string();
+        for (index, forward) in [true, false].into_iter().enumerate() {
+            let step = if forward { -64 } else { 64 } * window.scale_factor();
+            input(&[
+                "mousemove",
+                "--window",
+                id,
+                &x_string,
+                &y,
+                "mousedown",
+                "1",
+                "mousemove",
+                "--window",
+                id,
+                &(x + step).to_string(),
+                &y,
+                "sleep",
+                "0.06",
+                "mouseup",
+                "1",
+            ]);
+            pump_until(|| events.borrow().len() > index);
+            assert_eq!(events.borrow()[index], Some(forward));
         }
+        input(&["mousemove", "--window", id, &x_string, &y, "click", "1"]);
+        pump_until(|| events.borrow().len() >= 3);
+        assert!(player.open.grab_focus());
+        input(&["windowfocus", "--sync", id, "key", "space"]);
+        pump_until(|| events.borrow().len() >= 4);
+        assert_eq!(*events.borrow(), [Some(true), Some(false), None, None]);
+        window.close();
     }
 }
