@@ -884,6 +884,11 @@ impl MusicPane {
     }
 
     pub(in crate::ui) fn add_compact_navigation_setters(&self, breakpoint: &adw::Breakpoint) {
+        breakpoint.add_setter(
+            &self.controller.widgets.nav_search,
+            "width-request",
+            Some(&20.to_value()),
+        );
         for label in &self.controller.widgets.nav_labels {
             breakpoint.add_setter(label, "visible", Some(&false.to_value()));
         }

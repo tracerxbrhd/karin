@@ -224,7 +224,11 @@ fn blank_content_point(window: &adw::ApplicationWindow, this: &Controller) -> (i
             };
             if matches!(
                 target.widget_name().as_str(),
-                "music-pane" | "music-home" | "music-home-library"
+                "music-pane"
+                    | "music-home"
+                    | "music-home-player"
+                    | "music-home-player-idle"
+                    | "music-home-player-content"
             ) || target.has_css_class("music-workspace")
             {
                 return surface_point(window, x as f32, y as f32);

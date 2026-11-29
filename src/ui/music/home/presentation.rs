@@ -35,6 +35,7 @@ impl Player {
         widget.set_overflow(gtk::Overflow::Hidden);
 
         let idle = gtk::Box::new(gtk::Orientation::Vertical, 16);
+        idle.set_widget_name("music-home-player-idle");
         idle.set_valign(gtk::Align::Center);
         idle.set_vexpand(true);
         super::super::super::margins(&idle, 20);
@@ -52,6 +53,7 @@ impl Player {
         widget.append(&idle);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 7);
+        content.set_widget_name("music-home-player-content");
         content.set_valign(gtk::Align::Center);
         content.set_vexpand(true);
         super::super::super::margins(&content, 16);
