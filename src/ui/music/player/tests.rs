@@ -4001,10 +4001,14 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     assert!(!this.widgets.repeat.is_sensitive());
     let queue_action = ui.window.lookup_action("music-queue").unwrap();
     let queue_tab = super::super::design_tests::named_widget(&ui.window, "music-now-playing-queue");
+    let presentation = super::super::design_tests::named_widget(&ui.window, "music-now-playing")
+        .parent()
+        .and_downcast::<gtk::Stack>()
+        .expect("Now Playing presentation stack");
     assert!(!this.widgets.queue.is_visible());
     assert!(!queue_action.is_enabled());
     native_click(&ui.window, &this.widgets.current_art_button);
-    pump_until(|| this.now_playing.is_active());
+    pump_until(|| this.now_playing.is_active() && !presentation.is_transition_running());
     assert!(!queue_tab.is_visible());
     assert_eq!(this.effective_panel_mode(), PanelMode::Closed);
     assert!(
@@ -4200,6 +4204,13 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     }
     let home_serial = this.music_serial();
     let home_sessions = fixture.counts.lock().unwrap().wave_sessions;
+    // GTK maps the workspace during the closing animation while the outgoing
+    // player can still intercept native input over the navigation buttons.
+    pump_until(|| {
+        !this.now_playing.is_active()
+            && !presentation.is_transition_running()
+            && this.widgets.nav_liked.is_mapped()
+    });
     native_click(&ui.window, &this.widgets.nav_liked);
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
     native_click(&ui.window, &this.widgets.nav_wave);
@@ -4383,7 +4394,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     native_click(&ui.window, &this.widgets.queue);
     pump_until(|| this.panel_mode.get() == PanelMode::Queue);
     native_click(&ui.window, &this.widgets.current_art_button);
-    pump_until(|| queue_tab.is_mapped());
+    pump_until(|| queue_tab.is_mapped() && !presentation.is_transition_running());
     native_click(&ui.window, &queue_tab);
     pump_until(|| {
         this.effective_panel_mode() == PanelMode::Queue && this.widgets.queue_rows.is_mapped()
