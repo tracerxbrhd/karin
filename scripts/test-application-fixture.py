@@ -757,6 +757,10 @@ try:
     widget("LRCLIB", "label")
     capture("04-lrc-after-natural-transition")
     exercise_system_preferences()
+    # Keep the short fixture track from reaching EOS while its Info menu is open.
+    # A real track change correctly closes that menu and switches its selection.
+    assert media_snapshot()["occurrence"] == playing["occurrence"]
+    playerctl("position", "0")
     # The current occurrence's ordinary Info menu must bind the same player.
     info = wait(
         lambda: next(
