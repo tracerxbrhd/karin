@@ -104,10 +104,14 @@ impl TrackMotion {
     }
 
     pub(super) fn reset(&self) {
+        self.stop_animation();
+        self.clear_frame();
+    }
+
+    fn stop_animation(&self) {
         if let Some(animation) = self.imp().animation.take() {
             animation.pause();
         }
-        self.clear_frame();
     }
 
     pub(super) fn drag(&self, dx: f64) {
@@ -181,6 +185,7 @@ impl TrackMotion {
     }
 
     fn animate(&self, duration: u32, frame: impl Fn(&Self, f32) + 'static) {
+        self.stop_animation();
         let weak = self.downgrade();
         let target = adw::CallbackAnimationTarget::new(move |progress| {
             if let Some(surface) = weak.upgrade() {

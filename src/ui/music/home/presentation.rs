@@ -3,6 +3,7 @@
 
 use super::track_motion::TrackMotion;
 use super::*;
+use crate::queue::OccurrenceId;
 
 #[derive(Clone)]
 pub(in crate::ui::music) struct Player {
@@ -13,6 +14,7 @@ pub(in crate::ui::music) struct Player {
     title: gtk::Label,
     artist: gtk::Label,
     motion: TrackMotion,
+    waiting_swipe: Rc<RefCell<Option<OccurrenceId>>>,
     cover: Rc<RefCell<Option<CoverArt>>>,
 }
 
@@ -88,6 +90,7 @@ impl Player {
             title,
             artist,
             motion,
+            waiting_swipe: Rc::default(),
             cover: Rc::default(),
         }
     }
@@ -135,9 +138,11 @@ impl Player {
         let claimed = Rc::new(Cell::new(false));
         let open = self.open.downgrade();
         let motion = self.motion.downgrade();
+        let waiting_swipe = self.waiting_swipe.clone();
         let started = Rc::clone(&claimed);
         gesture.connect_drag_begin(move |gesture, _, _| {
             started.set(false);
+            waiting_swipe.take();
             if open.upgrade().is_none_or(|button| !button.is_mapped()) {
                 gesture.set_state(gtk::EventSequenceState::Denied);
             } else if let Some(motion) = motion.upgrade() {
@@ -184,7 +189,9 @@ impl Player {
         });
         let drag = gesture.downgrade();
         let motion = self.motion.downgrade();
+        let waiting_swipe = self.waiting_swipe.clone();
         self.open.connect_unmap(move |_| {
+            waiting_swipe.take();
             if let Some(gesture) = drag.upgrade() {
                 gesture.reset();
             }
@@ -308,8 +315,26 @@ impl Controller {
             }
             let before = this.model.borrow().queue.current_occurrence_id().cloned();
             this.skip_music(forward, false);
-            before.as_ref() != this.model.borrow().queue.current_occurrence_id()
+            let changed = before.as_ref() != this.model.borrow().queue.current_occurrence_id();
+            if forward && !changed && this.radio_status().phase == RadioPhase::LoadingNext {
+                this.widgets.home_player.waiting_swipe.replace(before);
+            }
+            changed
         });
+    }
+
+    pub(in crate::ui::music) fn advance_waiting_wave(self: &Rc<Self>, eos: bool) {
+        let player = &self.widgets.home_player;
+        let swipe = player.waiting_swipe.take();
+        let previous = self.model.borrow().queue.current_occurrence_id().cloned();
+        if swipe.is_some() && swipe == previous && player.open.is_mapped() {
+            player.motion.release(Some(true), |_| {
+                self.skip_music(true, eos);
+                previous.as_ref() != self.model.borrow().queue.current_occurrence_id()
+            });
+        } else {
+            self.skip_music(true, eos);
+        }
     }
 }
 
@@ -399,8 +424,7 @@ mod tests {
         let y = ((f64::from(bounds.y() + 20.0) + dy) * scale).round() as i32;
         let x_string = x.to_string();
         let y = y.to_string();
-        for (index, forward) in [true, false].into_iter().enumerate() {
-            let step = if forward { -64 } else { 64 } * window.scale_factor();
+        let drag = |step: i32| {
             input(&[
                 "mousemove",
                 "--window",
@@ -412,9 +436,12 @@ mod tests {
                 "mousemove",
                 "--window",
                 id,
-                &(x + step).to_string(),
+                &(x + step * window.scale_factor()).to_string(),
                 &y,
             ]);
+        };
+        for (index, forward) in [true, false].into_iter().enumerate() {
+            drag(if forward { -64 } else { 64 });
             pump_until(|| player.motion.offset().abs() > 30.0);
             assert_eq!(player.motion.offset().is_sign_negative(), forward);
             assert_eq!(events.borrow().len(), index);
@@ -424,12 +451,19 @@ mod tests {
             pump_until(|| player.motion.offset() == 0.0);
         }
         settings.set_gtk_enable_animations(false);
-        input(&["mousemove", "--window", id, &x_string, &y, "click", "1"]);
+        drag(-64);
+        input(&["mouseup", "1"]);
         pump_until(|| events.borrow().len() >= 3);
+        assert_eq!(player.motion.offset(), 0.0);
+        input(&["mousemove", "--window", id, &x_string, &y, "click", "1"]);
+        pump_until(|| events.borrow().len() >= 4);
         assert!(player.open.grab_focus());
         input(&["windowfocus", "--sync", id, "key", "space"]);
-        pump_until(|| events.borrow().len() >= 4);
-        assert_eq!(*events.borrow(), [Some(true), Some(false), None, None]);
+        pump_until(|| events.borrow().len() >= 5);
+        assert_eq!(
+            *events.borrow(),
+            [Some(true), Some(false), Some(true), None, None]
+        );
         assert_eq!(player.motion.offset(), 0.0);
         window.close();
     }

@@ -1199,7 +1199,7 @@ impl Controller {
         };
         self.render_queue();
         if let Some(eos) = waiting {
-            self.skip_music(true, eos);
+            self.advance_waiting_wave(eos);
         }
     }
 }
