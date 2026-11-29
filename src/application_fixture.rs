@@ -184,10 +184,10 @@ fn original_mp3() -> Result<Vec<u8>, &'static str> {
     Ok(media)
 }
 fn track(id: &str) -> Value {
-    let title = if id == "46" {
-        "Original river song"
-    } else {
-        "Original lantern song"
+    let title = match id {
+        "46" => "Original river song",
+        "48" => "Original Wave song",
+        _ => "Original lantern song",
     };
     json!({
         "id": id,
@@ -288,6 +288,60 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             }]})
         }
         "/users/1234/likes/playlists" => json!({"result":[]}),
+        "/rotor/wave/settings" => {
+            if method != "GET" || url.query() != Some("seeds=user%3Aonyourwave") {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            }
+            eprintln!("Karin executable fixture: request=home-wave-settings");
+            json!({"result": {"settingRestrictions": {
+                "diversity": {"type":"enum","possibleValues":[
+                    {"name":"Любое","value":"default","serializedSeed":"settingDiversity:default","unspecified":true},
+                    {"name":"Незнакомое","value":"discover","serializedSeed":"settingDiversity:discover"}
+                ]}
+            }}})
+        }
+        "/rotor/session/new" => {
+            let expected = json!({
+                "seeds": ["user:onyourwave", "settingDiversity:discover"],
+                "includeTracksInResponse": true,
+                "includeWaveModel": true
+            });
+            if method != "POST" || serde_json::from_slice::<Value>(&body).ok() != Some(expected) {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            }
+            eprintln!(
+                "Karin executable fixture: request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
+            );
+            json!({"result": {
+                "radioSessionId": "original-home-wave",
+                "batchId": "original-home-wave-initial",
+                "acceptedSeeds": [
+                    {"type":"user","tag":"onyourwave"},
+                    {"type":"settingDiversity","tag":"discover"}
+                ],
+                "sequence": [{"type":"track","track":{"id":48}}]
+            }})
+        }
+        "/rotor/session/original-home-wave/tracks" if method == "POST" => {
+            json!({"result": {
+                "batchId": "original-home-wave-next",
+                "sequence": [{"type":"track","track":{"id":47}}]
+            }})
+        }
+        "/rotor/session/original-home-wave/feedback" if method == "POST" => {
+            let Some(request) = serde_json::from_slice::<Value>(&body).ok() else {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            };
+            let event = &request["event"];
+            match event["type"].as_str() {
+                Some("trackStarted") if event["trackId"] == "48" => {
+                    eprintln!("Karin executable fixture: event=home-wave-track-started");
+                }
+                Some("radioStarted" | "trackStarted" | "trackFinished" | "skip") => {}
+                _ => return reply(&mut stream, 400, "application/json", b"{}"),
+            }
+            json!({"result":"accepted"})
+        }
         "/landing3" => {
             assert!(
                 url.query_pairs()

@@ -311,6 +311,12 @@ def log_contains(value):
     return value in application_log.read_text(errors="replace")
 
 
+def audio_requests():
+    return application_log.read_text(errors="replace").count(
+        "request=original-audio credential-free=true"
+    )
+
+
 def current_info_menu():
     # Row menus intentionally share this visible action label. Start at the
     # current Info heading and take its closest owning pane, never the window.
@@ -602,16 +608,37 @@ try:
     assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
     key("alt+Left")
     wait(lambda: not find("Original river song", "label"), "back from the startup track")
-    recommendation = widget("First Home recommendation", "button")
-    widget("Second Home recommendation", "button")
-    widget("Home recommendation playlist", "button")
+    widget("Моя волна", "button")
+    widget("Варианты «Моей волны»", "label")
+    preset = widget("Незнакомое", "button")
+    assert log_contains("request=home-wave-settings")
+    assert not log_contains("request=home-wave-session"), "Home started a station on arrival"
+    assert not find("First Home recommendation", "button")
+    assert not find("Home recommendation playlist", "button")
     assert not find("Продолжить слушать") and not find("Сценарии Волны")
     capture("00-startup")
-    click(recommendation)
-    widget("Original river song", "label")
-    assert media_property("PlaybackStatus") == "Stopped"
-    key("alt+Left")
-    widget("First Home recommendation", "button")
+    requests_before_wave = audio_requests()
+    click(preset)
+    wait(
+        lambda: log_contains(
+            "request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
+        ),
+        "advertised Home preset sent its exact Wave seed",
+    )
+    wait(lambda: audio_requests() > requests_before_wave, "tuned Wave requested audio")
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original Wave song"
+        and media_property("Position") > 0,
+        "tuned Wave audio advances through the ordinary player",
+    )
+    wait(
+        lambda: log_contains("event=home-wave-track-started"),
+        "tuned Wave reported the actual track start",
+    )
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "tuned Wave stopped")
+    widget("Незнакомое", "button")
     exercise_catalog_links()
     # Release metadata must reach the actual native About dialog, not just CLI.
     click(widget("Меню приложения"))
@@ -650,10 +677,11 @@ try:
     # The actual library has arrived from the authenticated loopback request.
     row = track_row("Original river song", "liked page")
     capture("01-library")
+    requests_before_liked = audio_requests()
     click(row)
     wait(
-        lambda: log_contains("request=original-audio credential-free=true"),
-        "real GStreamer source request",
+        lambda: audio_requests() > requests_before_liked,
+        "real GStreamer source request for the liked track",
     )
     wait(lambda: media_property("PlaybackStatus") == "Playing", "MPRIS confirms playback")
     playing = media_snapshot()
@@ -923,6 +951,8 @@ try:
         preferences_preserve_playback=True,
         user_events="native AT-SPI Click + XTest input",
         original_local_audio=True,
+        home_wave_preset_seed="settingDiversity:discover",
+        home_wave_preset_audio_played_and_stopped=True,
         yandex_text_then_explicit_consent_then_lrclib=True,
         search_uses_music_service_fixture=True,
         real_account=False,
