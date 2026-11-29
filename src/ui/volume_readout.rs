@@ -6,6 +6,7 @@ use gtk::{glib, prelude::*};
 
 pub(super) struct VolumeControl {
     pub widget: gtk::Overlay,
+    #[cfg(test)]
     pub menu: gtk::MenuButton,
     pub scale: gtk::Scale,
 }
@@ -107,6 +108,7 @@ pub(super) fn control(name: &str, initial_value: f64) -> VolumeControl {
 
     VolumeControl {
         widget,
+        #[cfg(test)]
         menu,
         scale,
     }

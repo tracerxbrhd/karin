@@ -195,6 +195,7 @@ struct Widgets {
     lyrics: gtk::ToggleButton,
     progress: gtk::Scale,
     volume: gtk::Scale,
+    #[cfg(test)]
     volume_menu: gtk::MenuButton,
     previous: gtk::Button,
     next: gtk::Button,
@@ -657,6 +658,7 @@ impl MusicPane {
             repeat,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
         } = player_bar::PlayerBarParts::new();
 
@@ -744,6 +746,7 @@ impl MusicPane {
             lyrics,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
             previous,
             next,

@@ -30,6 +30,7 @@ pub(super) struct PlayerBarParts {
     pub repeat: gtk::Button,
     pub progress: gtk::Scale,
     pub volume: gtk::Scale,
+    #[cfg(test)]
     pub volume_menu: gtk::MenuButton,
 }
 
@@ -259,6 +260,7 @@ impl PlayerBarParts {
 
         let volume = crate::ui::volume_readout::control("music-volume", 0.7);
         utilities.append(&volume.widget);
+        #[cfg(test)]
         let volume_menu = volume.menu;
         let volume = volume.scale;
         columns.attach(&utilities, 2, 0, 1, 1);
@@ -394,6 +396,7 @@ impl PlayerBarParts {
             repeat,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
         }
     }
