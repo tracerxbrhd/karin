@@ -145,6 +145,8 @@ impl UiStyle {
     }
 }
 
+pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
@@ -165,6 +167,7 @@ pub struct Preferences {
     pub discord_presence: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_tray: bool,
+    pub volume_percent: u8,
 }
 
 impl Default for Preferences {
@@ -180,14 +183,16 @@ impl Default for Preferences {
             lyrics_external_auto: false,
             discord_presence: true,
             close_to_tray: false,
+            volume_percent: DEFAULT_VOLUME_PERCENT,
         }
     }
 }
 
 impl Preferences {
-    /// Choices are valid by construction; retain the owner's validation boundary
-    /// so preference admission stays explicit before applying or saving a change.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.volume_percent > 100 {
+            return Err(SettingsError::InvalidPreferences);
+        }
         Ok(())
     }
 }
@@ -285,6 +290,7 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                 lyrics_external_auto: false,
                 discord_presence: false,
                 close_to_tray: false,
+                volume_percent: DEFAULT_VOLUME_PERCENT,
             })
         }
         2 | FORMAT_VERSION => {
@@ -321,6 +327,12 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                     .unwrap_or(false);
                 object.insert(key.into(), serde_json::Value::Bool(enabled));
             }
+            let volume = object
+                .remove("volume_percent")
+                .and_then(|value| value.as_u64())
+                .filter(|volume| *volume <= 100)
+                .unwrap_or(u64::from(DEFAULT_VOLUME_PERCENT));
+            object.insert("volume_percent".into(), volume.into());
             serde_json::from_value(serde_json::Value::Object(object)).ok()
         }
         _ => None,
@@ -493,6 +505,7 @@ impl SettingsStore {
         preferences: &Preferences,
         ticket: &SaveTicket,
     ) -> Result<bool, SettingsError> {
+        preferences.validate()?;
         let bytes = serde_json::to_vec_pretty(&Envelope {
             version: FORMAT_VERSION,
             preferences: preferences.clone(),

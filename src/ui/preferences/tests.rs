@@ -84,6 +84,7 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
         lyrics_external_auto: true,
         discord_presence: true,
         close_to_tray: false,
+        volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
     };
     let state = State {
         values: RefCell::new(values.clone()),

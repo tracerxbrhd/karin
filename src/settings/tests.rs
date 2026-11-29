@@ -58,6 +58,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         lyrics_external_auto: true,
         discord_presence: false,
         close_to_tray: true,
+        volume_percent: 37,
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -67,6 +68,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
     assert_eq!(saved["preferences"]["discord_presence"], false);
     assert_eq!(saved["preferences"]["close_to_tray"], true);
+    assert_eq!(saved["preferences"]["volume_percent"], 37);
     let file = std::fs::metadata(fixture.file()).unwrap();
     let directory = std::fs::metadata(fixture.file().parent().unwrap()).unwrap();
     assert_eq!(file.permissions().mode() & 0o7777, 0o600);
@@ -155,6 +157,20 @@ fn omitted_new_preferences_use_safe_defaults_without_accepting_unknown_fields() 
     assert!(!loaded.preferences.discord_presence);
     assert!(!loaded.preferences.close_to_tray);
     assert_eq!(loaded.preferences.cache_limit, CacheLimit::GiB2);
+    assert_eq!(loaded.preferences.volume_percent, DEFAULT_VOLUME_PERCENT);
+
+    fixture.replace(br#"{"version":3,"preferences":{"appearance":"light","volume_percent":101}}"#);
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.status, LoadStatus::Loaded);
+    assert_eq!(loaded.preferences.appearance, Appearance::Light);
+    assert_eq!(loaded.preferences.volume_percent, DEFAULT_VOLUME_PERCENT);
+    assert_eq!(
+        store.save(&Preferences {
+            volume_percent: 101,
+            ..Preferences::default()
+        }),
+        Err(SettingsError::InvalidPreferences)
+    );
 }
 
 #[test]
@@ -230,6 +246,7 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     lyrics_external_auto: false,
                     discord_presence: false,
                     close_to_tray: false,
+                    volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -262,6 +279,7 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         lyrics_external_auto: !private_choices,
                         discord_presence: false,
                         close_to_tray: false,
+                        volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -308,6 +326,7 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         lyrics_external_auto: true,
         discord_presence: true,
         close_to_tray: false,
+        volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
     };
     store.save(&expected).unwrap();
     for style in [
@@ -357,6 +376,7 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 lyrics_external_auto: true,
                 discord_presence: true,
                 close_to_tray: false,
+                volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);
