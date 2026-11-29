@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg"
+  width="24" height="24" viewBox="0 0 24 24"
+  fill="none" stroke="currentColor" stroke-width="2"
+  stroke-linecap="round" stroke-linejoin="round">
+  <path class="transparent-fill foreground-stroke" d="M13.9 3.6A8.6 8.6 0 1 0 20 14.1c-4.9 2-9.8-2.1-8.6-7.3a6.7 6.7 0 0 1 2.5-3.2z" />
+  <path class="transparent-fill foreground-stroke" d="M18.5 4.7v4m-2-2h4" />
+</svg>
