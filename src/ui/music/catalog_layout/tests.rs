@@ -362,10 +362,12 @@ fn native_catalog_native_music_layout() {
     this.set_info_open(false);
     this.render_collection_overview();
     assert_eq!(
-        children(&this.widgets.home_signedin)
-            .into_iter()
-            .map(|child| child.widget_name())
-            .collect::<Vec<_>>(),
+        std::iter::successors(
+            this.widgets.home_signedin.first_child(),
+            WidgetExt::next_sibling,
+        )
+        .map(|child| child.widget_name())
+        .collect::<Vec<_>>(),
         ["music-home-player", "music-home-recommendations"]
     );
     assert!(!this.widgets.home_wave.widget.is_mapped());

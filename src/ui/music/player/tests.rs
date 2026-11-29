@@ -180,6 +180,7 @@ fn serve(
     let api = matches!(
         url.path(),
         "/account/status"
+            | "/landing3"
             | "/search"
             | "/tracks"
             | "/users/1234/likes/tracks"
