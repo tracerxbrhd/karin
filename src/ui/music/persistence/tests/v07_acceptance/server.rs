@@ -27,12 +27,14 @@ pub(super) struct Mode {
     pub visibility: String,
     pub revision: u64,
     pub entries: Vec<(String, String)>,
+    pub hold_account: Option<PathBuf>,
     pub hold_restore: Option<PathBuf>,
     pub restore_http_retry: Option<PathBuf>,
 }
 impl Default for Mode {
     fn default() -> Self {
         Self {
+            hold_account: None,
             hold_restore: None,
             restore_http_retry: None,
             account: 1234,
@@ -229,6 +231,19 @@ fn serve(
     let response = match path {
         "/account/status" => {
             counts.lock().unwrap().account += 1;
+            if let Some(directory) = current.hold_account.take() {
+                drop(current);
+                fs::write(directory.join("account-blocked"), b"waiting").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while !directory.join("account-release").exists() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "local account response gate exceeded eight seconds"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                current = mode.lock().unwrap();
+            }
             json!({"result":{"account":{"uid":current.account,"displayName":"Synthetic restart account"}}})
         }
         path if path.ends_with("/likes/tracks") => {

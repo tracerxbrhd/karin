@@ -209,6 +209,18 @@ fn native_v07_playback_restore_playlist_appearance_process_restart() {
     prepare_profile(&partial);
     reports.push(run(&partial, "partial-seed"));
     reports.push(run(&partial, "partial-restart"));
+
+    let playing = directory.0.join("playing");
+    prepare_profile(&playing);
+    reports.push(run(&playing, "playing-seed"));
+    let before = server.counts();
+    server.mode.lock().unwrap().hold_account = Some(playing.clone());
+    reports.push(run(&playing, "playing-restart"));
+    let after = server.counts();
+    assert_eq!(after.offers, before.offers + 1);
+    assert_eq!(after.media_gets, before.media_gets);
+    assert_eq!(after.descriptors, before.descriptors);
+    assert_eq!(after.heads, before.heads);
     assert!(
         started.elapsed() < Duration::from_secs(240),
         "normal-app acceptance stays bounded"
@@ -334,7 +346,10 @@ fn run_phase(
     } else {
         assert_eq!(after.account, before.account + 1);
     }
-    if !matches!(phase, "seed" | "restart" | "partial-seed" | "fast-close") {
+    if !matches!(
+        phase,
+        "seed" | "restart" | "partial-seed" | "fast-close" | "playing-seed" | "playing-restart"
+    ) {
         assert_eq!(
             (after.offers, after.descriptors, after.media_gets),
             (before.offers, before.descriptors, before.media_gets)
@@ -393,7 +408,7 @@ fn child(input: &Input, phase: &str) {
     gtk::init().unwrap();
     adw::init().unwrap();
     let settings = SettingsStore::for_application().unwrap();
-    if matches!(phase, "seed" | "partial-seed") {
+    if matches!(phase, "seed" | "partial-seed" | "playing-seed") {
         settings.save(&Preferences::default()).unwrap();
     }
     let root = glib::user_cache_dir().join(crate::config::APP_ID);
@@ -438,8 +453,19 @@ fn child(input: &Input, phase: &str) {
     );
     ui.window.set_title(Some(TITLE));
     ui.window.set_default_size(1000, 900);
-    ui.window.present();
     let this = &ui.music.controller;
+    this.set_fixture_resolver(StreamResolver::for_test(
+        &input.origin,
+        &input.origin,
+        &input.origin,
+    ));
+    ui.window.present();
+    if phase == "playing-restart" {
+        pump_until(|| input.directory.join("account-blocked").exists());
+        assert!(!this.model.borrow().account_valid);
+        assert_no_startup_playback(this, input);
+        fs::write(input.directory.join("account-release"), b"released").unwrap();
+    }
     if phase == "late-logout" {
         pump_until(|| {
             this.model.borrow().account_valid && input.directory.join("restore-blocked").exists()
@@ -458,42 +484,94 @@ fn child(input: &Input, phase: &str) {
                 && this.playback_storage_idle_for_test()
         });
     }
-    this.set_fixture_resolver(StreamResolver::for_test(
-        &input.origin,
-        &input.origin,
-        &input.origin,
-    ));
-    assert!(
-        this.music_snapshot().is_none(),
-        "startup must not construct a GStreamer source"
-    );
-    assert!(
-        !this.music_requested(),
-        "startup must not request a resolver"
-    );
-    assert!(this.radio_idle_for_test());
-    assert!(this.wave_session_for_test().is_none());
-    let startup = remote_counts(input);
-    assert_eq!(
-        (
-            startup.offers,
-            startup.descriptors,
-            startup.heads,
-            startup.media_gets
-        ),
-        (
-            input.before.offers,
-            input.before.descriptors,
-            input.before.heads,
-            input.before.media_gets
-        ),
-        "validated startup must not resolve, probe or play media before explicit Play"
-    );
+    if phase != "playing-restart" {
+        assert_no_startup_playback(this, input);
+    }
     let mut source = None;
     let mut actual_seek = false;
     let mut position_ms = 0;
     let mut restored_items = this.model.borrow().queue.items().len();
     match phase {
+        "playing-seed" => {
+            assert_eq!(restored_items, 0);
+            this.open_playlist(playlist(false), 0);
+            pump_until(|| {
+                named_all(this.widgets.detail.upcast_ref(), "music-track-row").len() == 4
+            });
+            let rows = named_all(this.widgets.detail.upcast_ref(), "music-track-row");
+            click(&ui.window, &rows[2]);
+            wait_source(this, PlaybackSourceKind::RemoteHttps);
+            wait_publication(this, input);
+            change_playing_volume(&ui.window, this, 70, 67);
+
+            let seek = Duration::from_millis(4200);
+            pump_until(|| {
+                this.music_snapshot()
+                    .is_some_and(|snapshot| snapshot.seekable)
+            });
+            this.seek_music(seek);
+            pump_until(|| {
+                this.music_snapshot().is_some_and(|snapshot| {
+                    snapshot.seek_serial > 0
+                        && snapshot.seek_position == Some(seek)
+                        && snapshot.state == PlaybackState::Playing
+                        && snapshot.position.is_some_and(|position| position >= seek)
+                })
+            });
+            position_ms = this
+                .music_snapshot()
+                .unwrap()
+                .position
+                .unwrap()
+                .as_millis()
+                .try_into()
+                .unwrap();
+            let expected = Expected {
+                queue: QueueState::capture(this),
+                position_ms,
+            };
+            assert_eq!(expected.queue.current, Some(2));
+            restored_items = expected.queue.ids.len();
+            actual_seek = true;
+            source = Some("remote-https".into());
+            fs::write(
+                input.directory.join("expected.json"),
+                serde_json::to_vec(&expected).unwrap(),
+            )
+            .unwrap();
+        }
+        "playing-restart" => {
+            let expected: Expected =
+                serde_json::from_slice(&fs::read(input.directory.join("expected.json")).unwrap())
+                    .unwrap();
+            wait_source(this, PlaybackSourceKind::CachedFile);
+            pump_until(|| {
+                this.music_snapshot().is_some_and(|snapshot| {
+                    snapshot.seek_serial > 0
+                        && snapshot.seek_position.is_some_and(|position| {
+                            position
+                                .as_millis()
+                                .abs_diff(u128::from(expected.position_ms))
+                                < 500
+                        })
+                })
+            });
+            let mut saved_queue = expected.queue;
+            saved_queue.partial = true;
+            assert_eq!(QueueState::capture(this), saved_queue);
+            position_ms = this
+                .music_snapshot()
+                .unwrap()
+                .seek_position
+                .unwrap()
+                .as_millis()
+                .try_into()
+                .unwrap();
+            actual_seek = true;
+            source = Some("cached-file".into());
+            restored_items = saved_queue.ids.len();
+            change_playing_volume(&ui.window, this, 67, 67);
+        }
         "seed" | "partial-seed" => {
             assert_eq!(restored_items, 0);
             this.open_playlist(playlist(phase == "partial-seed"), 0);
@@ -931,7 +1009,11 @@ fn child(input: &Input, phase: &str) {
         _ => panic!("unknown application phase"),
     }
     let stopped = this.music_cleanup_observer_for_test();
-    this.close();
+    if matches!(phase, "playing-seed" | "playing-restart") {
+        assert_eq!(this.music_snapshot().unwrap().state, PlaybackState::Playing);
+    } else {
+        this.close();
+    }
     if phase == "fast-close" {
         backend.release_save();
     }
@@ -946,7 +1028,10 @@ fn child(input: &Input, phase: &str) {
                 .load(Ordering::Acquire)
                 == 0
     });
-    if matches!(phase, "seed" | "partial-seed" | "fast-close") {
+    if matches!(
+        phase,
+        "seed" | "partial-seed" | "fast-close" | "playing-seed"
+    ) {
         check_snapshot(input);
     }
     if matches!(phase, "manual-login" | "fast-close") {
@@ -965,6 +1050,66 @@ fn child(input: &Input, phase: &str) {
         .unwrap(),
     )
     .unwrap();
+}
+
+fn assert_no_startup_playback(this: &Controller, input: &Input) {
+    assert!(
+        this.music_snapshot().is_none(),
+        "startup must not construct a GStreamer source"
+    );
+    assert!(
+        !this.music_requested(),
+        "startup must not request a resolver"
+    );
+    assert!(this.radio_idle_for_test());
+    assert!(this.wave_session_for_test().is_none());
+    let startup = remote_counts(input);
+    assert_eq!(
+        (
+            startup.offers,
+            startup.descriptors,
+            startup.heads,
+            startup.media_gets
+        ),
+        (
+            input.before.offers,
+            input.before.descriptors,
+            input.before.heads,
+            input.before.media_gets
+        ),
+        "startup awaiting user Play or account validation must not resolve, probe or play media before authorization to play"
+    );
+}
+
+fn change_playing_volume(
+    window: &adw::ApplicationWindow,
+    this: &Controller,
+    before: u8,
+    after: u8,
+) {
+    let menu = named(window, "music-volume-menu")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    click(window, &menu);
+    let popover = menu.popover().unwrap();
+    pump_until(|| popover.is_mapped());
+    let scale = named(&popover, "music-volume")
+        .downcast::<gtk::Scale>()
+        .unwrap();
+    let percent = || (scale.value() * 100.0).round() as u8;
+    assert_eq!(percent(), before);
+    if before != after {
+        assert!(scale.grab_focus());
+        for value in (after..before).rev() {
+            key("Left");
+            pump_until(|| percent() == value);
+        }
+    }
+    pump_until(|| this.system_media_available());
+    let value = property("Volume").get::<f64>().unwrap();
+    assert!((value - f64::from(after) / 100.0).abs() < 0.001);
+    key("Escape");
+    pump_until(|| !popover.is_mapped());
 }
 
 fn playlist(partial: bool) -> Playlist {
