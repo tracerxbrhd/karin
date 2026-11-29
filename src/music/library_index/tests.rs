@@ -120,6 +120,7 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
                     .next()
                     .unwrap();
                 let reply = match path {
+                    "/landing3" if native && header.starts_with("GET ") => json!({"result":{"blocks":[]}}),
                     "/account/status" => json!({"result":{"account":{"uid":1234,"displayName":"Synthetic index account"}}}),
                     "/users/1234/dislikes/tracks" => json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}}),
                     "/users/1234/likes/tracks" | "/users/1234/playlists/7" => {

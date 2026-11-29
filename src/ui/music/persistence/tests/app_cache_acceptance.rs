@@ -97,9 +97,11 @@ impl OriginalServer {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // The 11 process phases can each request Home
+                            // recommendations in addition to cache traffic.
                             assert!(
-                                children.len() < 128,
-                                "bounded original-source request count"
+                                children.len() < 128 + 11,
+                                "bounded original-source and Home request count"
                             );
                             let counts = counts.clone();
                             let deny = deny.clone();
