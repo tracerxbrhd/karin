@@ -4192,6 +4192,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     this.widgets.home_player.play.connect_clicked(move |_| {
         observed_clicks.set(observed_clicks.get() + 1);
     });
+    pump_until(|| inline_transport_target_ready(&ui, this.widgets.home_player.play.upcast_ref()));
     assert_inline_transport_target(&ui, this.widgets.home_player.play.upcast_ref());
     native_click(&ui.window, &this.widgets.home_player.play);
     pump_until(|| hero_clicks.get() == 1);

@@ -108,6 +108,16 @@ impl Rail {
                 right.set_visible(looping);
                 back.set_sensitive(looping);
                 forward.set_sensitive(looping);
+                // This signal runs during viewport allocation. Reallocate the
+                // strip after GTK finishes that pass so the mirrors get space.
+                if let Some(track) = center.parent() {
+                    let track = track.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(track) = track.upgrade() {
+                            track.queue_resize();
+                        }
+                    });
+                }
             }
             if !looping {
                 period.set(0.0);

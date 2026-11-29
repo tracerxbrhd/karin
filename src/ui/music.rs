@@ -2281,28 +2281,44 @@ mod tests {
             for (index, (prefix, status, body, delayed)) in responses.into_iter().enumerate() {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            thread::sleep(Duration::from_millis(5))
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && Instant::now() < deadline =>
+                            {
+                                thread::sleep(Duration::from_millis(5))
+                            }
+                            Err(error) => panic!("validation fixture request missing: {error}"),
                         }
-                        Err(error) => panic!("validation fixture request missing: {error}"),
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                        request.push(byte[0]);
+                        assert!(request.len() < 32 * 1024);
                     }
+                    let request = String::from_utf8(request).unwrap();
+                    if request.starts_with("GET /landing3?") {
+                        assert!(request.contains("authorization: OAuth synthetic-ui-token"));
+                        let body = empty_secondary_catalog_response("/landing3")
+                            .unwrap()
+                            .to_string();
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        continue;
+                    }
+                    assert!(request.starts_with(prefix));
+                    break stream;
                 };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut byte = [0];
-                while !request.ends_with(b"\r\n\r\n") {
-                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
-                    request.push(byte[0]);
-                    assert!(request.len() < 32 * 1024);
-                }
-                assert!(String::from_utf8(request).unwrap().starts_with(prefix));
                 server_requested.store(index + 1, Ordering::Release);
                 if delayed {
                     wait_for_release
