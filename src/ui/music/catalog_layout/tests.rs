@@ -268,7 +268,8 @@ fn assert_collection_preview(window: &adw::ApplicationWindow, this: &Rc<Controll
     settings.set_gtk_enable_animations(false);
     capture_native("native-collection-preview-compact");
 
-    // The second visible column still starts the exact original occurrence.
+    // Start from the second preview column before the full feed exists.
+    this.clear_track_feeds();
     let play = preview
         .iter()
         .find(|widget| widget.widget_name() == "music-track-play")
@@ -276,12 +277,64 @@ fn assert_collection_preview(window: &adw::ApplicationWindow, this: &Rc<Controll
     input(play, true);
     pump_until(|| {
         this.model.borrow().queue.context().is_some_and(|context| {
-            context.source_kind() == ContextKind::LikedTracks && context.current_index() == 4
+            context.source_kind() == ContextKind::LikedTracks
+                && context.source_id().is_none()
+                && context.current_index() == 4
         })
     });
+    assert!(row.has_css_class("music-current"));
     input(&left, true);
     pump_until(|| adjustment.value() <= 1.0);
     assert!(!left.is_sensitive() && right.is_sensitive());
+
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    input(&named("music-collection-open-liked"), true);
+    pump_until(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("library")
+            && this.widgets.library_rows.row_at_index(4).is_some()
+    });
+    assert!(
+        this.widgets
+            .library_rows
+            .row_at_index(4)
+            .unwrap()
+            .has_css_class("music-current")
+    );
+    assert!(
+        !this
+            .widgets
+            .library_rows
+            .row_at_index(3)
+            .unwrap()
+            .has_css_class("music-current")
+    );
+    assert_eq!(
+        this.model.borrow().queue.current_occurrence_id(),
+        occurrence.as_ref()
+    );
+
+    let first = this.widgets.library_rows.row_at_index(0).unwrap();
+    let full_play = children(&first)
+        .into_iter()
+        .find(|widget| widget.widget_name() == "music-track-play")
+        .unwrap();
+    wait_for_layout(window, &full_play);
+    input(&full_play, true);
+    pump_until(|| first.has_css_class("music-current"));
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-collection", None).unwrap();
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
+    assert!(
+        columns[0]
+            .row_at_index(0)
+            .unwrap()
+            .has_css_class("music-current")
+    );
+    assert!(!row.has_css_class("music-current"));
+    assert_eq!(
+        this.model.borrow().queue.current_occurrence_id(),
+        occurrence.as_ref()
+    );
 }
 
 #[test]

@@ -202,16 +202,24 @@ impl LoadedTracks {
             .find(|index| self.items[*index].available)
     }
     pub(super) fn matches_current(&self, index: usize, current: &PlaybackContext) -> bool {
-        self.filter.rank(index).is_some()
-            && current.source_kind() == self.kind
-            && current.source_id() == Some(self.source_key.as_str())
-            && current.source_position(current.current_index())
-                == self.positions.get(index).copied()
-            && self.items.get(index).map(|track| track.id.as_str())
-                == current
-                    .items()
-                    .get(current.current_index())
-                    .map(|track| track.id.as_str())
+        if self.filter.rank(index).is_none()
+            || current.source_kind() != self.kind
+            || current.source_position(current.current_index())
+                != self.positions.get(index).copied()
+            || self.items[index].id != current.items()[current.current_index()].id
+        {
+            return false;
+        }
+        current.source_id() == Some(self.source_key.as_str())
+            // Playback started from the preview before this feed existed.
+            || (self.kind == ContextKind::LikedTracks
+                && current.source_id().is_none()
+                && liked_projections_agree(current, |position| {
+                    self.positions
+                        .binary_search(&position)
+                        .ok()
+                        .map(|index| &self.items[index])
+                }))
     }
     pub(super) fn context(&self, index: usize) -> Option<PlaybackContext> {
         let rank = self.filter.rank(index)?;
@@ -259,6 +267,31 @@ impl LoadedTracks {
         contexts.insert(start, context.clone());
         context.with_current_index(rank - start)
     }
+}
+
+pub(super) fn liked_preview_matches_current(
+    preview: &[Track],
+    index: usize,
+    current: &PlaybackContext,
+) -> bool {
+    current.source_kind() == ContextKind::LikedTracks
+        && index < preview.len()
+        && current.source_position(current.current_index()) == Some(index)
+        && liked_projections_agree(current, |position| preview.get(position))
+}
+
+fn liked_projections_agree<'a>(
+    current: &PlaybackContext,
+    mut track_at: impl FnMut(usize) -> Option<&'a Track>,
+) -> bool {
+    // Selection already matches a position in both views. Check its ID and
+    // all other shared positions so a changed provider order cannot alias it.
+    current.items().iter().enumerate().all(|(index, track)| {
+        current
+            .source_position(index)
+            .and_then(&mut track_at)
+            .is_none_or(|other| track.id == other.id)
+    })
 }
 
 #[derive(Clone)]

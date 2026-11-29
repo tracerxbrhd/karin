@@ -431,6 +431,18 @@ impl Controller {
                 for (index, track) in page.items.iter().take(TRACK_PREVIEW).enumerate() {
                     let weak = Rc::downgrade(self);
                     let snapshot = snapshot.clone();
+                    let marker_snapshot = snapshot.clone();
+                    let marker_owner = weak.clone();
+                    let marker: catalog_layout::CatalogMarker = Rc::new(move |current| {
+                        marker_owner
+                            .upgrade()
+                            .is_some_and(|this| this.model.borrow().generation == generation)
+                            && continuous_loading::liked_preview_matches_current(
+                                marker_snapshot.items(),
+                                index,
+                                current,
+                            )
+                    });
                     let resolve = Rc::new(move || {
                         let this = weak.upgrade()?;
                         if this.model.borrow().generation != generation {
@@ -439,10 +451,12 @@ impl Controller {
                         this.liked_overview_context(snapshot.items(), index)
                             .or_else(|| snapshot.with_current_index(index))
                     });
-                    let row = self.track_row_source(
+                    let row = self.track_row_bound(
                         &overview.liked_columns[index / column_len],
                         track.clone(),
                         resolve,
+                        Some(marker),
+                        None,
                     );
                     marquee::install(&row);
                 }

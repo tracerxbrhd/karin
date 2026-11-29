@@ -347,6 +347,69 @@ fn filtering_is_bounded_cached_and_cannot_create_provider_requests() {
 }
 
 #[test]
+fn liked_preview_and_full_rows_match_only_the_same_provider_occurrence() {
+    let duplicate = track();
+    let mut middle = track();
+    middle.id = "43".into();
+    middle.title = "Different song".into();
+    let tracks = vec![duplicate.clone(), middle, duplicate.clone()];
+    let preview =
+        PlaybackContext::new(ContextKind::LikedTracks, None, tracks.clone(), 2, true).unwrap();
+    let mut full = LoadedTracks::new(ContextKind::LikedTracks, None, 9);
+    full.append(
+        0,
+        Page {
+            items: tracks.clone(),
+            has_more: true,
+        },
+    );
+    assert!(full.matches_current(2, &preview));
+    assert!(!full.matches_current(0, &preview));
+
+    full.set_sort(collection_filter::CollectionSort::ReverseProvider);
+    let sorted = full.context(2).unwrap();
+    assert_eq!(sorted.current_index(), 0);
+    assert!(liked_preview_matches_current(&tracks, 2, &sorted));
+    assert!(!liked_preview_matches_current(&tracks, 0, &sorted));
+    assert!(full.matches_current(2, &preview));
+    full.set_filter("different");
+    assert!(!full.matches_current(2, &preview));
+
+    let mut indexed = LoadedTracks::new(ContextKind::LikedTracks, None, 10);
+    indexed.append_indexed(
+        &IndexedBatch {
+            tracks: vec![(0, duplicate.clone()), (2, duplicate.clone())],
+            next_position: 3,
+            omitted: 1,
+        },
+        None,
+    );
+    assert!(indexed.matches_current(1, &preview));
+    assert!(!indexed.matches_current(0, &preview));
+
+    let mut changed = LoadedTracks::new(ContextKind::LikedTracks, None, 11);
+    let mut replacement = tracks.clone();
+    replacement[1].id = "44".into();
+    changed.append(
+        0,
+        Page {
+            items: replacement.clone(),
+            has_more: false,
+        },
+    );
+    assert!(!changed.matches_current(2, &preview));
+    assert!(!liked_preview_matches_current(&replacement, 2, &sorted));
+
+    let mut queue = MusicQueue::new();
+    queue.replace_context(preview);
+    queue.insert_next(duplicate).unwrap();
+    queue.select(3).unwrap();
+    let manual = queue.context().unwrap();
+    assert!(!indexed.matches_current(1, manual));
+    assert!(!liked_preview_matches_current(&tracks, 2, manual));
+}
+
+#[test]
 fn indexed_sorted_projection_beyond_old_limit_preserves_source_holes_queue_and_duplicates() {
     let mut view = LoadedTracks::new(ContextKind::LikedTracks, None, 91);
     view.indexed = true;
