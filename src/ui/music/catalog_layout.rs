@@ -2,6 +2,7 @@
 //! Native catalog presentation around the existing request and service contracts.
 
 use super::*;
+use crate::music::wave::WaveSource;
 
 pub(super) type CatalogMarker = Rc<dyn Fn(&PlaybackContext) -> bool>;
 
@@ -260,12 +261,6 @@ impl Controller {
         self.sync_catalog_rows_with_selection(selection);
     }
 
-    fn render_home_collections(self: &Rc<Self>) {
-        while let Some(child) = self.widgets.home_collections.first_child() {
-            self.widgets.home_collections.remove(&child);
-        }
-    }
-
     pub(super) fn detail_primary(self: &Rc<Self>, play: Option<gtk::Button>) {
         let Some(play) = play else { return };
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -357,14 +352,6 @@ impl Controller {
                 }
             }
         }
-        self.render_home_collections();
-    }
-
-    pub(super) fn render_home_preview(self: &Rc<Self>) {
-        clear_box(&self.widgets.home_hero);
-        clear_list(&self.widgets.home_preview);
-        self.render_home_collections();
-        self.render_collection_overview();
     }
 
     #[cfg(test)]
@@ -438,7 +425,7 @@ impl Controller {
     }
 
     pub(super) fn load_initial_library_policy(self: &Rc<Self>, force: bool) {
-        self.render_home_preview();
+        self.render_collection_overview();
         // A forced Home read replaces its snapshots, but cannot overwrite a
         // newer collection read or server mutation started while it was away.
         let revisions = {
@@ -572,7 +559,7 @@ impl Controller {
                     if render {
                         this.show_library();
                     }
-                    this.render_home_preview();
+                    this.render_collection_overview();
                     if force && let Some(error) = error {
                         this.show_error(error);
                     }
@@ -888,6 +875,7 @@ impl Controller {
         // A pending search debounce must not subsequently navigate away from it.
         if !self.refreshing_detail.get() {
             self.entering_collection_detail();
+            self.requests.borrow_mut().invalidate(Operation::Detail);
         }
         self.detail_cache.set(None);
         self.widgets.cache_notice.set_revealed(false);
@@ -917,6 +905,10 @@ impl Controller {
     }
 
     pub(super) fn detail_header(self: &Rc<Self>, title: &str, subtitle: &str) {
+        let restore_back_focus =
+            self.widgets.detail.first_child().is_some_and(|child| {
+                child.widget_name() == "music-detail-back" && child.has_focus()
+            });
         clear_box(&self.widgets.detail);
         let origin = self.model.borrow().detail_origin.clone();
         let label = match origin.as_str() {
@@ -956,6 +948,9 @@ impl Controller {
         hero.append(&labels);
         self.widgets.detail.append(&hero);
         self.widgets.stack.set_visible_child_name("detail");
+        if restore_back_focus {
+            back.grab_focus();
+        }
     }
 
     pub(super) fn back_from_detail(self: &Rc<Self>) {
@@ -988,7 +983,7 @@ impl Controller {
                 }
             }
             "home" => {
-                self.widgets.home_liked.grab_focus();
+                self.widgets.nav_wave.grab_focus();
             }
             _ => {
                 self.widgets.nav_liked.grab_focus();
@@ -1083,7 +1078,7 @@ impl Controller {
             }
         });
         actions.append(&play);
-        actions.append(&self.track_wave_menu_item(track, &popover));
+        actions.append(&self.track_wave_menu_row(track, &popover));
         let next = gtk::Button::with_label("Воспроизвести следующим");
         next.add_css_class("flat");
         next.set_sensitive(track.available);
@@ -1123,6 +1118,13 @@ impl Controller {
             }
         });
         actions.append(&add);
+        for button in [&next, &add] {
+            self.widgets
+                .queue
+                .bind_property("visible", button, "visible")
+                .sync_create()
+                .build();
+        }
         let playlist = gtk::Button::with_label("Добавить в плейлист");
         playlist.set_widget_name("music-track-add-playlist");
         playlist.add_css_class("flat");
@@ -1218,6 +1220,7 @@ impl Controller {
     }
 
     pub(super) fn open_album(self: &Rc<Self>, id: String) {
+        self.home_visit_album(&id);
         self.remember_detail();
         self.open_album_policy(id, false, 0);
     }
@@ -1274,10 +1277,16 @@ impl Controller {
             "Действия с альбомом",
             crate::music::public_links::album(&album.id),
         );
+        self.append_detail_wave(
+            WaveSource::from_album(&album),
+            "Моя волна по альбому",
+            &album.title,
+        );
         self.request_track_feed(&feed, false);
     }
 
     pub(super) fn open_playlist(self: &Rc<Self>, playlist: Playlist, page: u32) {
+        self.home_visit_playlist(&playlist.id);
         self.remember_detail();
         self.open_playlist_policy(playlist, page, false);
     }
@@ -1314,6 +1323,11 @@ impl Controller {
         );
         self.detail_primary(Some(self.feed_play_button(&feed)));
         self.append_playlist_management_action(&playlist_for_management);
+        self.append_detail_wave(
+            WaveSource::from_playlist(&playlist_for_management.id),
+            "Моя волна по плейлисту",
+            &playlist_for_management.title,
+        );
         self.request_track_feed(&feed, force);
     }
 
@@ -1332,6 +1346,11 @@ impl Controller {
         self.detail_header(&artist.name, "Исполнитель");
         self.detail_cover(artist.cover.as_ref());
         let link = crate::music::public_links::artist(&artist.id);
+        self.append_detail_wave(
+            WaveSource::from_artist(&artist),
+            "Моя волна по исполнителю",
+            &artist.name,
+        );
         let rows = list();
         let status = gtk::Box::new(gtk::Orientation::Vertical, 6);
         self.widgets.detail.append(&rows);

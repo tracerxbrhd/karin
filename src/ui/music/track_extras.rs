@@ -67,6 +67,7 @@ pub(super) enum ExtrasAction {
 // Both roots belong to the same TrackPane stack. Signal closures hold Weak;
 // lyrics, recommendations and copy state disappear with that pane/session.
 struct Inner {
+    queue_available: gtk::Button,
     widget: gtk::Box,
     lyrics_widget: gtk::Box,
     action: Rc<dyn Fn(ExtrasAction)>,
@@ -178,7 +179,7 @@ pub(super) struct ExtrasView {
 }
 
 impl ExtrasView {
-    pub(super) fn new(action: Rc<dyn Fn(ExtrasAction)>) -> Self {
+    pub(super) fn new(queue_available: &gtk::Button, action: Rc<dyn Fn(ExtrasAction)>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         widget.set_widget_name("music-track-extras");
         let similar_heading = wrap("Похожие треки", "heading");
@@ -286,6 +287,7 @@ impl ExtrasView {
         lyrics_widget.append(&external);
 
         let inner = Rc::new(Inner {
+            queue_available: queue_available.clone(),
             widget: widget.clone(),
             lyrics_widget: lyrics_widget.clone(),
             action,
@@ -1147,6 +1149,12 @@ impl Inner {
                 if matches!(action, RelatedAction::Play | RelatedAction::Next) {
                     button.set_sensitive(track.available);
                 }
+                if matches!(action, RelatedAction::Next | RelatedAction::Enqueue) {
+                    self.queue_available
+                        .bind_property("visible", &button, "visible")
+                        .sync_create()
+                        .build();
+                }
                 if matches!(action, RelatedAction::Wave) {
                     button
                         .set_sensitive(crate::music::wave::WaveSource::from_track(track).is_some());
@@ -1623,7 +1631,7 @@ impl Controller {
             views.finish(result.map(|state| state.liked), true);
             this.refresh_current_reactions_after_like(&changed_id);
             this.model.borrow_mut().liked = None;
-            this.render_home_preview();
+            this.render_collection_overview();
             if let Err(InteractionError::Music(error @ (MusicError::AccessDenied | MusicError::Unauthenticated))) = result {
                 this.show_error(error);
                 return;

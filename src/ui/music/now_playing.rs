@@ -52,6 +52,7 @@ pub(super) struct NowPlaying {
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
+    source: gtk::Label,
     status: gtk::Label,
     position: gtk::Label,
     duration: gtk::Label,
@@ -100,7 +101,21 @@ impl NowPlaying {
         header.set_start_widget(Some(&start));
         let heading = gtk::Label::new(Some("Сейчас играет"));
         heading.add_css_class("heading");
-        header.set_center_widget(Some(&heading));
+        let source = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .single_line_mode(true)
+            .width_chars(1)
+            .max_width_chars(44)
+            .visible(false)
+            .build();
+        source.set_widget_name("music-now-playing-source");
+        source.add_css_class("caption");
+        source.add_css_class("dim-label");
+        let heading_group = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        heading_group.set_valign(gtk::Align::Center);
+        heading_group.append(&heading);
+        heading_group.append(&source);
+        header.set_center_widget(Some(&heading_group));
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_widget_name("music-now-playing-window-controls-end");
         super::super::bind_window_decoration_layout(&end_controls);
@@ -246,26 +261,13 @@ impl NowPlaying {
 
         let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         reactions_slot.set_widget_name("music-now-playing-reactions");
-        let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
-        volume.set_widget_name("music-now-playing-volume");
-        volume.set_draw_value(false);
-        volume.set_width_request(96);
-        volume.set_hexpand(true);
-        volume.set_tooltip_text(Some("Громкость"));
-        volume.update_property(&[gtk::accessible::Property::Label("Громкость")]);
-        let volume_readout = crate::ui::volume_readout::new(&volume);
-        let speaker = gtk::Image::from_icon_name("karin-volume-symbolic");
-        speaker.set_pixel_size(16);
-        speaker.add_css_class("dim-label");
-        let loudness = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        loudness.append(&speaker);
-        loudness.append(&volume);
-        loudness.append(&volume_readout);
+        let volume_control = crate::ui::volume_readout::control("music-now-playing-volume", 0.0);
+        let volume = volume_control.scale;
         let additional = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         additional.add_css_class("music-now-playing-additional-controls");
         additional.set_halign(gtk::Align::Center);
         additional.append(&reactions_slot);
-        additional.append(&loudness);
+        additional.append(&volume_control.widget);
 
         let status = track_label("music-now-playing-status", "dim-label", 2);
         status.add_css_class("caption");
@@ -386,6 +388,7 @@ impl NowPlaying {
             artwork,
             title,
             artist,
+            source,
             status,
             position,
             duration,
@@ -398,7 +401,7 @@ impl NowPlaying {
             volume,
         };
         view.set_section(Section::Player);
-        view.render(&MiniSnapshot::default(), None);
+        view.render(&MiniSnapshot::default(), None, None);
         view
     }
 
@@ -415,6 +418,14 @@ impl NowPlaying {
         );
     }
 
+    pub(super) fn set_queue_available(&self, available: bool) {
+        let queue = &self.tabs[Section::Queue as usize];
+        if !available && queue.has_focus() {
+            self.tabs[Section::Player as usize].grab_focus();
+        }
+        queue.set_visible(available);
+    }
+
     pub(super) fn focus_back(&self) {
         self.back.grab_focus();
     }
@@ -423,7 +434,12 @@ impl NowPlaying {
         self.compact.get()
     }
 
-    pub(super) fn render(&self, snapshot: &MiniSnapshot, status: Option<&str>) {
+    pub(super) fn render(
+        &self,
+        snapshot: &MiniSnapshot,
+        source: Option<&str>,
+        status: Option<&str>,
+    ) {
         let (title, missing) = snapshot
             .title
             .as_deref()
@@ -436,6 +452,8 @@ impl NowPlaying {
         let artist = snapshot.artist.as_deref().unwrap_or_default();
         set_track_label(&self.artist, artist);
         self.artist.set_visible(!artist.is_empty());
+        set_track_label(&self.source, source.unwrap_or_default());
+        self.source.set_visible(source.is_some());
         let status = status.filter(|status| !status.is_empty());
         set_track_label(&self.status, status.unwrap_or_default());
         self.status.set_visible(status.is_some());

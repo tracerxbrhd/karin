@@ -2,7 +2,9 @@
 //! A bounded, occurrence-preserving loaded view, separate from the live queue.
 
 use super::*;
-use crate::music::library_index::{CollectionSnapshot, CollectionSource, IndexedBatch};
+use crate::music::library_index::{
+    CollectionSnapshot, CollectionSource, IndexedBatch, track_matches_selector,
+};
 use crate::music::playlist_management::{PlaylistTrackRemoval, PlaylistViewReceipt};
 use std::time::Duration;
 mod index;
@@ -63,6 +65,7 @@ pub(super) struct LoadedTracks {
     kind: ContextKind,
     source_key: String,
     origin: crate::queue::PlaybackOrigin,
+    display_name: Option<Arc<str>>,
     pub filter: collection_filter::CollectionFilter,
     positions: Vec<usize>,
     removals: Vec<Option<PlaylistTrackRemoval>>,
@@ -94,6 +97,7 @@ impl LoadedTracks {
             kind,
             source_key: format!("continuous:{epoch}:{opaque}"),
             origin: crate::queue::PlaybackOrigin::from_source(kind, source.as_deref()),
+            display_name: None,
             filter: collection_filter::CollectionFilter::default(),
             positions: Vec::new(),
             removals: Vec::new(),
@@ -200,16 +204,16 @@ impl LoadedTracks {
             .find(|index| self.items[*index].available)
     }
     pub(super) fn matches_current(&self, index: usize, current: &PlaybackContext) -> bool {
-        self.filter.rank(index).is_some()
-            && current.source_kind() == self.kind
-            && current.source_id() == Some(self.source_key.as_str())
-            && current.source_position(current.current_index())
+        if self.filter.rank(index).is_none() || current.source_kind() != self.kind {
+            return false;
+        }
+        if current.source_id() == Some(self.source_key.as_str()) {
+            return current.source_position(current.current_index())
                 == self.positions.get(index).copied()
-            && self.items.get(index).map(|track| track.id.as_str())
-                == current
-                    .items()
-                    .get(current.current_index())
-                    .map(|track| track.id.as_str())
+                && self.items[index].id == current.items()[current.current_index()].id;
+        }
+        self.kind == ContextKind::LikedTracks
+            && liked_occurrence_matches(&self.items, Some(&self.positions), index, current)
     }
     pub(super) fn context(&self, index: usize) -> Option<PlaybackContext> {
         let rank = self.filter.rank(index)?;
@@ -245,7 +249,8 @@ impl LoadedTracks {
             positions,
         )
         .ok()?
-        .with_origin(self.origin.clone());
+        .with_origin(self.origin.clone())
+        .with_display_name(self.display_name.clone());
         let mut contexts = self.contexts.borrow_mut();
         if !contexts.contains_key(&start)
             && contexts.len() >= 4
@@ -258,6 +263,74 @@ impl LoadedTracks {
     }
 }
 
+pub(super) fn liked_preview_matches_current(
+    preview: &[Track],
+    index: usize,
+    current: &PlaybackContext,
+) -> bool {
+    current.source_kind() == ContextKind::LikedTracks
+        && liked_occurrence_matches(preview, None, index, current)
+}
+
+fn liked_occurrence_matches(
+    tracks: &[Track],
+    positions: Option<&[usize]>,
+    index: usize,
+    current: &PlaybackContext,
+) -> bool {
+    let Some(current_position) = current.source_position(current.current_index()) else {
+        return false;
+    };
+    let playing = &current.items()[current.current_index()];
+    if !tracks
+        .get(index)
+        .is_some_and(|track| same_liked_track(track, playing))
+    {
+        return false;
+    }
+
+    // Different feeds may expand the same track as a bare or album-qualified
+    // ID and may come from different revisions. An unambiguous match survives
+    // dropped records and changes in provider order.
+    let unique_here = tracks
+        .iter()
+        .filter(|track| same_liked_track(track, playing))
+        .nth(1)
+        .is_none();
+    let unique_in_queue = current
+        .items()
+        .iter()
+        .enumerate()
+        .filter(|(index, track)| {
+            current.source_position(*index).is_some() && same_liked_track(track, playing)
+        })
+        .nth(1)
+        .is_none();
+    if unique_here && unique_in_queue {
+        return true;
+    }
+
+    // With duplicate IDs, keep exact source-position matching and require the
+    // overlapping projection to agree before assigning the occurrence.
+    let row_position = positions.map_or(index, |positions| positions[index]);
+    row_position == current_position
+        && current.items().iter().enumerate().all(|(index, track)| {
+            current
+                .source_position(index)
+                .and_then(|position| {
+                    positions.map_or(Some(position), |positions| {
+                        positions.binary_search(&position).ok()
+                    })
+                })
+                .and_then(|index| tracks.get(index))
+                .is_none_or(|other| same_liked_track(track, other))
+        })
+}
+
+fn same_liked_track(first: &Track, second: &Track) -> bool {
+    track_matches_selector(first, &second.id) || track_matches_selector(second, &first.id)
+}
+
 #[derive(Clone)]
 pub(super) enum FeedSource {
     Liked,
@@ -266,6 +339,20 @@ pub(super) enum FeedSource {
     SearchPlaylist(crate::music::SearchPlaylist),
     Artist(Artist),
     Album(Arc<Album>),
+}
+
+impl FeedSource {
+    fn display_name(&self) -> Option<Arc<str>> {
+        let label = match self {
+            Self::Playlist(playlist) => &playlist.title,
+            Self::SearchPlaylist(playlist) => &playlist.title,
+            Self::Artist(artist) => &artist.name,
+            Self::Album(album) => &album.title,
+            Self::Liked | Self::Search(_) => return None,
+        };
+        let label = label.trim();
+        (!label.is_empty()).then(|| Arc::from(label))
+    }
 }
 
 pub(super) struct TrackFeed {
@@ -410,12 +497,10 @@ impl Controller {
         status: &gtk::Box,
     ) -> Feed {
         self.feed_epoch.set(self.feed_epoch.get().wrapping_add(1));
+        let mut data = LoadedTracks::new(kind, source_id, self.feed_epoch.get());
+        data.display_name = source.display_name();
         let feed = Rc::new(TrackFeed {
-            data: Rc::new(RefCell::new(LoadedTracks::new(
-                kind,
-                source_id,
-                self.feed_epoch.get(),
-            ))),
+            data: Rc::new(RefCell::new(data)),
             source: source.clone(),
             rows: rows.clone(),
             status: status.clone(),
@@ -919,6 +1004,9 @@ impl Controller {
     ) {
         if !self.feed_is_current(feed) {
             return;
+        }
+        if page == 0 && feed.data.borrow().next_page == 0 {
+            self.record_home_collection(&feed.source);
         }
         if page == 0
             && feed.data.borrow().next_page == 0

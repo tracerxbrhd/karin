@@ -347,6 +347,125 @@ fn filtering_is_bounded_cached_and_cannot_create_provider_requests() {
 }
 
 #[test]
+fn liked_preview_and_full_rows_match_only_the_same_provider_occurrence() {
+    let duplicate = track();
+    let mut middle = track();
+    middle.id = "43".into();
+    middle.title = "Different song".into();
+    let tracks = vec![duplicate.clone(), middle, duplicate.clone()];
+    let preview =
+        PlaybackContext::new(ContextKind::LikedTracks, None, tracks.clone(), 2, true).unwrap();
+    let mut full = LoadedTracks::new(ContextKind::LikedTracks, None, 9);
+    full.append(
+        0,
+        Page {
+            items: tracks.clone(),
+            has_more: true,
+        },
+    );
+    assert!(full.matches_current(2, &preview));
+    assert!(!full.matches_current(0, &preview));
+
+    full.set_sort(collection_filter::CollectionSort::ReverseProvider);
+    let sorted = full.context(2).unwrap();
+    assert_eq!(sorted.current_index(), 0);
+    assert!(liked_preview_matches_current(&tracks, 2, &sorted));
+    assert!(!liked_preview_matches_current(&tracks, 0, &sorted));
+    assert!(full.matches_current(2, &preview));
+    full.set_filter("different");
+    assert!(!full.matches_current(2, &preview));
+
+    let mut indexed = LoadedTracks::new(ContextKind::LikedTracks, None, 10);
+    indexed.append_indexed(
+        &IndexedBatch {
+            tracks: vec![(0, duplicate.clone()), (2, duplicate.clone())],
+            next_position: 3,
+            omitted: 1,
+        },
+        None,
+    );
+    assert!(indexed.matches_current(1, &preview));
+    assert!(!indexed.matches_current(0, &preview));
+
+    let mut changed = LoadedTracks::new(ContextKind::LikedTracks, None, 11);
+    let mut replacement = tracks.clone();
+    replacement[1].id = "44".into();
+    changed.append(
+        0,
+        Page {
+            items: replacement.clone(),
+            has_more: false,
+        },
+    );
+    assert!(!changed.matches_current(2, &preview));
+    assert!(!liked_preview_matches_current(&replacement, 2, &sorted));
+
+    let mut queue = MusicQueue::new();
+    queue.replace_context(preview);
+    queue.insert_next(duplicate).unwrap();
+    queue.select(3).unwrap();
+    let manual = queue.context().unwrap();
+    assert!(!indexed.matches_current(1, manual));
+    assert!(!liked_preview_matches_current(&tracks, 2, manual));
+}
+
+#[test]
+fn liked_markers_match_the_paginated_and_indexed_ids_of_the_same_occurrence() {
+    use crate::music::library_index::tests::{fixture_with_first_album, token};
+
+    let fixture = fixture_with_first_album(3);
+    let token = token();
+    fixture.service.account(&token).unwrap();
+    let page = fixture.service.liked_tracks(&token, 0).unwrap();
+    assert_eq!(page.items[0].id, "100000");
+    let preview =
+        PlaybackContext::new(ContextKind::LikedTracks, None, page.items.clone(), 0, false).unwrap();
+    let mut original_feed = LoadedTracks::new(ContextKind::LikedTracks, None, 83);
+    original_feed.append(0, page.clone());
+    let from_existing_feed = original_feed.context(0).unwrap();
+
+    let snapshot = fixture
+        .service
+        .collection_snapshot(&token, &CollectionSource::Liked)
+        .unwrap();
+    let batch = fixture
+        .service
+        .collection_index_batch(&token, &snapshot, 0)
+        .unwrap();
+    assert_eq!(batch.tracks[0].1.id, "100000:7");
+    let mut full = LoadedTracks::new(ContextKind::LikedTracks, None, 84);
+    full.append_indexed(&batch, Some(&snapshot));
+    assert!(full.matches_current(0, &preview));
+    assert!(full.matches_current(0, &from_existing_feed));
+    assert!(liked_preview_matches_current(
+        &page.items,
+        0,
+        &full.context(0).unwrap()
+    ));
+
+    let mut shifted = LoadedTracks::new(ContextKind::LikedTracks, None, 85);
+    let mut newer = batch.tracks[1].1.clone();
+    newer.id = "100003".into();
+    shifted.append(
+        0,
+        Page {
+            items: vec![newer, batch.tracks[0].1.clone()],
+            has_more: false,
+        },
+    );
+    assert!(!shifted.matches_current(0, &from_existing_feed));
+    assert!(shifted.matches_current(1, &from_existing_feed));
+
+    let mut other_album = preview.items()[0].clone();
+    other_album.album_id = Some("8".into());
+    assert!(!liked_preview_matches_current(
+        &[other_album],
+        0,
+        &full.context(0).unwrap()
+    ));
+}
+
+#[test]
 fn indexed_sorted_projection_beyond_old_limit_preserves_source_holes_queue_and_duplicates() {
     let mut view = LoadedTracks::new(ContextKind::LikedTracks, None, 91);
     view.indexed = true;

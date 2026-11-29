@@ -293,7 +293,11 @@ fn measure_state(ui: &crate::ui::MainWindow, id: &str, tag: &str, motion: bool) 
     let account = widgets.account_menu.compute_bounds(window).unwrap();
     assert!(group.x() + group.width() <= account.x());
     for label in &widgets.nav_labels {
-        assert_eq!(label.is_mapped(), window.width() >= 720, "{tag}");
+        assert_eq!(
+            label.is_mapped(),
+            window.width() >= crate::ui::NAV_LABELS_MIN_WIDTH,
+            "{tag}"
+        );
     }
     let slot = widgets.search.parent().unwrap();
     let before = painted_region(window, &slot).unwrap();

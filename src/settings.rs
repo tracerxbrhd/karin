@@ -20,6 +20,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod home;
+
 const FILE_NAME: &str = "preferences.json";
 const FORMAT_VERSION: u32 = 3;
 const MAX_FILE_BYTES: u64 = 16 * 1024;
@@ -143,6 +145,8 @@ impl UiStyle {
     }
 }
 
+pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
@@ -163,6 +167,7 @@ pub struct Preferences {
     pub discord_presence: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_tray: bool,
+    pub volume_percent: u8,
 }
 
 impl Default for Preferences {
@@ -178,14 +183,16 @@ impl Default for Preferences {
             lyrics_external_auto: false,
             discord_presence: true,
             close_to_tray: false,
+            volume_percent: DEFAULT_VOLUME_PERCENT,
         }
     }
 }
 
 impl Preferences {
-    /// Choices are valid by construction; retain the owner's validation boundary
-    /// so preference admission stays explicit before applying or saving a change.
     pub fn validate(&self) -> Result<(), SettingsError> {
+        if self.volume_percent > 100 {
+            return Err(SettingsError::InvalidPreferences);
+        }
         Ok(())
     }
 }
@@ -283,10 +290,15 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                 lyrics_external_auto: false,
                 discord_presence: false,
                 close_to_tray: false,
+                volume_percent: DEFAULT_VOLUME_PERCENT,
             })
         }
         2 | FORMAT_VERSION => {
             let mut object = envelope.preferences.as_object()?.clone();
+            // The 0.10.0 acceptance build saved these retired audio options
+            // alongside existing preferences in the same format.
+            object.remove("track_transition");
+            object.remove("crossfade_seconds");
             // A future/unrecognized style cannot reset remembered-login or
             // deletion barriers. System remains the usable presentation.
             let style = object
@@ -315,6 +327,12 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                     .unwrap_or(false);
                 object.insert(key.into(), serde_json::Value::Bool(enabled));
             }
+            let volume = object
+                .remove("volume_percent")
+                .and_then(|value| value.as_u64())
+                .filter(|volume| *volume <= 100)
+                .unwrap_or(u64::from(DEFAULT_VOLUME_PERCENT));
+            object.insert("volume_percent".into(), volume.into());
             serde_json::from_value(serde_json::Value::Object(object)).ok()
         }
         _ => None,
@@ -325,6 +343,7 @@ struct Shared {
     directory: PathBuf,
     operations: Mutex<()>,
     revision: AtomicU64,
+    home_revision: AtomicU64,
 }
 
 /// A synchronous UI reservation, before a worker is scheduled. Cloning the
@@ -378,6 +397,7 @@ impl SettingsStore {
             directory,
             operations: Mutex::new(()),
             revision: AtomicU64::new(0),
+            home_revision: AtomicU64::new(0),
         })))
     }
 
@@ -400,21 +420,8 @@ impl SettingsStore {
     }
 
     pub fn reserve_save(&self) -> Result<SaveTicket, SettingsError> {
-        let mut previous = self.0.revision.load(Ordering::Acquire);
-        let revision = loop {
-            let next = previous.checked_add(1).ok_or(SettingsError::Unavailable)?;
-            match self.0.revision.compare_exchange_weak(
-                previous,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => break next,
-                Err(actual) => previous = actual,
-            }
-        };
         Ok(SaveTicket {
-            revision,
+            revision: reserve_revision(&self.0.revision)?,
             owner: Arc::downgrade(&self.0),
         })
     }
@@ -461,7 +468,7 @@ impl SettingsStore {
         let Some(directory) = self.directory(false)? else {
             return Ok(defaults(LoadStatus::Missing));
         };
-        let Some(mut file) = open_preferences(&directory)? else {
+        let Some(mut file) = open_record(&directory, FILE_NAME)? else {
             return Ok(defaults(LoadStatus::Missing));
         };
         let length = file
@@ -498,6 +505,7 @@ impl SettingsStore {
         preferences: &Preferences,
         ticket: &SaveTicket,
     ) -> Result<bool, SettingsError> {
+        preferences.validate()?;
         let bytes = serde_json::to_vec_pretty(&Envelope {
             version: FORMAT_VERSION,
             preferences: preferences.clone(),
@@ -507,46 +515,9 @@ impl SettingsStore {
             return Err(SettingsError::InvalidPreferences);
         }
         let directory = self.directory(true)?.ok_or(SettingsError::Unavailable)?;
-        // Refuse an unsafe existing target even though rename would replace a
-        // symlink rather than follow it. Do not silently destroy user links.
-        let _ = open_preferences(&directory)?;
-        let mut random = [0; 16];
-        SystemRandom::new()
-            .fill(&mut random)
-            .map_err(|_| SettingsError::Unavailable)?;
-        let suffix = random
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        let name = format!(".preferences-{suffix}.tmp");
-        let fd = rustix::fs::openat(
-            &directory,
-            name.as_str(),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .map_err(|_| SettingsError::Unavailable)?;
-        let mut pending = PendingFile {
-            directory: &directory,
-            name,
-            committed: false,
-        };
-        let mut file = File::from(fd);
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|_| SettingsError::Unavailable)?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|_| SettingsError::Unavailable)?;
-        if !self.ticket_current(ticket) {
-            return Ok(false);
-        }
-        rustix::fs::renameat(&directory, pending.name.as_str(), &directory, FILE_NAME)
-            .map_err(|_| SettingsError::Unavailable)?;
-        pending.committed = true;
-        directory
-            .sync_all()
-            .map_err(|_| SettingsError::Unavailable)?;
-        Ok(self.ticket_current(ticket))
+        write_record(&directory, FILE_NAME, &bytes, || {
+            self.ticket_current(ticket)
+        })
     }
 
     fn directory(&self, create: bool) -> Result<Option<File>, SettingsError> {
@@ -588,10 +559,21 @@ fn defaults(status: LoadStatus) -> SettingsLoad {
     }
 }
 
-fn open_preferences(directory: &File) -> Result<Option<File>, SettingsError> {
+fn reserve_revision(counter: &AtomicU64) -> Result<u64, SettingsError> {
+    let mut previous = counter.load(Ordering::Acquire);
+    loop {
+        let next = previous.checked_add(1).ok_or(SettingsError::Unavailable)?;
+        match counter.compare_exchange_weak(previous, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(next),
+            Err(actual) => previous = actual,
+        }
+    }
+}
+
+fn open_record(directory: &File, name: &str) -> Result<Option<File>, SettingsError> {
     let fd = match rustix::fs::openat(
         directory,
-        FILE_NAME,
+        name,
         // A damaged named pipe must not block restoration or a logout barrier
         // before fstat can reject it as a nonregular preferences record.
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -612,6 +594,53 @@ fn open_preferences(directory: &File) -> Result<Option<File>, SettingsError> {
         return Err(SettingsError::UnsafeLocation);
     }
     Ok(Some(file))
+}
+
+fn write_record(
+    directory: &File,
+    file_name: &str,
+    bytes: &[u8],
+    current: impl Fn() -> bool,
+) -> Result<bool, SettingsError> {
+    // Refuse to replace an unsafe existing record or a user link.
+    let _ = open_record(directory, file_name)?;
+    let mut random = [0; 16];
+    SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| SettingsError::Unavailable)?;
+    let suffix = random
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let name = format!(".{file_name}-{suffix}.tmp");
+    let fd = rustix::fs::openat(
+        directory,
+        name.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map_err(|_| SettingsError::Unavailable)?;
+    let mut pending = PendingFile {
+        directory,
+        name,
+        committed: false,
+    };
+    let mut file = File::from(fd);
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| SettingsError::Unavailable)?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|_| SettingsError::Unavailable)?;
+    if !current() {
+        return Ok(false);
+    }
+    rustix::fs::renameat(directory, pending.name.as_str(), directory, file_name)
+        .map_err(|_| SettingsError::Unavailable)?;
+    pending.committed = true;
+    directory
+        .sync_all()
+        .map_err(|_| SettingsError::Unavailable)?;
+    Ok(current())
 }
 
 struct PendingFile<'a> {

@@ -184,10 +184,10 @@ fn original_mp3() -> Result<Vec<u8>, &'static str> {
     Ok(media)
 }
 fn track(id: &str) -> Value {
-    let title = if id == "46" {
-        "Original river song"
-    } else {
-        "Original lantern song"
+    let title = match id {
+        "46" => "Original river song",
+        "48" => "Original Wave song",
+        _ => "Original lantern song",
     };
     json!({
         "id": id,
@@ -288,6 +288,104 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             }]})
         }
         "/users/1234/likes/playlists" => json!({"result":[]}),
+        "/rotor/wave/settings" => {
+            if method != "GET" || url.query() != Some("seeds=user%3Aonyourwave") {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            }
+            eprintln!("Karin executable fixture: request=home-wave-settings");
+            json!({"result": {"settingRestrictions": {
+                "diversity": {"type":"enum","possibleValues":[
+                    {"name":"Любое","value":"default","serializedSeed":"settingDiversity:default","unspecified":true},
+                    {"name":"Незнакомое","value":"discover","serializedSeed":"settingDiversity:discover"},
+                    {"name":"Любимое","value":"favorite","serializedSeed":"settingDiversity:favorite"},
+                    {"name":"Популярное","value":"popular","serializedSeed":"settingDiversity:popular"}
+                ]},
+                "moodEnergy": {"type":"enum","possibleValues":[
+                    {"name":"Бодрое","value":"active","serializedSeed":"settingMoodEnergy:active"},
+                    {"name":"Весёлое","value":"fun","serializedSeed":"settingMoodEnergy:fun"},
+                    {"name":"Спокойное","value":"calm","serializedSeed":"settingMoodEnergy:calm"},
+                    {"name":"Грустное","value":"sad","serializedSeed":"settingMoodEnergy:sad"}
+                ]},
+                "language": {"type":"enum","possibleValues":[
+                    {"name":"Русский","value":"russian","serializedSeed":"settingLanguage:russian"},
+                    {"name":"Иностранный","value":"not-russian","serializedSeed":"settingLanguage:not-russian"},
+                    {"name":"Без слов","value":"without-words","serializedSeed":"settingLanguage:without-words"}
+                ]}
+            }}})
+        }
+        "/rotor/session/new" => {
+            let expected = json!({
+                "seeds": ["user:onyourwave", "settingDiversity:discover"],
+                "includeTracksInResponse": true,
+                "includeWaveModel": true
+            });
+            if method != "POST" || serde_json::from_slice::<Value>(&body).ok() != Some(expected) {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            }
+            eprintln!(
+                "Karin executable fixture: request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
+            );
+            json!({"result": {
+                "radioSessionId": "original-home-wave",
+                "batchId": "original-home-wave-initial",
+                "acceptedSeeds": [
+                    {"type":"user","tag":"onyourwave"},
+                    {"type":"settingDiversity","tag":"discover"}
+                ],
+                "sequence": [{"type":"track","track":{"id":48}}]
+            }})
+        }
+        "/rotor/session/original-home-wave/tracks" if method == "POST" => {
+            json!({"result": {
+                "batchId": "original-home-wave-next",
+                "sequence": [{"type":"track","track":{"id":47}}]
+            }})
+        }
+        "/rotor/session/original-home-wave/feedback" if method == "POST" => {
+            let Some(request) = serde_json::from_slice::<Value>(&body).ok() else {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            };
+            let event = &request["event"];
+            match event["type"].as_str() {
+                Some("trackStarted") if event["trackId"] == "48" => {
+                    eprintln!("Karin executable fixture: event=home-wave-track-started");
+                }
+                Some("radioStarted" | "trackStarted" | "trackFinished" | "skip") => {}
+                _ => return reply(&mut stream, 400, "application/json", b"{}"),
+            }
+            json!({"result":"accepted"})
+        }
+        "/landing3" => {
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "eitherUserId" && value == "1234")
+            );
+            json!({"result":{"blocks":[
+                {"type":"new-releases","entities":[
+                    {"type":"album","data":{"id":8,"title":"First Home recommendation","available":true}},
+                    {"type":"album","data":{"id":9,"title":"Second Home recommendation","available":true}}
+                ]},
+                {"type":"new-playlists","entities":[
+                    {"type":"playlist","data":{"uid":1234,"kind":78,"title":"Home recommendation playlist","trackCount":2}}
+                ]}
+            ]}})
+        }
+        "/albums/8/with-tracks" | "/albums/9/with-tracks" => {
+            let (id, title) = if url.path().starts_with("/albums/8/") {
+                (8, "First Home recommendation")
+            } else {
+                (9, "Second Home recommendation")
+            };
+            json!({"result": {
+                "id": id, "title": title, "volumes": [[track("46"), track("47")]]
+            }})
+        }
+        "/users/1234/playlists/78" => {
+            json!({"result": {
+                "uid": 1234, "kind": 78, "title": "Home recommendation playlist", "trackCount": 2,
+                "tracks": [{"id": 46}, {"id": 47}]
+            }})
+        }
         "/users/1234/playlists/77" => {
             json!({"result": {
                 "uid": 1234, "kind": 77,

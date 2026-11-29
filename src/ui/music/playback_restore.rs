@@ -218,6 +218,7 @@ impl Controller {
                             p.playback.last = Some(snapshot);
                             let position = restored.position;
                             let omitted = restored.omitted;
+                            let resume_playing = restored.resume_playing;
                             let empty = restored.queue.items().is_empty();
                             p.playback.message = Some(if empty {
                                 "Сохранённые треки больше недоступны. Выберите музыку заново."
@@ -225,6 +226,8 @@ impl Controller {
                                 "Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком."
                             } else if omitted != 0 {
                                 "Восстановлена сохранённая очередь. Недоступные треки пропущены; состав исходного раздела мог измениться."
+                            } else if resume_playing {
+                                "Восстановлена сохранённая очередь. Возобновляем воспроизведение."
                             } else if collection {
                                 "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить; состав исходного раздела мог измениться."
                             } else {
@@ -236,6 +239,9 @@ impl Controller {
                             this.follow_current_occurrence();
                             this.render_queue();
                             this.render_music_player();
+                            if resume_playing {
+                                this.play_music();
+                            }
                         } else {
                             p.playback.last = None;
                             p.playback.message = (status == LoadStatus::RecoveredCorrupt).then_some(
@@ -494,7 +500,10 @@ impl Controller {
     /// Capture before stop_engine/queue.clear; the application hold and work
     /// fence keep this transaction alive after the last GTK window closes.
     pub(super) fn close_playback_restore(&self) {
-        let snapshot = self.snapshot_for_save();
+        let playing = self.music_playing_at_exit();
+        let snapshot = self
+            .snapshot_for_save()
+            .map(|snapshot| snapshot.map(|snapshot| snapshot.with_playing_state(playing)));
         let confirmation = self.pending_playback_save_confirmation();
         let task = {
             let mut p = self.persistence.borrow_mut();

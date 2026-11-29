@@ -128,6 +128,7 @@ fn show_help(window: &adw::ApplicationWindow) {
                 ("Мне нравится", "win.music-library"),
                 ("Плейлисты", "win.music-playlists"),
                 ("Открыть поиск", "win.music-search"),
+                ("Открыть ссылку", "win.open-catalog-link"),
                 ("Закрыть поиск", "Escape"),
                 ("Вернуться из «Сейчас играет»", "Escape"),
                 ("Назад", "win.music-back"),

@@ -35,6 +35,8 @@ struct Counts {
     cache_hold_started: bool,
     reject_delivery_track: Option<usize>,
     slow_started: bool,
+    wave_settings_reads: usize,
+    wave_hold_settings: bool,
     wave_sessions: usize,
     wave_seeds: Vec<String>,
     wave_batches: usize,
@@ -178,6 +180,7 @@ fn serve(
     let api = matches!(
         url.path(),
         "/account/status"
+            | "/landing3"
             | "/search"
             | "/tracks"
             | "/users/1234/likes/tracks"
@@ -210,19 +213,45 @@ fn serve(
     } else {
         Vec::new()
     };
-    if url.path() == "/rotor/session/new" {
+    if url.path() == "/rotor/wave/settings" {
+        assert_eq!(first[0], "GET");
+        assert_eq!(url.query(), Some("seeds=user%3Aonyourwave"));
+        let hold = {
+            let mut counts = counts.lock().unwrap();
+            counts.wave_settings_reads += 1;
+            counts.wave_hold_settings
+        };
+        if hold {
+            wait_wave_fixture(release);
+        }
+        json_response(
+            &mut stream,
+            json!({"result": {"settingRestrictions": {
+                "diversity": {"type":"enum","possibleValues":[
+                    {"name":"Любое","value":"default","serializedSeed":"settingDiversity:default","unspecified":true},
+                    {"name":"Незнакомое","value":"discover","serializedSeed":"settingDiversity:discover"}
+                ]}
+            }}}),
+        );
+    } else if url.path() == "/rotor/session/new" {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        let seeds = body["seeds"].as_array().unwrap();
-        assert_eq!(seeds.len(), 1);
-        let seed = seeds[0].as_str().unwrap();
+        let seeds: Vec<_> = body["seeds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seed| seed.as_str().unwrap())
+            .collect();
         assert!(matches!(
-            seed,
-            "user:onyourwave" | "track:42" | "playlist:1234_3"
+            seeds.as_slice(),
+            ["user:onyourwave" | "track:42" | "playlist:1234_3"]
+                | ["user:onyourwave", "settingDiversity:discover"]
         ));
         let ids = {
             let mut counts = counts.lock().unwrap();
             counts.wave_sessions += 1;
-            counts.wave_seeds.push(seed.to_owned());
+            counts
+                .wave_seeds
+                .extend(seeds.iter().map(|seed| (*seed).to_owned()));
             if counts.wave_hold_begin {
                 counts.slow_started = true;
             }
@@ -235,8 +264,14 @@ fn serve(
             wait_wave_fixture(release);
         }
         let mut response = wave_response("synthetic-wave-batch-1", &ids, true);
-        let (kind, tag) = seed.split_once(':').unwrap();
-        response["result"]["acceptedSeeds"] = json!([{"type":kind,"tag":tag}]);
+        response["result"]["acceptedSeeds"] = seeds
+            .iter()
+            .map(|seed| {
+                let (kind, tag) = seed.split_once(':').unwrap();
+                json!({"type":kind,"tag":tag})
+            })
+            .collect::<Vec<_>>()
+            .into();
         json_response(&mut stream, response);
     } else if url.path() == "/rotor/session/synthetic-wave-session/tracks" {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -380,7 +415,9 @@ fn serve(
             json!({"result":ids.into_iter().rev().map(|id| json!({"id":id,"title":"Synthetic remote player track","durationMs":4000,
             "available":!unavailable.contains(&id),"artists":[{"name":"Synthetic artist"}]})).collect::<Vec<_>>()}),
         );
-    } else if let Some(response) = crate::ui::music::tests::empty_similar_response(url.path()) {
+    } else if let Some(response) =
+        crate::ui::music::tests::empty_secondary_catalog_response(url.path())
+    {
         json_response(&mut stream, response);
     } else if url.path().starts_with("/tracks/") && url.path().ends_with("/supplement") {
         json_response(&mut stream, json!({"result":{"lyrics":null}}));
@@ -2365,18 +2402,30 @@ fn assert_inline_transport_target(ui: &crate::ui::MainWindow, widget: &gtk::Widg
     );
 }
 
-fn inline_transport_layout_ready(ui: &crate::ui::MainWindow) -> bool {
+fn inline_transport_layout_result(ui: &crate::ui::MainWindow) -> Result<(), String> {
     let this = &ui.music.controller;
-    this.widgets.player_revealer.is_child_revealed()
-        && this.widgets.player_revealer.child().is_some_and(|content| {
-            let available =
-                ui.music.player_bar.width() - content.margin_start() - content.margin_end();
-            available > 0 && content.has_css_class("music-player-compact") == (available < 720)
-        })
-        && inline_transport_controls(this)
-            .iter()
-            .all(|widget| inline_transport_target_ready(ui, widget))
-        && ui.verify_layout().is_ok()
+    let revealer = &this.widgets.player_revealer;
+    if !revealer.is_child_revealed() {
+        return Err("the native footer is still revealing".into());
+    }
+    let content = revealer
+        .child()
+        .ok_or("the revealed footer has no content")?;
+    let available = ui.music.player_bar.width() - content.margin_start() - content.margin_end();
+    if available <= 0 || content.has_css_class("music-player-compact") != (available < 720) {
+        return Err(format!(
+            "the footer has not adapted to its {available}px allocation"
+        ));
+    }
+    for widget in inline_transport_controls(this) {
+        if !inline_transport_target_ready(ui, &widget) {
+            return Err(format!(
+                "{} has no usable native target",
+                widget.widget_name()
+            ));
+        }
+    }
+    ui.verify_layout()
 }
 
 /// A GDK resize notification precedes its descendant allocation. Observe the
@@ -2386,7 +2435,7 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
     let this = &ui.music.controller;
     let previous = RefCell::new(None);
     pump_until(|| {
-        let ready = inline_transport_layout_ready(ui);
+        let layout = inline_transport_layout_result(ui);
         let controls = inline_transport_controls(this)
             .iter()
             .map(|widget| {
@@ -2400,21 +2449,25 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
                 )
             })
             .collect::<Vec<_>>();
-        if previous.borrow().as_ref() != Some(&controls) {
+        let details = (layout, controls);
+        if previous.borrow().as_ref() != Some(&details) {
             eprintln!(
-                "Karin synthetic inline transport: ready={ready} window={}x{} controls={controls:?}",
+                "Karin synthetic inline transport: layout={:?} window={}x{} controls={:?}",
+                details.0,
                 ui.window.width(),
-                ui.window.height()
+                ui.window.height(),
+                details.1,
             );
-            previous.replace(Some(controls));
         }
+        let ready = details.0.is_ok();
+        previous.replace(Some(details));
         ready
     });
     for widget in inline_transport_controls(this) {
         super::super::test_input::wait_for_layout(&ui.window, &widget);
         assert_inline_transport_target(ui, &widget);
     }
-    pump_until(|| inline_transport_layout_ready(ui));
+    pump_until(|| inline_transport_layout_result(ui).is_ok());
 }
 
 /// Wait on actual native state, not an arbitrary delay: the panel must finish
@@ -2423,20 +2476,18 @@ fn wait_inline_transport_layout(ui: &crate::ui::MainWindow) {
 /// for each measured control before the before/after anchoring comparison.
 fn wait_settled_player_error_layout(ui: &crate::ui::MainWindow) {
     let this = &ui.music.controller;
-    let ready = || {
-        let panel_ready = this
-            .info_host
+    let panel_ready = || {
+        this.info_host
             .borrow()
             .as_ref()
             .and_then(|host| host.revealer())
-            .is_some_and(|panel| panel.is_child_revealed());
-        panel_ready && inline_transport_layout_ready(ui)
+            .is_some_and(|panel| panel.is_child_revealed())
     };
-    pump_until(ready);
+    pump_until(panel_ready);
     wait_inline_transport_layout(ui);
     super::super::test_input::wait_for_layout(&ui.window, &this.widgets.play);
     super::super::test_input::wait_for_layout(&ui.window, &this.widgets.progress);
-    pump_until(ready);
+    pump_until(|| panel_ready() && inline_transport_layout_result(ui).is_ok());
     ui.verify_layout()
         .expect("the measured error-test layout must be structurally settled");
 }
@@ -3758,9 +3809,132 @@ fn native_music_shuffle_repeat_mpris_shared_policy_and_eos() {
 }
 
 #[test]
+#[ignore = "requires Xvfb and actual generated MP3 playback"]
+fn native_wave_advertised_setting_starts_on_explicit_listen() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let fixture = Fixture::new();
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    // Home loads the public presets once before the separate dialog test.
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 1);
+    this.widgets.stack.set_visible_child_name("wave-tools");
+    pump_until(|| this.widgets.home_wave.settings.is_mapped());
+    let wait_dialog = |label: &str| {
+        pump_until(|| {
+            ui.window.visible_dialog().is_some_and(|dialog| {
+                dialog.widget_name() == "music-wave-settings-dialog"
+                    && contains_text(dialog.upcast_ref(), label)
+            })
+        });
+        let dialog = ui.window.visible_dialog().unwrap();
+        let content = dialog.child().unwrap();
+        super::super::test_input::wait_for_layout(&ui.window, &content);
+        dialog
+    };
+    let descendants = |dialog: adw::Dialog| {
+        let mut widgets = vec![dialog.upcast::<gtk::Widget>()];
+        std::iter::from_fn(move || {
+            let widget = widgets.pop()?;
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                widgets.push(next);
+            }
+            Some(widget)
+        })
+    };
+    let wait_tuning = || {
+        let (mut group, mut play) = (None, None);
+        for widget in descendants(wait_dialog("Характер")) {
+            if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+                group = Some(row.clone());
+            }
+            if widget.widget_name() == "music-wave-settings-play" {
+                play = Some(widget.clone());
+            }
+        }
+        (
+            group.expect("advertised familiarity setting"),
+            play.expect("explicit session start"),
+        )
+    };
+    fixture.counts.lock().unwrap().wave_hold_settings = true;
+    native_click(&ui.window, &this.widgets.home_wave.settings);
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 2);
+    let close = descendants(wait_dialog("Загружаем настройки…"))
+        .find(|widget| widget.is::<gtk::Button>() && widget.has_css_class("close"))
+        .expect("native title bar close button");
+    native_click(&ui.window, &close);
+    pump_until(|| ui.window.visible_dialog().is_none());
+    native_click(&ui.window, &this.widgets.home_wave.settings);
+    wait_dialog("Загружаем настройки…");
+    fixture.counts.lock().unwrap().wave_hold_settings = false;
+    fixture.release_descriptor();
+    let (group, play) = wait_tuning();
+    assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 2);
+    assert_eq!(fixture.counts.lock().unwrap().wave_sessions, 0);
+    assert_eq!(group.selected(), 0);
+    native_click(&ui.window, &group);
+    assert!(
+        std::process::Command::new("xdotool")
+            .args(["key", "--clearmodifiers", "Down", "Return"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump_until(|| group.selected() == 1);
+    assert_eq!(fixture.counts.lock().unwrap().wave_sessions, 0);
+    assert!(this.admitted_wave_source().is_none());
+    capture_native("wave-personal-tuning");
+    native_click(&ui.window, &play);
+    wait_playing(this, 0);
+    let serial = this.music_serial();
+    let admitted = this.admitted_wave_source().unwrap();
+    assert_eq!(*admitted, this.personal_wave_tuning().into_source());
+    pump_until(|| ui.window.visible_dialog().is_none());
+    native_click(&ui.window, &this.widgets.home_wave.primary);
+    pump_until(|| {
+        this.music_snapshot()
+            .is_some_and(|state| state.state == PlaybackState::Paused)
+    });
+    assert_eq!(this.admitted_wave_source().as_ref(), Some(&admitted));
+    native_click(&ui.window, &this.widgets.home_wave.settings);
+    let (group, play) = wait_tuning();
+    assert_eq!(group.selected(), 1);
+    native_click(&ui.window, &play);
+    wait_playing(this, 0);
+    assert_eq!(this.music_serial(), serial);
+    {
+        let counts = fixture.counts.lock().unwrap();
+        assert_eq!(counts.wave_sessions, 1);
+        assert_eq!(
+            counts.wave_seeds,
+            ["user:onyourwave", "settingDiversity:discover"]
+        );
+    }
+    fixture.hold_descriptor();
+    fixture.counts.lock().unwrap().wave_hold_settings = true;
+    pump_until(|| ui.window.visible_dialog().is_none());
+    native_click(&ui.window, &this.widgets.home_wave.settings);
+    pump_until(|| fixture.counts.lock().unwrap().wave_settings_reads == 4);
+    wait_dialog("Загружаем настройки…");
+    this.logout();
+    fixture.release_descriptor();
+    pump_until(|| ui.window.visible_dialog().is_none());
+    assert_eq!(fixture.counts.lock().unwrap().wave_sessions, 1);
+    let cleanup = ui.close_for_smoke();
+    pump_until(|| cleanup(false));
+    assert!(cleanup(true));
+}
+
+#[test]
 #[ignore = "requires isolated session D-Bus, Xvfb, playerctl and actual generated MP3 playback"]
 fn native_wave_shared_player_feedback_batches_and_cleanup() {
-    use super::super::radio::{RadioFailure, RadioPhase, RadioStage};
+    use super::super::{
+        radio::{RadioFailure, RadioPhase, RadioStage},
+        workspace::PanelMode,
+    };
     use crate::queue::{ContextKind, RepeatMode};
     gtk::init().unwrap();
     adw::init().unwrap();
@@ -3791,6 +3965,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     let fixture = Fixture::new();
     let (_app, ui) = player_window(&fixture);
     let this = &ui.music.controller;
+    this.widgets.stack.set_visible_child_name("wave-tools");
     pump_until(|| this.widgets.home_wave.primary.is_mapped());
     assert_eq!(this.radio_status().phase, RadioPhase::Ready);
     assert!(this.radio_status().authenticated);
@@ -3824,6 +3999,26 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     assert_eq!(this.model.borrow().queue.repeat_mode(), RepeatMode::Off);
     assert!(!this.widgets.shuffle.is_sensitive());
     assert!(!this.widgets.repeat.is_sensitive());
+    let queue_action = ui.window.lookup_action("music-queue").unwrap();
+    let queue_tab = super::super::design_tests::named_widget(&ui.window, "music-now-playing-queue");
+    let presentation = super::super::design_tests::named_widget(&ui.window, "music-now-playing")
+        .parent()
+        .and_downcast::<gtk::Stack>()
+        .expect("Now Playing presentation stack");
+    assert!(!this.widgets.queue.is_visible());
+    assert!(!queue_action.is_enabled());
+    native_click(&ui.window, &this.widgets.current_art_button);
+    pump_until(|| this.now_playing.is_active() && !presentation.is_transition_running());
+    assert!(!queue_tab.is_visible());
+    assert_eq!(this.effective_panel_mode(), PanelMode::Closed);
+    assert!(
+        std::process::Command::new("xdotool")
+            .args(["key", "--clearmodifiers", "ctrl+j"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(this.close_now_playing(true));
     this.set_music_shuffle(true);
     this.set_music_repeat(RepeatMode::One);
     assert!(!this.model.borrow().queue.shuffle());
@@ -4009,20 +4204,29 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     }
     let home_serial = this.music_serial();
     let home_sessions = fixture.counts.lock().unwrap().wave_sessions;
+    // GTK maps the workspace during the closing animation while the outgoing
+    // player can still intercept native input over the navigation buttons.
+    pump_until(|| {
+        !this.now_playing.is_active()
+            && !presentation.is_transition_running()
+            && this.widgets.nav_liked.is_mapped()
+    });
     native_click(&ui.window, &this.widgets.nav_liked);
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
     native_click(&ui.window, &this.widgets.nav_wave);
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("home"));
     assert_eq!(this.music_serial(), home_serial);
     assert_eq!(fixture.counts.lock().unwrap().wave_sessions, home_sessions);
-    let hero_clicks = Rc::new(Cell::new(0));
-    let observed_clicks = hero_clicks.clone();
-    this.widgets.home_wave.primary.connect_clicked(move |_| {
-        observed_clicks.set(observed_clicks.get() + 1);
-    });
-    assert_inline_transport_target(&ui, this.widgets.home_wave.primary.upcast_ref());
-    native_click(&ui.window, &this.widgets.home_wave.primary);
-    pump_until(|| hero_clicks.get() == 1);
+    let hero = &this.widgets.home_player.open;
+    pump_until(|| inline_transport_target_ready(&ui, hero.upcast_ref()));
+    assert_inline_transport_target(&ui, hero.upcast_ref());
+    native_click(&ui.window, hero);
+    pump_until(|| this.now_playing.is_active());
+    assert_eq!(engine.snapshot().state, PlaybackState::Playing);
+    assert_eq!(this.music_serial(), home_serial);
+    assert!(this.close_now_playing(false));
+    pump_until(|| inline_transport_target_ready(&ui, this.widgets.play.upcast_ref()));
+    native_click(&ui.window, &this.widgets.play);
     pump_until(|| engine.snapshot().state == PlaybackState::Paused);
     let paused = engine.snapshot().playing_time;
     let until = Instant::now() + Duration::from_millis(300);
@@ -4173,6 +4377,8 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     pump_until(|| this.radio_idle_for_test() && this.radio_status().phase == RadioPhase::Ready);
     assert!(this.model.borrow().queue.shuffle());
     assert_eq!(this.model.borrow().queue.repeat_mode(), RepeatMode::Queue);
+    assert!(this.widgets.queue.is_mapped());
+    assert!(queue_action.is_enabled());
     let ordinary_serial = this.music_serial();
     this.play_music_context(first_context);
     assert_eq!(
@@ -4185,9 +4391,23 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     // but cannot unsend the HTTP already admitted by the worker.
     fixture.hold_descriptor();
     fixture.counts.lock().unwrap().wave_hold_feedback = true;
+    native_click(&ui.window, &this.widgets.queue);
+    pump_until(|| this.panel_mode.get() == PanelMode::Queue);
+    native_click(&ui.window, &this.widgets.current_art_button);
+    pump_until(|| queue_tab.is_mapped() && !presentation.is_transition_running());
+    native_click(&ui.window, &queue_tab);
+    pump_until(|| {
+        this.effective_panel_mode() == PanelMode::Queue && this.widgets.queue_rows.is_mapped()
+    });
     this.start_wave();
     wait_playing(this, 0);
     pump_until(|| fixture.counts.lock().unwrap().slow_started);
+    assert!(this.now_playing.is_active());
+    assert_eq!(this.effective_panel_mode(), PanelMode::Closed);
+    assert_eq!(this.panel_mode.get(), PanelMode::Closed);
+    assert!(!queue_tab.is_visible());
+    assert!(!this.widgets.queue_rows.is_mapped());
+    assert!(!queue_action.is_enabled());
     let sent = fixture.counts.lock().unwrap().wave_events.len();
     let closing = this.player.borrow().controller.clone().unwrap();
     this.logout();
@@ -4419,6 +4639,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     wait_playing(pending_this, 0);
     pending_this.start_wave();
     pump_until(|| pending.counts.lock().unwrap().slow_started);
+    assert!(pending_this.admitted_wave_source().is_none());
     let ordinary_serial = pending_this.music_serial();
     let ordinary_worker = pending_this.player.borrow().controller.clone().unwrap();
     let ordinary_occurrence = pending_this
@@ -4687,7 +4908,10 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
         counts.wave_feedback_status = Some(400);
         counts.wave_reject_event = Some("skip");
     }
-    radio.start_wave_from(crate::music::wave::WaveSource::LikedCollection);
+    radio.widgets.stack.set_visible_child_name("wave-tools");
+    let liked_wave = &radio.widgets.home_wave.liked;
+    pump_until(|| liked_wave.is_mapped() && liked_wave.is_sensitive());
+    native_click(&seeded_ui.window, liked_wave);
     pump_until(|| {
         radio.music_serial() != previous && radio.radio_status().phase == RadioPhase::Active
     });
@@ -4695,6 +4919,10 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     assert_eq!(
         seeded.counts.lock().unwrap().wave_seeds,
         ["track:42", "playlist:1234_3"]
+    );
+    assert!(
+        !liked_wave.is_sensitive(),
+        "the active collection cannot be restarted accidentally"
     );
     radio.close();
     seeded_ui.window.close();

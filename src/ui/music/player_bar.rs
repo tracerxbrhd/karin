@@ -30,6 +30,7 @@ pub(super) struct PlayerBarParts {
     pub repeat: gtk::Button,
     pub progress: gtk::Scale,
     pub volume: gtk::Scale,
+    #[cfg(test)]
     pub volume_menu: gtk::MenuButton,
 }
 
@@ -257,36 +258,11 @@ impl PlayerBarParts {
         queue.set_size_request(44, 44);
         utilities.append(&queue);
 
-        let volume_menu = gtk::MenuButton::builder()
-            .icon_name("karin-volume-symbolic")
-            .tooltip_text("Громкость")
-            .build();
-        volume_menu.set_widget_name("music-volume-menu");
-        volume_menu.set_direction(gtk::ArrowType::Up);
-        volume_menu.add_css_class("flat");
-        volume_menu.set_size_request(44, 44);
-        volume_menu.update_property(&[gtk::accessible::Property::Label("Громкость")]);
-        let volume_popover = gtk::Popover::new();
-        volume_popover.set_position(gtk::PositionType::Top);
-        volume_menu.set_popover(Some(&volume_popover));
-        let volume = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
-        volume.set_draw_value(false);
-        volume.set_value(0.7);
-        volume.set_width_request(140);
-        volume.set_sensitive(false);
-        volume.set_widget_name("music-volume");
-        volume.set_tooltip_text(Some("Громкость"));
-        volume.update_property(&[gtk::accessible::Property::Label(
-            "Громкость воспроизведения",
-        )]);
-        volume.set_hexpand(true);
-        let volume_readout = crate::ui::volume_readout::new(&volume);
-        let volume_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        super::super::margins(&volume_row, 12);
-        volume_row.append(&volume);
-        volume_row.append(&volume_readout);
-        volume_popover.set_child(Some(&volume_row));
-        utilities.append(&volume_menu);
+        let volume = crate::ui::volume_readout::control("music-volume", 0.7);
+        utilities.append(&volume.widget);
+        #[cfg(test)]
+        let volume_menu = volume.menu;
+        let volume = volume.scale;
         columns.attach(&utilities, 2, 0, 1, 1);
         let layout = columns.layout_manager().expect("native player grid layout");
         let grid_cell = |widget: &gtk::Widget| {
@@ -420,6 +396,7 @@ impl PlayerBarParts {
             repeat,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
         }
     }

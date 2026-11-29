@@ -108,6 +108,51 @@ fn complete(server: JoinHandle<Vec<String>>, listener: TcpListener) -> Vec<Strin
     }
     requests
 }
+
+#[test]
+fn home_recommendations_use_the_validated_account_and_normalize_the_landing_feed() {
+    use crate::music::home_recommendations::HomeRecommendation;
+
+    let (unvalidated, server, listener) = fixture(vec![]);
+    assert!(unvalidated.home_recommendations(&token()).is_err());
+    assert!(complete(server, listener).is_empty());
+
+    let body = json!({"result": {"blocks": [
+        {"type":"personal-playlists","entities":[
+            {"type":"personal-playlist","data":{"ready":false,"data":{"uid":1234,"kind":7,"title":"Not ready"}}},
+            {"type":"personal-playlist","data":{"ready":true,"data":{"uid":1234,"kind":8,"title":"Fresh picks"}}}
+        ]},
+        {"type":"new-releases","entities":[
+            {"type":"album","data":{"id":42,"title":"Spring release","coverUri":"avatars.yandex.net/get-music-content/1/album/%%"}},
+            {"type":"album","data":{"id":"42","title":"Duplicate"}},
+            {"type":"album","data":{"id":44,"title":"Unavailable","available":false}},
+            {"type":"album","data":{"id":"invalid","title":"Missing ID"}},
+            {"type":"album","data":{"id":43,"title":" "}}
+        ]},
+        {"type":"new-playlists","entities":[
+            {"type":"playlist","data":{"uid":1234,"kind":8,"title":"Duplicate playlist"}},
+            {"type":"playlist","data":{"uid":56,"kind":8,"title":"Recent picks"}}
+        ]},
+        {"type":"unknown","entities":[{"type":"playlist","data":{"uid":1,"kind":1,"title":"Unknown block"}}]}
+    ]}}).to_string();
+    let (service, server, listener) = search_fixture(vec![(200, body)]);
+    let cards = service.home_recommendations(&token()).unwrap();
+    assert_eq!(
+        cards
+            .iter()
+            .map(HomeRecommendation::title)
+            .collect::<Vec<_>>(),
+        ["Fresh picks", "Spring release", "Recent picks"]
+    );
+    assert!(matches!(&cards[1], HomeRecommendation::Album { id, .. } if id == "42"));
+    assert!(cards[1].cover().is_some());
+    assert!(
+        matches!(&cards[2], HomeRecommendation::Playlist(p) if p.id.owner == "56" && p.id.kind == "8")
+    );
+    let requests = complete(server, listener);
+    assert!(requests[0].starts_with("GET /landing3?blocks=personalplaylists%2Cnew-releases%2Cnew-playlists&eitherUserId=1234 HTTP/1.1"));
+}
+
 fn assert_redacted(value: impl fmt::Debug) {
     let visible = format!("{value:?}");
     for private in [

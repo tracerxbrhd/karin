@@ -611,7 +611,7 @@ impl Controller {
                     this.requests.borrow_mut().invalidate(operation);
                 }
                 this.invalidate_liked_feeds();
-                this.render_home_preview();
+                this.render_collection_overview();
                 if let Err(InteractionError::Music(
                     error @ (MusicError::AccessDenied | MusicError::Unauthenticated),
                 )) = result

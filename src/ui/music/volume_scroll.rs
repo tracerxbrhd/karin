@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Native footer input delegates to the one existing volume and panel owners.
+//! Native volume icon gestures delegate to the same GTK range as the slider.
 
 use super::*;
 
@@ -56,40 +56,42 @@ impl Controller {
                 this.toggle_current_lyrics();
             }
         });
-
-        let remainder = Rc::new(RefCell::new(VolumeScroll::default()));
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
-        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let gesture = Rc::clone(&remainder);
-        scroll.connect_scroll_begin(move |_| gesture.borrow_mut().reset());
-        let gesture = Rc::clone(&remainder);
-        scroll.connect_scroll_end(move |_| gesture.borrow_mut().reset());
-        let weak = Rc::downgrade(self);
-        let gesture = Rc::clone(&remainder);
-        scroll.connect_scroll(move |controller, _, dy| {
-            if let Some(this) = weak.upgrade() {
-                let available = !this.model.borrow().closed && this.widgets.volume.is_sensitive();
-                if available {
-                    // Release the gesture borrow before GTK renders the shared
-                    // model; a synchronous leave signal may reset this state.
-                    let volume =
-                        gesture
-                            .borrow_mut()
-                            .apply(this.music_volume(), dy, controller.unit());
-                    if let Some(volume) = volume {
-                        this.set_music_volume(volume);
-                    }
-                }
-            }
-            // A volume gesture belongs to this target even at 0/100%; it must
-            // neither open the popup nor scroll a collection behind the footer.
-            glib::Propagation::Stop
-        });
-        self.widgets.volume_menu.add_controller(scroll);
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_leave(move |_| remainder.borrow_mut().reset());
-        self.widgets.volume_menu.add_controller(motion);
     }
+}
+
+pub(in crate::ui) fn connect(
+    menu: &gtk::MenuButton,
+    scale: &gtk::Scale,
+    show_feedback: impl Fn(f64) + 'static,
+) {
+    let remainder = Rc::new(RefCell::new(VolumeScroll::default()));
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let gesture = Rc::clone(&remainder);
+    scroll.connect_scroll_begin(move |_| gesture.borrow_mut().reset());
+    let gesture = Rc::clone(&remainder);
+    scroll.connect_scroll_end(move |_| gesture.borrow_mut().reset());
+    let scale = scale.downgrade();
+    let gesture = Rc::clone(&remainder);
+    scroll.connect_scroll(move |controller, _, dy| {
+        if let Some(scale) = scale.upgrade().filter(gtk::Scale::is_sensitive) {
+            // GTK renders the shared model inside change-value, so the
+            // gesture borrow must end before dispatching the input.
+            let next = gesture
+                .borrow_mut()
+                .apply(scale.value(), dy, controller.unit());
+            if let Some(next) = next {
+                scale.emit_by_name::<bool>("change-value", &[&gtk::ScrollType::Jump, &next]);
+                show_feedback(scale.value());
+            }
+        }
+        // A volume gesture belongs to this target even at 0/100%.
+        glib::Propagation::Stop
+    });
+    menu.add_controller(scroll);
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_leave(move |_| remainder.borrow_mut().reset());
+    menu.add_controller(motion);
 }
 
 #[cfg(test)]

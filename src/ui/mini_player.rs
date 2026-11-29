@@ -187,19 +187,10 @@ impl MiniPlayer {
         reactions_slot.set_widget_name("karin-mini-reactions");
         reactions_slot.set_visible(false);
         extra.append(&reactions_slot);
-        let loudness = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        loudness.set_width_request(120);
-        loudness.set_hexpand(true);
-        loudness.set_valign(gtk::Align::Center);
-        let speaker = gtk::Image::from_icon_name("karin-volume-symbolic");
-        speaker.add_css_class("dim-label");
-        speaker.set_pixel_size(16);
-        let volume = scale("karin-mini-volume", "Громкость");
-        let volume_readout = super::volume_readout::new(&volume);
-        loudness.append(&speaker);
-        loudness.append(&volume);
-        loudness.append(&volume_readout);
-        extra.append(&loudness);
+        let volume_control = super::volume_readout::control("karin-mini-volume", 0.0);
+        let volume = volume_control.scale;
+        extra.set_halign(gtk::Align::Center);
+        extra.append(&volume_control.widget);
         content.append(&extra);
         toolbar.set_content(Some(&content));
 

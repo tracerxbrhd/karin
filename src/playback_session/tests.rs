@@ -89,7 +89,7 @@ fn private_account_bound_roundtrip_survives_reopen_without_display_or_service_se
         "construction must perform no I/O"
     );
     assert_eq!(store.load(&scope()).unwrap().status, LoadStatus::Missing);
-    let saved = snapshot(102);
+    let saved = snapshot(102).with_playing_state(true);
     let ticket = store.reserve_save(&scope()).unwrap();
     assert!(store.save_if_current(&ticket, Some(&saved)).unwrap());
     let reopened = fixture.store().load(&scope()).unwrap();
@@ -132,6 +132,7 @@ fn private_account_bound_roundtrip_survives_reopen_without_display_or_service_se
     );
     let normalized = [track("one"), track("two")];
     let restored = reopened.snapshot.unwrap().restore(&normalized).unwrap();
+    assert!(restored.resume_playing);
     assert_eq!(restored.position, Duration::from_secs(102));
     assert_eq!(restored.queue.current_index(), Some(2));
     assert_eq!(restored.queue.items().len(), 3);
@@ -399,19 +400,31 @@ fn unsafe_directory_paths_are_rejected_and_parent_symlinks_remain_linux_compatib
 }
 
 #[test]
+fn previous_snapshots_restore_paused() {
+    let old = serde_json::to_value(snapshot(30)).unwrap();
+    assert!(old.get("resume_playing").is_none());
+    let reopened: PlaybackSnapshot = serde_json::from_value(old).unwrap();
+    let restored = reopened.restore(&[track("one"), track("two")]).unwrap();
+    assert!(!restored.resume_playing);
+    assert_eq!(restored.position, Duration::from_secs(30));
+}
+
+#[test]
 fn current_loss_resets_seek_and_fresh_duration_bounds_saved_position() {
-    let original = snapshot(102);
+    let original = snapshot(102).with_playing_state(true);
     let mut short = track("one");
     short.duration_ms = Some(20_000);
     let restored = original.restore(&[short, track("two")]).unwrap();
     assert_eq!(restored.position, Duration::from_millis(19_750));
     let restored = original.restore(&[track("two")]).unwrap();
     assert!(restored.current_changed);
+    assert!(!restored.resume_playing);
     assert_eq!(restored.position, Duration::ZERO);
     assert_eq!(restored.omitted, 2);
     assert_eq!(restored.queue.items().len(), 1);
     let restored = original.restore(&[]).unwrap();
     assert!(restored.queue.items().is_empty());
+    assert!(!restored.resume_playing);
     assert_eq!(restored.position, Duration::ZERO);
 }
 

@@ -311,6 +311,12 @@ def log_contains(value):
     return value in application_log.read_text(errors="replace")
 
 
+def audio_requests():
+    return application_log.read_text(errors="replace").count(
+        "request=original-audio credential-free=true"
+    )
+
+
 def current_info_menu():
     # Row menus intentionally share this visible action label. Start at the
     # current Info heading and take its closest owning pane, never the window.
@@ -444,6 +450,73 @@ def exercise_system_preferences():
     assert (after["previous"], after["next"]) == (before["previous"], before["next"])
 
 
+def application_menu_items():
+    menu = widget("Меню приложения", "menu")
+    return [
+        item for item in tree(menu["ref"], depth_first=True)
+        if visible(item) and item["role"] in ("menu item", "check menu item")
+    ]
+
+
+def private_menu_item(items):
+    # The main menu starts with updates and Preferences on every page. GTK
+    # 4.14 can omit the accessible names of native model buttons.
+    private = items[2]
+    # AT-SPI state 41 is CHECKABLE. GTK can export the generic menu-item role
+    # for a checkbox while still providing its checked state to assistive tools.
+    assert private["states"][1] & (1 << 9)
+    assert private["name"] in ("", "Скрывать активность в Discord")
+    return private
+
+
+def focus_menu_item(items, target):
+    # GTK 4.14 exports empty model-button names. Follow native focus, which
+    # skips disabled actions as a keyboard user moves through the menu.
+    def focused_item():
+        return next((item["ref"] for item in items
+                     if call(item["ref"], ACCESS, "GetState")[0][0] & (1 << 12)), None)
+
+    for _ in items:
+        focused = wait(focused_item, "application menu focus")
+        if focused == target:
+            return
+        key("Down")
+        wait(lambda: not call(focused, ACCESS, "GetState")[0][0] & (1 << 12),
+             "next application menu item")
+    raise AssertionError("Application menu target did not receive native focus")
+
+
+def enter_catalog_link(url):
+    key("ctrl+o")
+    entry = widget("Ссылка Яндекс Музыки")
+    wait(lambda: call(entry["ref"], ACCESS, "GetState")[0][0] & (1 << 12),
+         "catalog link entry focused")
+    typed(url)
+
+
+def exercise_catalog_links():
+    enter_catalog_link("https://unrelated.invalid/track/47")
+    widget("Поддерживаются ссылки на треки и альбомы.", "label")
+    assert not widget("Открыть", "button")["states"][0] & (1 << 24)
+    key("Escape")
+    wait(lambda: not find("Ссылка Яндекс Музыки"), "catalog link dialog closed")
+
+    enter_catalog_link("https://music.yandex.com/album/7/track/47?utm_source=fixture")
+    key("Return")
+    widget("Original lantern song", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "linked track started automatically"
+    capture("00c-linked-track")
+    key("alt+Left")
+    wait(lambda: not find("Original lantern song", "label"), "back from the linked track")
+
+    enter_catalog_link("karin-music://catalog/album/7")
+    key("Return")
+    widget("Original acceptance collection", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "linked album started automatically"
+    capture("00d-linked-album")
+    key("alt+Left")
+
+
 def exercise_welcome(window_id):
     heading = "Ваша музыка — в Karin"
     sign_in = "Войти через Яндекс"
@@ -463,9 +536,9 @@ def exercise_welcome(window_id):
     assert not find("Поиск музыки", "search box")
     assert not find("Диагностика", "label")
     click(widget("Меню приложения"))
-    menu = widget("Меню приложения", "menu")
-    items = [item for item in tree(menu["ref"]) if visible(item) and item["role"] == "menu item"]
-    assert len(items) == 5, "Signed-out menu must expose updates, preferences, shortcuts, About and Quit"
+    items = application_menu_items()
+    assert len(items) == 7, "Signed-out menu must include the private listening and link actions"
+    assert not is_checked(private_menu_item(items))
     key("Escape")
 
     login = widget(sign_in, "button")
@@ -495,8 +568,11 @@ try:
             ["gdbus", "wait", "--session", "--timeout=5", "org.a11y.atspi.Registry"],
             check=True,
         )
+    startup = ["--ui-fixture"] if args.welcome_only else [
+        "--application-fixture", "--open-link", "https://music.yandex.ru/track/46",
+    ]
     app = subprocess.Popen(
-        [str(binary), "--ui-fixture" if args.welcome_only else "--application-fixture"],
+        [str(binary), *startup],
         env={**env, "ADW_DEBUG_COLOR_SCHEME": f"prefer-{args.theme}"} if args.welcome_only else env,
         stdout=application_log.open("w"),
         stderr=subprocess.STDOUT,
@@ -526,31 +602,74 @@ try:
         print(json.dumps(record, ensure_ascii=False))
         raise SystemExit(0)
     widget("Моя коллекция", "toggle button")
+    widget("Original river song", "label")
+    wait(lambda: not find("Ссылка откроется после входа в аккаунт."),
+         "catalog link sign-in notice cleared after validation")
+    assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
+    key("alt+Left")
+    wait(lambda: not find("Original river song", "label"), "back from the startup track")
+    default_wave = widget("Моя волна", "button")
+    widget("Варианты «Моей волны»", "label")
+    preset = widget("Незнакомое", "button")
+    assert not prop(default_wave["ref"], ACCESS, "Description")
+    assert not prop(preset["ref"], ACCESS, "Description")
+    assert log_contains("request=home-wave-settings")
+    assert not log_contains("request=home-wave-session"), "Home started a station on arrival"
+    assert not find("First Home recommendation", "button")
+    assert not find("Home recommendation playlist", "button")
+    assert not find("Продолжить слушать") and not find("Сценарии Волны")
     capture("00-startup")
+    requests_before_wave = audio_requests()
+    click(preset)
+    wait(
+        lambda: log_contains(
+            "request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
+        ),
+        "advertised Home preset sent its exact Wave seed",
+    )
+    wait(lambda: audio_requests() > requests_before_wave, "tuned Wave requested audio")
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original Wave song"
+        and media_property("Position") > 0,
+        "tuned Wave audio advances through the ordinary player",
+    )
+    wait(
+        lambda: log_contains("event=home-wave-track-started"),
+        "tuned Wave reported the actual track start",
+    )
+    wait(
+        lambda: prop(preset["ref"], ACCESS, "Description") == "Текущий режим",
+        "the admitted tuned Wave is highlighted",
+    )
+    assert not prop(default_wave["ref"], ACCESS, "Description")
+    click(widget("Сейчас играет: Original Wave song · Karin original recording", "button"))
+    widget("Моя волна · Незнакомое", "label")
+    key("Escape")
+    wait(lambda: not find("Моя волна · Незнакомое", "label"), "closed Now Playing")
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "tuned Wave stopped")
+    wait(
+        lambda: not prop(widget("Незнакомое", "button")["ref"], ACCESS, "Description"),
+        "stopping Wave removed its highlight",
+    )
+    exercise_catalog_links()
     # Release metadata must reach the actual native About dialog, not just CLI.
     click(widget("Меню приложения"))
-    about_menu = widget("Меню приложения", "menu")
-    # Traverse nested menu sections in native visual order before selecting About.
-    menu_items = [item for item in tree(about_menu["ref"], depth_first=True)
-                  if visible(item) and item["role"] == "menu item"]
-    assert len(menu_items) == 8, "Unexpected application menu structure"
+    menu_items = application_menu_items()
+    assert len(menu_items) == 10, "Unexpected application menu structure"
     assert all(item["name"] != "Диагностика" for item in menu_items)
+    private = private_menu_item(menu_items)
+    assert not is_checked(private)
+    focus_menu_item(menu_items, private["ref"])
+    key("Return")
+    wait(lambda: not find("Меню приложения", "menu"), "application menu closed")
+    click(widget("Меню приложения"))
+    menu_items = application_menu_items()
+    assert is_checked(private_menu_item(menu_items)), "Private listening checkbox did not report checked state"
     target = menu_items[-2]["ref"]  # About precedes Quit in this menu.
     assert all(item["states"][0] & (1 << 24) for item in menu_items[-2:]), "About/Quit unavailable"
-
-    # GTK 4.14 exports empty model-button names. Follow actual native focus;
-    # disabled actions are skipped by GTK rather than counted as key presses.
-    def menu_focus():
-        return next((item["ref"] for item in menu_items
-                     if call(item["ref"], ACCESS, "GetState")[0][0] & (1 << 12)), None)
-
-    for _ in range(len(menu_items)):
-        focused = wait(menu_focus, "application menu focus")
-        if focused == target:
-            break
-        key("Down")
-        wait(lambda: not call(focused, ACCESS, "GetState")[0][0] & (1 << 12), "next application menu item")
-    assert call(target, ACCESS, "GetState")[0][0] & (1 << 12), "About did not receive native focus"
+    focus_menu_item(menu_items, target)
     key("Return")
     application_version = version.splitlines()[0].removeprefix("Karin ")
     widget(application_version)
@@ -572,11 +691,26 @@ try:
     # The actual library has arrived from the authenticated loopback request.
     row = track_row("Original river song", "liked page")
     capture("01-library")
+    requests_before_liked = audio_requests()
     click(row)
     wait(
-        lambda: log_contains("request=original-audio credential-free=true"),
-        "real GStreamer source request",
+        lambda: audio_requests() > requests_before_liked,
+        "real GStreamer source request for the liked track",
     )
+    wait(lambda: media_property("PlaybackStatus") == "Playing", "MPRIS confirms playback")
+    click(widget("Сейчас играет: Original river song · Karin original recording", "button"))
+    widget("Понравившиеся треки", "label")
+    key("Escape")
+    wait(lambda: not find("Понравившиеся треки", "label"), "closed Now Playing")
+    playing = media_snapshot()
+    enter_catalog_link("https://music.yandex.ru/track/47")
+    key("Return")
+    widget("Original lantern song", "label")
+    after_link = media_snapshot()
+    for field in ("occurrence", "status", "volume", "previous", "next"):
+        assert after_link[field] == playing[field], f"linked track altered MPRIS {field}"
+    key("alt+Left")
+    widget("Мне нравится", "label")
     # Footer Lyrics is reached through an ordinary accessible button.
     lyrics = wait(
         lambda: next(
@@ -669,6 +803,10 @@ try:
     widget("LRCLIB", "label")
     capture("04-lrc-after-natural-transition")
     exercise_system_preferences()
+    # Keep the short fixture track from reaching EOS while its Info menu is open.
+    # A real track change correctly closes that menu and switches its selection.
+    assert media_snapshot()["occurrence"] == playing["occurrence"]
+    playerctl("position", "0")
     # The current occurrence's ordinary Info menu must bind the same player.
     info = wait(
         lambda: next(
@@ -786,6 +924,9 @@ try:
         "restart window",
     )[0]
     input_("windowfocus", "--sync", window)
+    click(widget("Меню приложения"))
+    assert not is_checked(private_menu_item(application_menu_items()))
+    key("Escape")
     key("ctrl+comma")
     check_presentation()
     capture("09a-restart-style-preference")
@@ -817,6 +958,8 @@ try:
         version=version,
         ordinary_executable=True,
         native_about_version_checked=True,
+        catalog_links_keyboard_activation_and_no_autoplay=True,
+        catalog_links_preserve_active_playback=True,
         remembered_consent_after_restart=True,
         theme=args.theme,
         style="system",
@@ -826,6 +969,8 @@ try:
         preferences_preserve_playback=True,
         user_events="native AT-SPI Click + XTest input",
         original_local_audio=True,
+        home_wave_preset_seed="settingDiversity:discover",
+        home_wave_preset_audio_played_and_stopped=True,
         yandex_text_then_explicit_consent_then_lrclib=True,
         search_uses_music_service_fixture=True,
         real_account=False,

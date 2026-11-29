@@ -72,6 +72,9 @@ pub(crate) fn fixture(count: usize, malformed: bool) -> Fixture {
 pub(crate) fn fixture_native(count: usize) -> Fixture {
     make_fixture(count, false, true, false)
 }
+pub(crate) fn fixture_with_first_album(count: usize) -> Fixture {
+    make_fixture(count, false, true, true)
+}
 fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -120,6 +123,7 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
                     .next()
                     .unwrap();
                 let reply = match path {
+                    "/rotor/wave/settings" if native && header.starts_with("GET ") => json!({"result":{}}),
                     "/account/status" => json!({"result":{"account":{"uid":1234,"displayName":"Synthetic index account"}}}),
                     "/users/1234/dislikes/tracks" => json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}}),
                     "/users/1234/likes/tracks" | "/users/1234/playlists/7" => {

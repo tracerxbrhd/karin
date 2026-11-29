@@ -33,6 +33,7 @@ mod navigation;
 mod navigation_tests;
 mod now_playing;
 mod now_playing_host;
+mod open_catalog_link;
 mod persistence;
 mod playback_restore;
 mod player;
@@ -58,7 +59,8 @@ mod system_media;
 mod test_input;
 mod track_extras;
 mod track_pane;
-mod volume_scroll;
+pub(super) mod volume_scroll;
+mod wave_settings;
 mod welcome;
 mod workspace;
 mod wrap_row;
@@ -86,7 +88,10 @@ use crate::auth::BrowserMode;
 use crate::{
     artwork::{ArtworkLoader, CoverArt},
     auth::{AuthAttempt, AuthError, AuthProvider},
-    music::{Album, Artist, MusicError, MusicService, Page, Playlist, SearchKind, Track},
+    music::{
+        Album, Artist, MusicError, MusicService, Page, Playlist, SearchKind, Track,
+        public_links::CatalogLink,
+    },
     queue::{ContextKind, MusicQueue, PlaybackContext},
     session::AccessToken,
 };
@@ -136,14 +141,11 @@ struct Widgets {
     status: adw::ActionRow,
     status_revealer: gtk::Revealer,
     home_signedin: gtk::Box,
-    home_hero: gtk::Box,
-    home_liked: gtk::Button,
-    home_playlists: gtk::Button,
-    home_search: gtk::Button,
+    home_player: home::Player,
+    home_wave_presets: home::carousel::Carousel,
+    home_recommendations: home::carousel::Carousel,
     home_wave: home::WaveParts,
-    home_queue: gtk::Label,
-    home_preview: gtk::ListBox,
-    home_collections: gtk::FlowBox,
+    home_library: home::library::Library,
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
@@ -194,6 +196,7 @@ struct Widgets {
     lyrics: gtk::ToggleButton,
     progress: gtk::Scale,
     volume: gtk::Scale,
+    #[cfg(test)]
     volume_menu: gtk::MenuButton,
     previous: gtk::Button,
     next: gtk::Button,
@@ -220,6 +223,7 @@ struct Controller {
     artwork: Option<ArtworkLoader>,
     player: RefCell<player::MusicPlayback>,
     radio: RefCell<radio::RadioLifecycle>,
+    wave_settings_read: RefCell<Option<wave_settings::PendingRead>>,
     system_media: RefCell<system_media::SystemMedia>,
     tray: RefCell<Weak<WindowTray>>,
     persistence: RefCell<persistence::State>,
@@ -232,6 +236,8 @@ struct Controller {
     info_host: RefCell<Option<workspace::InfoHost>>,
     info_observed: RefCell<Option<workspace::CurrentOccurrence>>,
     info_target_epoch: Cell<u64>,
+    pending_catalog_link: Cell<Option<CatalogLink>>,
+    pending_catalog_notice: RefCell<Option<adw::Toast>>,
     panel_mode: Cell<workspace::PanelMode>,
     catalog_rows: RefCell<catalog_layout::CatalogRows>,
     current_art_cover: RefCell<Option<Option<CoverArt>>>,
@@ -456,6 +462,7 @@ impl MusicPane {
         nav_search.add_css_class("flat");
         nav_search.add_css_class("music-header-control");
         nav_search.set_widget_name("music-navigation-search");
+        nav_search.set_size_request(26, 38);
         let search = search_toolbar::entry("Поиск…", "music-search", "Поиск музыки");
         let search_header = search_header::SearchHeader::new(&segments, &search, &nav_search);
         navigation.append(&search_header);
@@ -472,16 +479,17 @@ impl MusicPane {
         let home::HomeParts {
             home,
             home_signedin,
-            home_hero,
-            home_liked,
-            home_playlists,
-            home_search,
+            home_player,
+            home_wave_presets,
+            home_recommendations,
+            wave_tools,
             home_wave,
-            home_queue,
-            home_preview,
-            home_collections,
+            home_library,
         } = home::HomeParts::new();
         stack.add_titled(&home, Some("home"), "Главная");
+        // These retained discovery views are loaded only when shown.
+        stack.add_named(&wave_tools, Some("wave-tools"));
+        stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -654,6 +662,7 @@ impl MusicPane {
             repeat,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
         } = player_bar::PlayerBarParts::new();
 
@@ -687,14 +696,11 @@ impl MusicPane {
             status,
             status_revealer,
             home_signedin,
-            home_hero,
-            home_liked,
-            home_playlists,
-            home_search,
+            home_player,
+            home_wave_presets,
+            home_recommendations,
             home_wave,
-            home_queue,
-            home_preview,
-            home_collections,
+            home_library,
             stack,
             library_mode,
             primary_navigation: navigation,
@@ -745,6 +751,7 @@ impl MusicPane {
             lyrics,
             progress,
             volume,
+            #[cfg(test)]
             volume_menu,
             previous,
             next,
@@ -790,6 +797,7 @@ impl MusicPane {
             artwork,
             player: RefCell::new(player::MusicPlayback::default()),
             radio: RefCell::new(radio::RadioLifecycle::default()),
+            wave_settings_read: RefCell::new(None),
             system_media: RefCell::new(system_media::SystemMedia::default()),
             tray: RefCell::default(),
             persistence: RefCell::new(persistence_state),
@@ -802,6 +810,8 @@ impl MusicPane {
             info_host: RefCell::new(None),
             info_observed: RefCell::new(None),
             info_target_epoch: Cell::new(0),
+            pending_catalog_link: Cell::new(None),
+            pending_catalog_notice: RefCell::new(None),
             panel_mode: Cell::new(workspace::PanelMode::Closed),
             catalog_rows: RefCell::new(catalog_layout::CatalogRows::default()),
             current_art_cover: RefCell::new(None),
@@ -879,6 +889,15 @@ impl MusicPane {
     }
 
     pub(in crate::ui) fn add_compact_navigation_setters(&self, breakpoint: &adw::Breakpoint) {
+        self.add_navigation_label_setters(breakpoint);
+        breakpoint.add_setter(
+            &self.controller.widgets.nav_search,
+            "width-request",
+            Some(&20.to_value()),
+        );
+    }
+
+    pub(in crate::ui) fn add_navigation_label_setters(&self, breakpoint: &adw::Breakpoint) {
         for label in &self.controller.widgets.nav_labels {
             breakpoint.add_setter(label, "visible", Some(&false.to_value()));
         }
@@ -1076,23 +1095,8 @@ impl Controller {
             }
         });
         self.connect_account_menu();
-        for (button, page) in [
-            (&self.widgets.home_liked, "library"),
-            (&self.widgets.home_playlists, "playlists"),
-        ] {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.navigate_music_section(page);
-                }
-            });
-        }
-        let weak = Rc::downgrade(self);
-        self.widgets.home_search.connect_clicked(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.open_global_search();
-            }
-        });
+        self.connect_home_player();
+        self.connect_home_carousels();
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1205,6 +1209,14 @@ impl Controller {
                 this.cancel_wave_start();
             }
         });
+        self.connect_wave_settings();
+        self.connect_home_library();
+        let weak = Rc::downgrade(self);
+        self.widgets.home_wave.liked.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.start_liked_wave_from_home();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.widgets.clear_queue.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1269,6 +1281,7 @@ impl Controller {
             }
         }
         let queue_action = gio::SimpleAction::new("music-queue", None);
+        queue_action.set_enabled(false);
         let weak = Rc::downgrade(self);
         queue_action.connect_activate(move |_, _| {
             if let Some(this) = weak.upgrade() {
@@ -1305,11 +1318,13 @@ impl Controller {
             !ready && !signing_in && !model.closed && !self.persistence_blocks_login(),
         );
         self.widgets.home_signedin.set_visible(ready);
+        if !ready {
+            self.widgets.home_library.clear();
+            self.widgets.home_player.render(None, self.artwork.as_ref());
+            self.widgets.home_wave_presets.clear();
+            self.widgets.home_recommendations.clear();
+        }
         self.widgets.player_surface.set_visible(ready);
-        self.widgets.home_liked.set_sensitive(ready);
-        self.widgets.home_playlists.set_sensitive(ready);
-        self.widgets.home_search.set_sensitive(ready);
-        self.widgets.queue.set_sensitive(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
         self.widgets.nav_liked.set_sensitive(ready);
@@ -1331,7 +1346,6 @@ impl Controller {
                 "music-library",
                 "music-playlists",
                 "music-search",
-                "music-queue",
             ] {
                 if let Some(action) = window
                     .lookup_action(name)
@@ -1359,6 +1373,7 @@ impl Controller {
         self.widgets.status_revealer.set_visible(show_status);
         self.widgets.status_revealer.set_reveal_child(show_status);
         drop(model);
+        self.sync_queue_availability();
         self.sync_music_back();
         self.render_catalog_refresh();
         // The shell's visibility handler may synchronously reconcile Music
@@ -1373,6 +1388,7 @@ impl Controller {
         if self.model.borrow().closed {
             return;
         }
+        self.clear_pending_catalog_link();
         self.close_playback_restore();
         self.retire_playlist_management();
         self.cancel_radio();
@@ -1425,6 +1441,7 @@ impl Controller {
     }
 
     fn logout(self: &Rc<Self>) {
+        self.clear_pending_catalog_link();
         self.dismiss_delivery_probe();
         self.retire_playlist_management();
         self.clear_cache_presence();
@@ -1491,7 +1508,7 @@ impl Controller {
         self.clear_search_feedback();
         clear_box(&self.widgets.library_feedback);
         clear_box(&self.widgets.library_hero);
-        self.render_home_preview();
+        self.render_collection_overview();
         clear_box(&self.widgets.detail);
         self.widgets.library_next.set_visible(false);
         self.widgets.library_previous.set_visible(false);
@@ -2037,9 +2054,14 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    /// Empty related results for older focused native fixtures. Only the new
-    /// exact read-only route is admitted; all other server assertions remain.
-    pub(super) fn empty_similar_response(path: &str) -> Option<serde_json::Value> {
+    /// Empty responses for small read-only features unrelated to a fixture.
+    /// All other server assertions remain enforced.
+    pub(super) fn empty_secondary_catalog_response(path: &str) -> Option<serde_json::Value> {
+        match path {
+            "/rotor/wave/settings" => return Some(json!({"result":{}})),
+            "/landing3" => return Some(json!({"result":{"blocks":[]}})),
+            _ => {}
+        }
         let id = path.strip_prefix("/tracks/")?.strip_suffix("/similar")?;
         if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -2272,28 +2294,44 @@ mod tests {
             for (index, (prefix, status, body, delayed)) in responses.into_iter().enumerate() {
                 let deadline = Instant::now() + Duration::from_secs(8);
                 let mut stream = loop {
-                    match listener.accept() {
-                        Ok((stream, _)) => break stream,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            thread::sleep(Duration::from_millis(5))
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(error)
+                                if error.kind() == std::io::ErrorKind::WouldBlock
+                                    && Instant::now() < deadline =>
+                            {
+                                thread::sleep(Duration::from_millis(5))
+                            }
+                            Err(error) => panic!("validation fixture request missing: {error}"),
                         }
-                        Err(error) => panic!("validation fixture request missing: {error}"),
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                        request.push(byte[0]);
+                        assert!(request.len() < 32 * 1024);
                     }
+                    let request = String::from_utf8(request).unwrap();
+                    if request.starts_with("GET /rotor/wave/settings?") {
+                        assert!(request.contains("authorization: OAuth synthetic-ui-token"));
+                        let body = empty_secondary_catalog_response("/rotor/wave/settings")
+                            .unwrap()
+                            .to_string();
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        continue;
+                    }
+                    assert!(request.starts_with(prefix));
+                    break stream;
                 };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut byte = [0];
-                while !request.ends_with(b"\r\n\r\n") {
-                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
-                    request.push(byte[0]);
-                    assert!(request.len() < 32 * 1024);
-                }
-                assert!(String::from_utf8(request).unwrap().starts_with(prefix));
                 server_requested.store(index + 1, Ordering::Release);
                 if delayed {
                     wait_for_release
@@ -2555,11 +2593,12 @@ mod tests {
                 let independent_dislike = request.starts_with("GET /users/1234/dislikes/tracks");
                 let independent_membership = !request.starts_with(prefix)
                     && (request.starts_with("GET /users/1234/likes/tracks") || independent_dislike);
-                let independent_similar = request
+                let independent_catalog = request
                     .strip_prefix("GET ")
                     .and_then(|line| line.split_whitespace().next())
-                    .and_then(empty_similar_response);
-                let independent_read = independent_membership || independent_similar.is_some();
+                    .and_then(|target| target.split('?').next())
+                    .and_then(empty_secondary_catalog_response);
+                let independent_read = independent_membership || independent_catalog.is_some();
                 assert!(request.starts_with(prefix) || independent_read);
                 assert!(
                     !request
@@ -2583,7 +2622,7 @@ mod tests {
                         .recv_timeout(Duration::from_secs(8))
                         .unwrap();
                 }
-                let body = if let Some(response) = independent_similar {
+                let body = if let Some(response) = independent_catalog {
                     response.to_string()
                 } else if independent_dislike {
                     dislike_body.clone()
@@ -2721,7 +2760,9 @@ mod tests {
         assert!(this.widgets.home_signedin.is_visible());
         assert!(!this.widgets.welcome.page.is_visible());
         assert!(this.widgets.workspace.is_visible());
-        assert_eq!(rows(&this.widgets.home_preview), 0);
+        assert!(this.widgets.home_player.widget.is_mapped());
+        assert!(this.widgets.home_wave_presets.widget.is_mapped());
+        assert!(!this.widgets.home_recommendations.widget.is_mapped());
         for retired_notice in ["Функция проходит проверку", "Предварительная версия"]
         {
             assert!(!contains_text(
@@ -2729,15 +2770,16 @@ mod tests {
                 retired_notice
             ));
         }
+        assert!(!this.widgets.home_wave.widget.is_mapped());
         assert!(contains_text(
             this.widgets.home_signedin.upcast_ref(),
-            "Персональная музыка, которая подстраивается под ваш вкус."
+            "Выберите музыку, чтобы начать"
         ));
         assert_eq!(this.radio_status().phase, radio::RadioPhase::Ready);
         assert!(this.radio_status().authenticated);
         assert!(
             this.widgets.home_wave.primary.is_sensitive(),
-            "validated normal startup offers Wave without an enable action"
+            "validated startup keeps the retained Wave route ready"
         );
         assert!(!this.widgets.home_wave.cancel.is_visible());
         assert!(this.radio_idle_for_test());
@@ -2753,14 +2795,13 @@ mod tests {
             })
         });
         assert_eq!(ui.stack.visible_child_name().as_deref(), Some("home"));
-        this.widgets.home_search.emit_clicked();
         assert_eq!(
             this.widgets.stack.visible_child_name().as_deref(),
             Some("home"),
             "opening global search keeps Home visible until a query is submitted"
         );
         assert!(this.widgets.search.is_mapped());
-        this.widgets.home_liked.emit_clicked();
+        gtk::prelude::WidgetExt::activate_action(&window, "win.music-library", None).unwrap();
         assert_eq!(
             this.widgets.stack.visible_child_name().as_deref(),
             Some("library")

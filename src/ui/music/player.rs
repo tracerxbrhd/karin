@@ -153,7 +153,7 @@ impl Default for MusicPlayback {
             reported_error: None,
             ended_handled: false,
             stopped: false,
-            volume: 0.7,
+            volume: f64::from(crate::settings::DEFAULT_VOLUME_PERCENT) / 100.0,
             output: PlaybackOutput::System,
             cache_fill_running: false,
             cache_fill_cancel: None,
@@ -250,7 +250,7 @@ impl Controller {
         if context.source_kind() == crate::queue::ContextKind::Wave {
             self.widgets
                 .status
-                .set_title("Запустите новую «Мою волну» на Главной.");
+                .set_title("Запустите «Мою волну» из меню трека или из «Мне нравится».");
             return;
         }
         if !context.items()[context.current_index()].available {
@@ -288,9 +288,9 @@ impl Controller {
 
     pub(super) fn play_music_queue(self: &Rc<Self>, index: usize) {
         if self.is_wave_queue() && !self.wave_current_allowed() {
-            self.widgets
-                .status
-                .set_title("Радиосессия завершена. Запустите новую волну на Главной.");
+            self.widgets.status.set_title(
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+            );
             return;
         }
         {
@@ -450,8 +450,16 @@ impl Controller {
             .music_snapshot()
             .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
         {
-            self.music_command(PlaybackController::pause);
-            self.note_playback_intent();
+            let result = self
+                .player
+                .borrow()
+                .controller
+                .as_ref()
+                .map(PlaybackController::pause);
+            if self.music_command_result(result) {
+                self.player.borrow_mut().play_intent = false;
+                self.note_playback_intent();
+            }
         }
     }
 
@@ -510,10 +518,15 @@ impl Controller {
         }
     }
 
-    pub(super) fn set_music_volume(&self, volume: f64) {
+    pub(super) fn set_music_volume(self: &Rc<Self>, volume: f64) {
         if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
             return;
         }
+        self.apply_music_volume(volume);
+        self.remember_music_volume((volume * 100.0).round() as u8);
+    }
+
+    pub(super) fn apply_music_volume(&self, volume: f64) {
         self.player.borrow_mut().volume = volume;
         self.music_command(|controller| controller.set_volume(volume));
         self.render_music_player();
@@ -521,9 +534,9 @@ impl Controller {
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
         if !self.wave_current_allowed() {
-            self.widgets
-                .status
-                .set_title("Радиосессия завершена. Запустите новую волну на Главной.");
+            self.widgets.status.set_title(
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+            );
             return;
         }
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
@@ -953,6 +966,13 @@ impl Controller {
         player.restored_occurrence = model.queue.current_occurrence_id().cloned();
         player.track = model.queue.current().map(|track| track.id.clone());
         player.stopped = model.queue.current().is_none();
+    }
+
+    pub(super) fn music_playing_at_exit(&self) -> bool {
+        self.player.borrow().play_intent
+            && self
+                .music_snapshot()
+                .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
     }
 
     pub(super) fn music_requested(&self) -> bool {
@@ -1644,7 +1664,7 @@ impl Controller {
         }
         self.widgets.previous.set_sensitive(controls.previous);
         self.widgets.next.set_sensitive(controls.next);
-        ProgressPresentation::new(
+        let progress = ProgressPresentation::new(
             snapshot.as_ref(),
             selected.and_then(|track| track.duration_ms),
             player.restored_position.or_else(|| {
@@ -1654,11 +1674,15 @@ impl Controller {
                     .filter(|_| player.failure.is_none() && state != PlaybackState::Error)
                     .map(|_| Duration::ZERO)
             }),
-        )
-        .apply(
+        );
+        progress.apply(
             &self.widgets.progress,
             &self.widgets.position,
             controls.seek,
+        );
+        self.widgets.home_player.render(
+            selected.filter(|_| controls.ready && active_footer),
+            self.artwork.as_ref(),
         );
         drop(player);
         drop(model);

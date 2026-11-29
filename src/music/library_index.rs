@@ -51,12 +51,7 @@ impl CollectionSnapshot {
             && tracks
                 .iter()
                 .zip(self.selectors.iter())
-                .all(|(track, selector)| {
-                    track.id == *selector
-                        || selector.split_once(':').is_some_and(|(id, album)| {
-                            track.id == id && track.album_id.as_deref() == Some(album)
-                        })
-                })
+                .all(|(track, selector)| track_matches_selector(track, selector))
     }
     /// The admitted sequence and provider size must agree, including at the limit.
     pub fn same_membership(&self, other: &Self) -> bool {
@@ -81,6 +76,13 @@ impl CollectionSnapshot {
     ) -> Option<super::playlist_management::PlaylistTrackRemoval> {
         self.playlist_edit.as_ref()?.removal(position)
     }
+}
+
+pub(crate) fn track_matches_selector(track: &Track, selector: &str) -> bool {
+    track.id == selector
+        || selector
+            .split_once(':')
+            .is_some_and(|(id, album)| track.id == id && track.album_id.as_deref() == Some(album))
 }
 
 #[derive(Clone)]

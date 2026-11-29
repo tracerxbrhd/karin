@@ -58,6 +58,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         lyrics_external_auto: true,
         discord_presence: false,
         close_to_tray: true,
+        volume_percent: 37,
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -67,6 +68,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
     assert_eq!(saved["preferences"]["discord_presence"], false);
     assert_eq!(saved["preferences"]["close_to_tray"], true);
+    assert_eq!(saved["preferences"]["volume_percent"], 37);
     let file = std::fs::metadata(fixture.file()).unwrap();
     let directory = std::fs::metadata(fixture.file().parent().unwrap()).unwrap();
     assert_eq!(file.permissions().mode() & 0o7777, 0o600);
@@ -81,6 +83,33 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         "committed writes leave no temporary preference files"
     );
     assert!(!format!("{store:?}").contains("karin-settings-"));
+}
+
+#[test]
+fn retired_audio_options_preserve_preferences_from_the_acceptance_build() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let preferences = Preferences {
+        appearance: Appearance::Dark,
+        remember_login: false,
+        forget_pending: true,
+        cache_enabled: false,
+        ..Preferences::default()
+    };
+    store.save(&preferences).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    saved["preferences"]["track_transition"] = "crossfade".into();
+    saved["preferences"]["crossfade_seconds"] = 7.into();
+    fixture.replace(&serde_json::to_vec(&saved).unwrap());
+
+    let reopened = fixture.store().load().unwrap();
+    assert_eq!(reopened.status, LoadStatus::Loaded);
+    assert_eq!(reopened.preferences, preferences);
+    store.save(&reopened.preferences).unwrap();
+    let persisted = std::fs::read_to_string(fixture.file()).unwrap();
+    assert!(!persisted.contains("track_transition"));
+    assert!(!persisted.contains("crossfade_seconds"));
 }
 
 #[test]
@@ -128,6 +157,20 @@ fn omitted_new_preferences_use_safe_defaults_without_accepting_unknown_fields() 
     assert!(!loaded.preferences.discord_presence);
     assert!(!loaded.preferences.close_to_tray);
     assert_eq!(loaded.preferences.cache_limit, CacheLimit::GiB2);
+    assert_eq!(loaded.preferences.volume_percent, DEFAULT_VOLUME_PERCENT);
+
+    fixture.replace(br#"{"version":3,"preferences":{"appearance":"light","volume_percent":101}}"#);
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.status, LoadStatus::Loaded);
+    assert_eq!(loaded.preferences.appearance, Appearance::Light);
+    assert_eq!(loaded.preferences.volume_percent, DEFAULT_VOLUME_PERCENT);
+    assert_eq!(
+        store.save(&Preferences {
+            volume_percent: 101,
+            ..Preferences::default()
+        }),
+        Err(SettingsError::InvalidPreferences)
+    );
 }
 
 #[test]
@@ -203,6 +246,7 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     lyrics_external_auto: false,
                     discord_presence: false,
                     close_to_tray: false,
+                    volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -235,6 +279,7 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         lyrics_external_auto: !private_choices,
                         discord_presence: false,
                         close_to_tray: false,
+                        volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -281,6 +326,7 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         lyrics_external_auto: true,
         discord_presence: true,
         close_to_tray: false,
+        volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
     };
     store.save(&expected).unwrap();
     for style in [
@@ -330,6 +376,7 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 lyrics_external_auto: true,
                 discord_presence: true,
                 close_to_tray: false,
+                volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);
@@ -671,5 +718,168 @@ fn malformed_optional_flags_stay_disabled_and_preserve_barriers() {
             &serde_json::to_vec(&serde_json::json!({"version":3,"preferences":values})).unwrap(),
         );
         assert_eq!(store.load().unwrap().preferences, original);
+    }
+}
+
+#[test]
+fn home_profile_loads_only_for_its_owner_and_forget_supersedes_pending_writes() {
+    use crate::cache::AccountScope;
+    use home::{Entry, ItemId, Profile};
+
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let preferences = Preferences {
+        appearance: Appearance::Dark,
+        ..Preferences::default()
+    };
+    store.save(&preferences).unwrap();
+    let owner = AccountScope::from_account_id("98765432101").unwrap();
+    let other = AccountScope::from_account_id("98765432102").unwrap();
+    let mut profile = Profile::default();
+    let album = Entry::new(ItemId::Album { id: "34".into() }, "Synthetic album").unwrap();
+    profile.record(album.clone());
+    profile.record(album.clone());
+    assert!(profile.toggle_pin(album));
+    assert!(
+        profile.toggle_pin(
+            Entry::new(
+                ItemId::AdvertisedWave {
+                    id: "activity:morning".into()
+                },
+                "Morning"
+            )
+            .unwrap()
+        )
+    );
+
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&owner, profile.clone())
+            .unwrap()
+    );
+    let reopened = fixture.store();
+    assert!(reopened.load_home(&owner).unwrap() == profile);
+    assert!(reopened.load_home(&other).unwrap() == Profile::default());
+    assert_eq!(reopened.load().unwrap().preferences, preferences);
+    let file = fixture.file().with_file_name("home.json");
+    let raw = std::fs::read_to_string(&file).unwrap();
+    assert!(!raw.contains("98765432101"), "no raw account ID is saved");
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+
+    let stale = store.reserve_home_write().unwrap();
+    store.reserve_home_write().unwrap().clear().unwrap();
+    assert!(!stale.save(&owner, profile).unwrap());
+    assert!(store.load_home(&owner).unwrap() == Profile::default());
+    assert!(!file.exists());
+    assert_eq!(store.load().unwrap().preferences, preferences);
+
+    symlink(fixture.file(), file).unwrap();
+    assert_eq!(
+        store.load_home(&owner).err(),
+        Some(SettingsError::UnsafeLocation)
+    );
+    assert!(store.reserve_home_write().unwrap().clear().is_err());
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&owner, Profile::default())
+            .is_err()
+    );
+    assert_eq!(store.load().unwrap().preferences, preferences);
+}
+
+#[test]
+fn home_profile_ranks_recent_and_frequent_independently_with_bounded_pins() {
+    use home::{Entry, ItemId, MAX_PINS, Profile};
+
+    let album = |n| {
+        Entry::new(
+            ItemId::Album {
+                id: format!("album-{n}"),
+            },
+            &format!("Album {n}"),
+        )
+        .unwrap()
+    };
+    let mut profile = Profile::default();
+    for n in 0..14 {
+        profile.record(album(n));
+    }
+    let mut startup = Profile::default();
+    startup.record(album(8));
+    startup.record(album(8));
+    startup.record(album(9));
+    profile.merge_visits(startup);
+
+    let recent: Vec<_> = profile.recent().map(|entry| entry.title.as_str()).collect();
+    let frequent: Vec<_> = profile
+        .frequent()
+        .map(|entry| entry.title.as_str())
+        .collect();
+    assert_eq!(&recent[..3], ["Album 9", "Album 8", "Album 13"]);
+    assert_eq!(recent.len(), 12);
+    assert_eq!(frequent, ["Album 8", "Album 9"]);
+    for n in 0..MAX_PINS {
+        assert!(profile.toggle_pin(album(n)));
+    }
+    assert!(!profile.toggle_pin(album(MAX_PINS)));
+    assert!(profile.toggle_pin(album(0)));
+    assert!(profile.toggle_pin(album(MAX_PINS)));
+}
+
+#[test]
+fn home_catalog_wave_pins_restore_typed_selectors_independently_of_collections() {
+    use crate::cache::AccountScope;
+    use home::{CatalogWave, Entry, ItemId, Profile};
+    use std::num::NonZeroU64;
+
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let scope = AccountScope::from_account_id("42").unwrap();
+    let id = NonZeroU64::new(42).unwrap();
+    let selectors = [
+        CatalogWave::Track { id },
+        CatalogWave::Album { id },
+        CatalogWave::Artist { id },
+        CatalogWave::Playlist {
+            owner: id,
+            kind: id,
+        },
+    ];
+    let mut profile = Profile::default();
+    assert!(
+        profile.toggle_pin(Entry::new(ItemId::Album { id: "42".into() }, "One title").unwrap())
+    );
+    for selector in selectors {
+        let item = Entry::new(ItemId::CatalogWave { selector }, "One title").unwrap();
+        profile.record(item.clone());
+        assert!(profile.toggle_pin(item));
+    }
+    assert!(
+        profile.recent().next().is_none(),
+        "pinning Wave never counts as opening a collection"
+    );
+    assert!(
+        store
+            .reserve_home_write()
+            .unwrap()
+            .save(&scope, profile.clone())
+            .unwrap()
+    );
+    assert!(fixture.store().load_home(&scope).unwrap() == profile);
+
+    for invalid in [
+        serde_json::json!({"source": "album", "id": 0}),
+        serde_json::json!({"source": "track", "id": "42"}),
+        serde_json::json!({"source": "playlist", "owner": 1, "kind": 0}),
+        serde_json::json!({"source": "artist", "id": 1, "seed": "artist:9"}),
+    ] {
+        assert!(serde_json::from_value::<CatalogWave>(invalid).is_err());
     }
 }

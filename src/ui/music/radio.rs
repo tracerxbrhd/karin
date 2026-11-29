@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     music::wave::{
         WaveBatch, WaveBatchMarker, WaveCancellation, WaveCoordinator, WaveError, WaveEvent,
-        WaveSession, WaveSource, WaveStage,
+        WaveSession, WaveSource, WaveStage, WaveTuning,
     },
     playback::{PlaybackSnapshot, PlaybackState},
     queue::{OccurrenceId, RepeatMode},
@@ -292,6 +292,36 @@ impl Controller {
         self.start_wave_from(WaveSource::Personal);
     }
 
+    pub(super) fn wave_source_in_use(&self, source: &WaveSource) -> bool {
+        let radio = self.radio.borrow();
+        radio
+            .begin
+            .as_ref()
+            .is_some_and(|begin| &begin.source == source)
+            || (radio.active.is_some() && &radio.source == source)
+    }
+
+    pub(super) fn personal_wave_tuning(&self) -> WaveTuning {
+        match &self.radio.borrow().source {
+            WaveSource::TunedPersonal(tuning) => tuning.clone(),
+            _ => WaveTuning::default(),
+        }
+    }
+
+    pub(super) fn listen_to_configured_wave(self: &Rc<Self>, source: WaveSource) {
+        let status = self.radio_status();
+        if matches!(status.phase, RadioPhase::Failed { .. }) || !self.wave_source_in_use(&source) {
+            self.start_wave_from(source);
+        } else if matches!(status.phase, RadioPhase::Active | RadioPhase::LoadingNext)
+            && matches!(
+                status.playback,
+                Some(PlaybackState::Paused | PlaybackState::Ready)
+            )
+        {
+            self.play_music();
+        }
+    }
+
     pub(super) fn start_wave_from(self: &Rc<Self>, source: WaveSource) {
         if !self.radio_status().authenticated {
             return;
@@ -313,7 +343,7 @@ impl Controller {
         {
             let mut radio = self.radio.borrow_mut();
             radio.epoch = radio.epoch.wrapping_add(1);
-            radio.source = source;
+            radio.source = source.clone();
             radio.begin = Some(Start {
                 source,
                 cancellation: WaveCancellation::default(),
@@ -346,11 +376,38 @@ impl Controller {
             let current = weak
                 .upgrade()
                 .filter(|this| this.model.borrow().generation == generation);
-            if let (Some(this), Some(source)) = (current, source) {
+            if let (Some(this), Some(source)) = (current, source.clone()) {
                 this.start_wave_from(source);
             }
         });
         button
+    }
+
+    pub(super) fn catalog_wave_button(
+        self: &Rc<Self>,
+        source: WaveSource,
+        label: &str,
+    ) -> Option<gtk::Button> {
+        if !self.radio_status().authenticated {
+            return None;
+        }
+        let model = self.model.borrow();
+        let generation = model.generation;
+        let view = model.view_generation;
+        drop(model);
+        let button = gtk::Button::with_label(label);
+        button.set_widget_name("music-catalog-wave");
+        button.add_css_class("pill");
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade().filter(|this| {
+                let model = this.model.borrow();
+                model.generation == generation && model.view_generation == view
+            }) {
+                this.listen_to_configured_wave(source.clone());
+            }
+        });
+        Some(button)
     }
     /// One Hero action delegates to the existing player/session. Navigating
     /// Home never calls this method and cannot create another radio identity.
@@ -359,7 +416,7 @@ impl Controller {
         match status.phase {
             RadioPhase::Ready => self.start_wave(),
             RadioPhase::Failed { .. } => {
-                let source = self.radio.borrow().source;
+                let source = self.radio.borrow().source.clone();
                 self.start_wave_from(source);
             }
             RadioPhase::Active | RadioPhase::LoadingNext => match status.playback {
@@ -387,6 +444,9 @@ impl Controller {
             .queue
             .context()
             .is_some_and(|c| c.source_kind() == ContextKind::Wave)
+    }
+    pub(super) fn admitted_wave_source(&self) -> Option<Arc<WaveSource>> {
+        self.model.borrow().queue.context()?.wave_source()
     }
     /// A later deliberate ordinary-source action supersedes a pending start.
     /// Automatic EOS never calls this; final reports already retiring retain
@@ -1034,6 +1094,7 @@ impl Controller {
         );
         let marker = batch.marker();
         let context_id = format!("wave-{epoch}");
+        let source = self.radio.borrow().source.clone();
         let Ok(context) = PlaybackContext::new(
             ContextKind::Wave,
             Some(context_id.clone()),
@@ -1053,7 +1114,11 @@ impl Controller {
             let saved = (model.queue.shuffle(), model.queue.repeat_mode());
             model.queue.set_shuffle(false);
             model.queue.set_repeat_mode(RepeatMode::Off);
-            model.queue.replace_context(context);
+            model.queue.replace_context(
+                context
+                    .with_display_name(wave_display_name(&source))
+                    .with_wave_source(source),
+            );
             let bindings = (0..model.queue.items().len())
                 .map(|position| Binding {
                     occurrence: model.queue.occurrence_id(position).unwrap().clone(),
@@ -1134,9 +1199,25 @@ impl Controller {
         };
         self.render_queue();
         if let Some(eos) = waiting {
-            self.skip_music(true, eos);
+            self.advance_waiting_wave(eos);
         }
     }
+}
+
+fn wave_display_name(source: &WaveSource) -> Option<Arc<str>> {
+    let label = match source {
+        WaveSource::Personal | WaveSource::Station(_) => return None,
+        WaveSource::Track(_) => "По треку",
+        WaveSource::Album(_) => "По альбому",
+        WaveSource::Artist(_) => "По исполнителю",
+        WaveSource::Playlist { .. } => "По плейлисту",
+        WaveSource::LikedCollection => "По «Мне нравится»",
+        WaveSource::TunedPersonal(tuning) => {
+            let labels = tuning.selected_labels().collect::<Vec<_>>().join(" · ");
+            return (!labels.is_empty()).then(|| Arc::from(labels));
+        }
+    };
+    Some(Arc::from(label))
 }
 
 fn event_capacity(queued: usize, additional: usize) -> bool {

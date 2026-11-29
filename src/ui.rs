@@ -37,6 +37,8 @@ pub fn prepare_typography() -> Result<(), FontError> {
 
 use crate::{application::ConnectionService, config};
 
+const NAV_LABELS_MIN_WIDTH: i32 = 760;
+
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
     stack: adw::ViewStack,
@@ -65,6 +67,11 @@ pub fn present_main_window(window: &adw::ApplicationWindow) {
 }
 
 impl MainWindow {
+    pub fn open_catalog_link(&self, link: crate::music::public_links::CatalogLink) {
+        self.stack.set_visible_child_name("home");
+        self.music.open_catalog_link(link);
+    }
+
     /// Connect the normal preference owner to the optional desktop integration.
     pub fn enable_tray_preferences(&self) {
         self.tray.attach_playback(self.music.mini_playback());
@@ -422,6 +429,11 @@ fn build_shell(
     let music_menu = gio::Menu::new();
     menu.append(Some("Проверить обновления"), Some("app.check-updates"));
     menu.append(Some("Настройки"), Some("win.preferences"));
+    menu.append(
+        Some("Скрывать активность в Discord"),
+        Some("app.private-listening"),
+    );
+    menu.append(Some("Открыть ссылку…"), Some("win.open-catalog-link"));
     menu.append(Some("Сочетания клавиш"), Some("win.shortcuts"));
     menu.append_section(None, &music_menu);
     if diagnostics_service.is_some() {
@@ -452,6 +464,7 @@ fn build_shell(
     home.set_margin_top(16);
     home.set_margin_bottom(16);
     let music = make_music(app, &window);
+    music.install_catalog_link_action(app, &window);
     let brand = gtk::Picture::builder()
         .content_fit(gtk::ContentFit::Contain)
         .can_shrink(true)
@@ -675,6 +688,19 @@ fn build_shell(
         Some(&300_i32.to_value()),
     );
     workspace_bin.add_breakpoint(compact_information);
+    let narrow_header = adw::Breakpoint::new(
+        adw::BreakpointCondition::parse(&format!("max-width: {}sp", NAV_LABELS_MIN_WIDTH - 1))
+            .expect("constant breakpoint"),
+    );
+    // The full title can clip beside the native title-bar controls before
+    // the information pane needs its own page. Keep that boundary independent.
+    music.add_navigation_label_setters(&narrow_header);
+    narrow_header.add_setter(
+        &information_view,
+        "width-request",
+        Some(&300_i32.to_value()),
+    );
+    workspace_bin.add_breakpoint(narrow_header);
     let compact_navigation = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 719sp").expect("constant breakpoint"),
     );
@@ -1024,9 +1050,10 @@ fn check_widget_geometry(widget: &gtk::Widget, window: &gtk::Widget) -> Result<(
         let content = widget.is::<gtk::Button>()
             || widget.is::<gtk::Label>()
             || widget.is::<adw::PreferencesGroup>()
-            || widget.is::<adw::ToolbarView>();
+            || widget.is::<adw::ToolbarView>()
+            || widget.widget_name() == MUSIC_CAROUSEL_VIEWPORT;
         if content
-            && let Some(bounds) = widget.compute_bounds(window)
+            && let Some(bounds) = horizontal_painted_bounds(widget, window)
             && (bounds.x() < -2.0 || bounds.x() + bounds.width() > window.width() as f32 + 2.0)
         {
             return Err(format!(
@@ -1077,4 +1104,25 @@ fn check_widget_geometry(widget: &gtk::Widget, window: &gtk::Widget) -> Result<(
         child = current.next_sibling();
     }
     Ok(())
+}
+
+const MUSIC_CAROUSEL_VIEWPORT: &str = "music-carousel-viewport";
+
+fn horizontal_painted_bounds(
+    widget: &gtk::Widget,
+    window: &gtk::Widget,
+) -> Option<gtk::graphene::Rect> {
+    let bounds = widget.compute_bounds(window)?;
+    // A carousel lays out complete cards, including loop copies beyond the
+    // viewport. Only the portion inside its own native clip reaches the window.
+    // The viewport's allocation and each label's local readability still get
+    // checked, and unrelated scrolled content still uses its full bounds.
+    let clip = widget
+        .ancestor(gtk::Viewport::static_type())
+        .filter(|viewport| {
+            viewport.widget_name() == MUSIC_CAROUSEL_VIEWPORT
+                && viewport.overflow() == gtk::Overflow::Hidden
+        })
+        .and_then(|viewport| viewport.compute_bounds(window));
+    clip.map_or(Some(bounds), |clip| bounds.intersection(&clip))
 }

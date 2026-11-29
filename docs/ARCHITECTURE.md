@@ -64,8 +64,10 @@ by the Secret Portal. Unavailable storage permits memory-only login. Restore
 requires fresh Music validation. Logout fences late work, drops the credential
 and purges retired personal data. An uncertain cleanup keeps a visible Retry
 and prevents restore. Ordinary playback continuation stores bounded,
-account-bound selectors, order and position. It resolves fresh access before
-restoring and waits for Play. Wave sessions are transient.
+account-bound selectors, order and position. A normal exit also records whether
+the current track was playing. After fresh account and track validation, Karin
+resumes that occurrence from the saved position if it was playing. Paused
+sessions and older snapshots remain paused. Wave sessions are transient.
 
 ## Catalog and queue
 
@@ -110,15 +112,25 @@ stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
 once for the same occurrence and then restore the confirmed position.
 
-My Wave starts on request and uses the same player for the personal, track and
-Liked Tracks sources. Rotor receives a typed seed through `POST /rotor/session/new`.
+My Wave starts on request and uses the same player and feedback for every source.
+Rotor receives a typed seed through `POST /rotor/session/new`.
+The personal tuning dialog reads `GET /rotor/wave/settings` for the personal
+seed. It offers supported enum choices with matching server-provided seeds.
+The same start operation sends the selected seeds and admits the first batch
+only when the response confirms the requested source and settings.
+The Wave scenario directory combines activity contexts, the Rotor dashboard and
+the station list. It keeps the provider's names and filters unknown, malformed or
+duplicate selectors. Only this directory creates station sources. Album, artist
+and playlist actions confirm an exact source with `GET /rotor/station/{seed}/info`
+before starting; the session must echo the source before track lookup. The
+station list has a dedicated 4 MiB response bound for the full catalog.
 The liked source uses the authenticated account's kind-3 playlist as a single
 seed. Rotor derives recommendations from that collection without needing a
 local list of track IDs. Its bounded feedback queue uses actual listening
 events. An ambiguous write stops continuation. Retry starts a new session for
 the same source. Manual future-order editing is unavailable during Wave.
 
-[Track seed contract](https://ym.marshal.dev/radio/) · [Yandex's Liked Tracks Wave](https://yandexmusic.userecho.ru/communities/45/topics/10818-filtr-trekov-v-plejliste-mne-nravitsya?page=1)
+[Rotor session contract](https://ym.marshal.dev/yandex_music._client.rotor_sessions/) · [Station discovery and info](https://ym.marshal.dev/yandex_music._client.radio/) · [Yandex's Liked Tracks Wave](https://yandexmusic.userecho.ru/communities/45/topics/10818-filtr-trekov-v-plejliste-mne-nravitsya?page=1)
 
 One default-on 2 GiB budget coordinates metadata, artwork and audio. Private
 staging, atomic publication, integrity checks and shared LRU protect stored
@@ -149,29 +161,80 @@ Native window chrome and embedded sign-in keep the platform typography.
 
 The collection overview reads the account-scoped liked and playlist feeds
 used by the full sections. Preview playback uses the same loaded occurrence
-and queue context as the full liked list. Two preview columns share a
+and queue context as the full liked list. When their feed revisions differ,
+both views use the collection index's track identity rule to match the playing
+entry across bare and album-qualified IDs. A duplicate still needs its original
+position and agreement in the overlapping positions. Two preview columns share a
 horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
+
+Home shows the current track in a compact panel above a looping carousel of
+personal Wave presets. A click on the track opens Now Playing. Horizontal
+swipes move the cover and metadata together in a stationary card and use the
+shared transport to skip forward or back. The moving content follows GTK's
+animation setting. The square cards keep their size as the window grows,
+leaving space below the carousel. Karin reads the validated account's advertised
+Wave settings. Each card identifies its mode with a symbol
+selected from the normalized category and tag, and starts a session through the
+shared player.
+The default card starts the ordinary personal Wave. Home highlights the active
+carousel preset and uses it as the center anchor. The default card is the
+initial anchor when no active preset matches. The looping copies stay mounted
+through resizing, and the viewport settles after GTK allocates it. Refresh updates the choices
+without starting a session. Mouse-wheel, primary-button drag, buttons and
+keyboard navigation share the carousel. A drag is claimed after the horizontal
+threshold so it cannot accidentally start playback. Album and playlist
+recommendations retain their account-bound landing feed and catalog routes in
+an internal collection discovery page. Expanded Wave scenarios, pins and recent
+catalog state retain their existing services. Pins and local ordering use a separate
+private account-bound record removed through the forget barrier. Track,
+artist, album and playlist Wave actions retain their usual source admission.
+The Liked Tracks Wave shortcut uses the existing collection seed.
 
 The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The
 navigation history is bounded and cleared on account teardown. The main header
 keeps its Back icon at compact widths and includes the label when space allows.
 
-The footer track opens Now Playing inside the same window. Its heading uses a
-native window handle and the desktop's window controls. Closing follows the
-existing window lifecycle, including the opt-in tray behavior. The regular
-workspace keeps its widgets in the navigation stack, preserving page, scroll and
-side panel intent. Now Playing borrows the existing Info, Lyrics and Queue
-surface in the expanded layout and follows the active synchronized lyric line.
+The app menu and Ctrl+O accept public track and album links from
+`https://music.yandex.ru` and `https://music.yandex.com`. The explicit
+`karin --open-link URL` command and the desktop handler for
+`karin-music://catalog/` hand the same typed route to the running instance.
+The handler registers only the Karin scheme. Only the numeric catalog route
+survives parsing. Artist, playlist and redirect links require separate routes.
+Signed-out Karin keeps the latest request in memory and resolves it after
+normal account validation. An album-qualified track must appear in that
+album's catalog result. Opening a link changes the detail view. Playback
+starts when the user chooses Listen.
+
+The footer and Home track open Now Playing inside the same window. The view
+slides up over the workspace and slides down on Back or Escape. GTK follows
+the system animation setting. The shared pane stays attached to the outgoing
+view until the transition ends, then returns to the workspace. Focus returns to
+the opening control. The heading uses native window controls. Window closing
+follows the opt-in tray behavior. The regular workspace retains its page, scroll and
+side panel intent. The heading shows the admitted playback source across tabs,
+including the selected Wave preset. Restored queues recover their typed source
+without storing display titles. Now Playing borrows the existing Info, Lyrics
+and Queue surface in the expanded layout and follows the active synchronized
+lyric line.
 Now Playing, Mini and the footer share the player's transport, queue order,
-volume and verified reaction state. Opening another surface reuses the current
-reaction state. Now Playing preserves the saved regular side panel preference.
+volume and verified reaction state. The volume icon reflects the current level,
+shows the percentage and opens the slider on click. Wheel adjustments use the
+same control and display the new level immediately. Karin saves the whole
+percentage in the profile's preferences. Queue controls are available for
+editable playback contexts. Now Playing preserves the saved regular side panel
+preference.
 
 Discord Rich Presence is enabled for new profiles and can be disabled under
 Integrations. Earlier settings files represented an unchecked switch by omitting
 the field. The loader preserves that state and saves both choices explicitly.
+The app menu can temporarily hide Discord activity for the current Karin
+process. It retires the current IPC session and suppresses updates until the
+toggle is switched off or Karin exits. Switching it off resumes Discord only
+when the saved integration preference is enabled. Playback, MPRIS and Music
+service events use their normal paths.
 The local IPC worker sends track, transport and seek events without periodic
 position updates. The title links to the public album-track page. Collection
 selectors that include an album suffix must match the track's catalog album

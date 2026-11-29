@@ -312,9 +312,22 @@ fn native_v08_queue_next_drag_keyboard_and_restoration() {
     pump_until(|| this.widgets.queue_rows.is_mapped());
     // The expanded player borrows the same native queue. Exercise the drag
     // there and return to the pinned panel for the keyboard half of the test.
-    this.open_now_playing();
-    this.show_now_playing_section(super::super::now_playing::Section::Queue);
-    pump_until(|| this.now_playing.is_active() && this.widgets.queue_rows.is_mapped());
+    {
+        let presentation =
+            super::super::design_tests::named_widget(&ui.window, "music-now-playing")
+                .parent()
+                .and_downcast::<gtk::Stack>()
+                .expect("Now Playing presentation stack");
+        this.open_now_playing();
+        this.show_now_playing_section(super::super::now_playing::Section::Queue);
+        // A mapped child already moves with the opening transition. Wait until
+        // the queue reaches its on-screen position before targeting a grip.
+        pump_until(|| {
+            this.now_playing.is_active()
+                && !presentation.is_transition_running()
+                && this.widgets.queue_rows.is_mapped()
+        });
+    }
     let input = |args: &[&str]| {
         assert!(
             Command::new("timeout")

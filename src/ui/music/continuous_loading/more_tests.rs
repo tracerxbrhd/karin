@@ -246,7 +246,7 @@ pub(super) fn exercise_parallel_more() {
                         .next()
                         .unwrap();
                     if request.starts_with("GET ")
-                        && let Some(response) = crate::ui::music::tests::empty_similar_response(path)
+                        && let Some(response) = crate::ui::music::tests::empty_secondary_catalog_response(path)
                     {
                         respond(stream, response);
                         return;

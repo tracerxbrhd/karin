@@ -221,7 +221,12 @@ impl WindowTray {
             &target_display,
             placement.is_anchored(),
             move |action| match action {
-                Action::Playback(command) => playback.command(command),
+                Action::Playback(command) => {
+                    playback.command(command);
+                    if let Some(owner) = weak.upgrade() {
+                        owner.render_mini();
+                    }
+                }
                 Action::OpenMain => {
                     if let Some(owner) = weak.upgrade() {
                         owner.present_main(None);
@@ -246,6 +251,12 @@ impl WindowTray {
         });
         self.mini.replace(Some(mini));
         placement.present(&window, token);
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn show_mini_for_test(self: &Rc<Self>) -> adw::ApplicationWindow {
+        self.toggle_mini((24, 24), None);
+        self.mini_window().expect("native Mini window")
     }
 
     fn mini_window(&self) -> Option<adw::ApplicationWindow> {

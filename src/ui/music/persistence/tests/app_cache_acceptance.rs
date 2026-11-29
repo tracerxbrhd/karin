@@ -97,9 +97,11 @@ impl OriginalServer {
                 while !stop.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // The 11 process phases can each request Wave
+                            // settings on Home in addition to cache traffic.
                             assert!(
-                                children.len() < 128,
-                                "bounded original-source request count"
+                                children.len() < 128 + 11,
+                                "bounded original-source and Home request count"
                             );
                             let counts = counts.clone();
                             let deny = deny.clone();
@@ -346,9 +348,9 @@ fn serve_original(
             return;
         }
         path if first[0] == "GET"
-            && crate::ui::music::tests::empty_similar_response(path).is_some() =>
+            && crate::ui::music::tests::empty_secondary_catalog_response(path).is_some() =>
         {
-            crate::ui::music::tests::empty_similar_response(path).unwrap()
+            crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap()
         }
         _ => panic!("unexpected original-source route"),
     };

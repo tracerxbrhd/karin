@@ -743,6 +743,7 @@ impl Controller {
     }
 
     pub(super) fn open_search_playlist(self: &Rc<Self>, playlist: SearchPlaylist, _page: u32) {
+        self.home_visit_playlist(&playlist.id);
         self.remember_detail();
         self.open_search_playlist_policy(playlist, false);
     }
@@ -767,6 +768,11 @@ impl Controller {
         self.widgets.detail.append(&rows);
         self.widgets.detail.append(&status);
         let id = Some(format!("{}:{}", playlist.id.owner, playlist.id.kind));
+        self.append_detail_wave(
+            crate::music::wave::WaveSource::from_playlist(&playlist.id),
+            "Моя волна по плейлисту",
+            &playlist.title,
+        );
         let feed = self.new_track_feed(
             continuous_loading::FeedSource::SearchPlaylist(playlist),
             ContextKind::Playlist,

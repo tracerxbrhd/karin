@@ -43,6 +43,8 @@ type Key = [u8; 32];
 pub(crate) struct PlaybackSnapshot {
     queue: QueueSnapshot,
     position_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resume_playing: bool,
 }
 
 pub(crate) struct RestoreOutcome {
@@ -50,6 +52,7 @@ pub(crate) struct RestoreOutcome {
     pub position: Duration,
     pub omitted: usize,
     pub current_changed: bool,
+    pub resume_playing: bool,
 }
 
 impl PlaybackSnapshot {
@@ -64,9 +67,17 @@ impl PlaybackSnapshot {
         };
         let position_ms =
             u64::try_from(position.as_millis()).map_err(|_| SnapshotError::InvalidSnapshot)?;
-        let snapshot = Self { queue, position_ms };
+        let snapshot = Self {
+            queue,
+            position_ms,
+            resume_playing: false,
+        };
         snapshot.validate()?;
         Ok(Some(snapshot))
+    }
+    pub(crate) fn with_playing_state(mut self, playing: bool) -> Self {
+        self.resume_playing = playing;
+        self
     }
     pub(crate) fn position(&self) -> Duration {
         Duration::from_millis(self.position_ms)
@@ -91,11 +102,14 @@ impl PlaybackSnapshot {
         if let Some(duration) = result.queue.current().and_then(|track| track.duration_ms) {
             position = position.min(Duration::from_millis(duration.saturating_sub(250)));
         }
+        let resume_playing =
+            self.resume_playing && !result.current_changed && result.queue.current().is_some();
         Ok(RestoreOutcome {
             queue: result.queue,
             position,
             omitted: result.omitted,
             current_changed: result.current_changed,
+            resume_playing,
         })
     }
     fn validate(&self) -> Result<(), SnapshotError> {

@@ -111,6 +111,7 @@ pub(super) struct State {
     critical: bool,
     durable_work: Arc<AtomicUsize>,
     queued_info: bool,
+    queued_volume: Option<u8>,
     settings_busy: bool,
     settings_dirty: bool,
     settings_operation: u64,
@@ -228,6 +229,7 @@ impl State {
             critical: false,
             durable_work: Arc::new(AtomicUsize::new(0)),
             queued_info: false,
+            queued_volume: None,
             settings_busy: false,
             settings_dirty: false,
             settings_operation: 0,
@@ -544,6 +546,10 @@ impl Controller {
                             match loaded {
                                 Ok(loaded) => {
                                     p.values = loaded.preferences;
+                                    if let Some(volume) = p.queued_volume.take() {
+                                        p.values.volume_percent = volume;
+                                        p.settings_dirty = true;
+                                    }
                                     p.ready = true;
                                     p.restore_allowed = loaded.status != LoadStatus::RecoveredCorrupt;
                                     if loaded.status == LoadStatus::RecoveredCorrupt {
@@ -568,10 +574,13 @@ impl Controller {
                             this.render_persistence();
                             return;
                         }
+                        let volume = this.persistence.borrow().values.volume_percent;
+                        this.apply_music_volume(f64::from(volume) / 100.0);
                         if this.persistence.borrow().values.forget_pending {
                             this.forget_persistent_session(true);
                         } else {
                             this.probe_persistence();
+                            this.flush_preferences();
                         }
                         if this.persistence.borrow().values.cache_enabled {
                             this.trim_persistent_cache();
@@ -734,6 +743,8 @@ impl Controller {
         );
     }
     pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope) {
+        let home_store = self.persistence.borrow().settings.clone();
+        self.bind_home_account(scope.clone(), home_store);
         let playback_scope = scope.clone();
         let restored = {
             let mut p = self.persistence.borrow_mut();
@@ -1019,6 +1030,14 @@ impl Controller {
         // Reserve the account tombstone before credentials/account are cleared.
         // Its result participates in the same durable forget barrier.
         let playback_deletion = self.prepare_forget_playback(true);
+        let home_deletion = self
+            .persistence
+            .borrow()
+            .settings
+            .as_ref()
+            .filter(|_| purge)
+            .map(SettingsStore::reserve_home_write)
+            .transpose();
         let task = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled || p.closed || (p.critical && (!purge || p.purge_after_forget)) {
@@ -1043,7 +1062,7 @@ impl Controller {
             p.phase = Phase::Forget;
             p.retry = Retry::None;
             p.status = if purge {
-                "Удаляем сохранённый вход и личный кеш с устройства…"
+                "Удаляем сохранённый вход и личные данные с устройства…"
             } else {
                 "Удаляем сохранённый вход. Текущий сеанс может продолжать работу."
             }
@@ -1111,7 +1130,8 @@ impl Controller {
                     Ok(())
                 };
                 let playback = playback_deletion.and_then(|task| task.map_or(Ok(()), |task| task.run()));
-                let cache = metadata.and(audio).and(playback);
+                let home = home_deletion.and_then(|task| task.map_or(Ok(()), |task| task.clear())).map_err(|_| ());
+                let cache = metadata.and(audio).and(playback).and(home);
                 let mut final_values = task.4;
                 final_values.forget_pending = false;
                 let settings = if deletion.is_ok() && cache.is_ok() {
@@ -1171,7 +1191,7 @@ impl Controller {
                         } else if result.deletion.is_err() {
                             "Не удалось подтвердить удаление сохранённого входа. Он не будет восстанавливаться автоматически; повторите очистку."
                         } else if result.cache.is_err() {
-                            "Вход удалён, но очистка личного кеша не завершена. Повторите очистку."
+                            "Вход удалён, но очистка личных данных не завершена. Повторите очистку."
                         } else {
                             "Данные удалены, но завершение операции не удалось записать. Повторите проверку."
                         }.into();
@@ -1331,22 +1351,29 @@ impl Controller {
             .set_visible(p.retry != Retry::None || p.playback.retry);
         p.retry_button
             .set_sensitive(p.phase == Phase::Idle && !p.critical && !p.playback.loading());
-        let discord_changed = self.enable_discord_presence(
-            p.discord_allowed && p.ready && !p.closed && p.values.discord_presence,
-        );
         if let Some(view) = &p.view {
             view.update(&p.snapshot());
-            view.set_discord_status(self.discord_status());
         }
         let lyrics_external_auto = p.values.lyrics_external_auto;
         drop(p);
-        if discord_changed {
-            self.publish_mpris();
-        }
+        self.sync_discord_presence_preference();
         self.track_pane
             .extras
             .set_external_preference(lyrics_external_auto);
         self.render_controls();
+    }
+    pub(super) fn sync_discord_presence_preference(&self) {
+        let p = self.persistence.borrow();
+        let changed = self.apply_discord_presence_preference(
+            p.discord_allowed && p.ready && !p.closed && p.values.discord_presence,
+        );
+        if let Some(view) = &p.view {
+            view.set_discord_status(self.discord_status());
+        }
+        drop(p);
+        if changed {
+            self.publish_mpris();
+        }
     }
     pub(super) fn present_preferences(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
@@ -1554,6 +1581,7 @@ impl Controller {
             };
             p.settings_dirty = false;
             p.queued_info = false;
+            p.queued_volume = None;
             p.settings_busy = true;
             p.settings_operation = p.settings_operation.wrapping_add(1);
             (settings, ticket, p.values.clone(), p.settings_operation)
@@ -1740,6 +1768,22 @@ impl Controller {
             },
         );
     }
+    pub(super) fn remember_music_volume(self: &Rc<Self>, volume: u8) {
+        let mut p = self.persistence.borrow_mut();
+        if !p.enabled || p.closed {
+            return;
+        }
+        if !p.ready || p.critical {
+            p.queued_volume = Some(volume);
+        }
+        if p.values.volume_percent == volume {
+            return;
+        }
+        p.values.volume_percent = volume;
+        p.settings_dirty |= p.ready;
+        drop(p);
+        self.flush_preferences();
+    }
     pub(super) fn track_info_preference(&self) -> bool {
         self.persistence.borrow().values.track_info_open
     }
@@ -1755,7 +1799,7 @@ impl Controller {
         self.flush_preferences();
     }
     pub(super) fn close_persistence(&self) {
-        let (flush, queued_info, view) = {
+        let (flush, queued, view) = {
             let mut p = self.persistence.borrow_mut();
             if p.closed {
                 return;
@@ -1783,14 +1827,19 @@ impl Controller {
             } else {
                 None
             };
-            let queued_info = if p.critical && p.queued_info {
-                p.settings
-                    .clone()
-                    .map(|settings| (settings, p.values.track_info_open, p.durable_work.clone()))
+            let queued = if p.critical && (p.queued_info || p.queued_volume.is_some()) {
+                p.settings.clone().map(|settings| {
+                    (
+                        settings,
+                        p.queued_info.then_some(p.values.track_info_open),
+                        p.queued_volume,
+                        p.durable_work.clone(),
+                    )
+                })
             } else {
                 None
             };
-            (flush, queued_info, view)
+            (flush, queued, view)
         };
         if let Some(view) = view {
             view.dialog.close();
@@ -1805,7 +1854,7 @@ impl Controller {
                     gio::spawn_blocking(move || settings.save_if_current(&ticket, &values)).await;
             });
         }
-        if let Some((settings, open, durable)) = queued_info {
+        if let Some((settings, open, volume, durable)) = queued {
             let app = self.app.upgrade();
             let hold = app.as_ref().map(|app| app.hold());
             let fence = WorkFence::new();
@@ -1814,10 +1863,17 @@ impl Controller {
                 while durable.load(Ordering::Acquire) != 0 {
                     glib::timeout_future(std::time::Duration::from_millis(25)).await;
                 }
-                // Merge only this nonsecret field after the durable worker.
-                // Never overwrite its final forget barrier with a UI snapshot.
+                // Merge only changed player preferences after the durable
+                // worker, preserving its final credential deletion barrier.
                 let _ = gio::spawn_blocking(move || {
-                    settings.update(|values| values.track_info_open = open)
+                    settings.update(|values| {
+                        if let Some(open) = open {
+                            values.track_info_open = open;
+                        }
+                        if let Some(volume) = volume {
+                            values.volume_percent = volume;
+                        }
+                    })
                 })
                 .await;
             });

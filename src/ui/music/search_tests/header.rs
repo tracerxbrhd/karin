@@ -78,11 +78,11 @@ pub(super) fn open_by_mouse(window: &adw::ApplicationWindow, id: &str, this: &Co
     );
     click_at(id, blank_x, blank_y);
     pump_until(|| !widgets.search.is_mapped() && widgets.nav_search.has_focus());
-    click(window, id, &widgets.home_search);
+    click(window, id, &widgets.nav_search);
     pump_until(|| entry_focused(window, this));
     // This ordinary navigation action is visible while the three header tabs
     // are replaced. Its destination wins over the saved Home origin.
-    click(window, id, &widgets.home_liked);
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-library", None).unwrap();
     pump_until(|| {
         widgets.stack.visible_child_name().as_deref() == Some("library")
             && !widgets.search.is_mapped()
@@ -216,16 +216,23 @@ pub(super) fn click_blank_content(window: &adw::ApplicationWindow, id: &str, thi
 fn blank_content_point(window: &adw::ApplicationWindow, this: &Controller) -> (i32, i32) {
     // Look exclusively for a point picked on the body background or padding.
     // Rows, images and labels are deliberately ineligible as substitutes.
+    let page = this.widgets.stack.visible_child().unwrap();
     let stack = this.widgets.stack.compute_bounds(window).unwrap();
     for y in (stack.y().ceil() as i32..window.height() - 12).step_by(13) {
         for x in (4..window.width() / 2).step_by(13) {
             let Some(target) = window.pick(x.into(), y.into(), gtk::PickFlags::DEFAULT) else {
                 continue;
             };
-            if matches!(
-                target.widget_name().as_str(),
-                "music-pane" | "music-home" | "music-home-library"
-            ) || target.has_css_class("music-workspace")
+            let page_padding = target == page
+                || (target.is::<gtk::Box>()
+                    && target.is_ancestor(&page)
+                    && target.ancestor(gtk::Button::static_type()).is_none()
+                    && target.ancestor(gtk::ListBoxRow::static_type()).is_none()
+                    && target.ancestor(gtk::FlowBoxChild::static_type()).is_none());
+            if page_padding
+                || target == *this.widgets.stack.upcast_ref::<gtk::Widget>()
+                || target.widget_name() == "music-pane"
+                || target.has_css_class("music-workspace")
             {
                 return surface_point(window, x as f32, y as f32);
             }

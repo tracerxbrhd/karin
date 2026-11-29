@@ -512,7 +512,7 @@ fn serve(
         }
         return;
     } else if first[0] == "GET"
-        && let Some(response) = crate::ui::music::tests::empty_similar_response(path)
+        && let Some(response) = crate::ui::music::tests::empty_secondary_catalog_response(path)
     {
         response
     } else {
@@ -736,35 +736,22 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         assert_eq!(&wire.started_batches[..3], &[1, 1, 2]);
         assert_eq!(&wire.native_full_gets[..3], &[1, 1, 1]);
         assert_eq!(&wire.background_full_gets[..3], &[1, 1, 1]);
-        // Wave uses the same passive queue markers, backed by the three
-        // complete records above. Opening the view must not issue API/media
-        // calls, alter original batch markers or mark the no-store fourth
-        // source saved while its native response is still pending.
+        // The three files are already verified on disk. Wave keeps its
+        // service queue hidden, including its passive cache indicators.
         this.toggle_queue_panel();
-        pump_until(|| this.panel_mode.get() == crate::ui::music::workspace::PanelMode::Queue);
-        for id in ["42", "43", "44"] {
-            pump_until(|| {
-                !this.cache_presence_query_running_for_test()
-                    && this.cache_presence_for_test(id) == crate::audio_cache::Presence::Stored
-            });
-            let indicator = this
-                .cache_indicators_for_test(id)
-                .into_iter()
-                .find(|slot| slot.widget_name() == "music-queue-cache" && slot.is_mapped())
-                .expect("the completed Wave resource has a mapped native queue marker");
-            assert!(indicator.is_visible());
+        assert_ne!(
+            this.panel_mode.get(),
+            crate::ui::music::workspace::PanelMode::Queue
+        );
+        assert!(!this.widgets.queue.is_mapped());
+        for id in ["42", "43", "44", "45"] {
             assert!(
-                indicator
-                    .last_child()
-                    .and_downcast::<gtk::Image>()
-                    .unwrap()
-                    .is_visible()
+                !this
+                    .cache_indicators_for_test(id)
+                    .iter()
+                    .any(|slot| { slot.widget_name() == "music-queue-cache" && slot.is_mapped() })
             );
         }
-        pump_until(|| {
-            this.cache_work_settled_for_test()
-                && this.cache_presence_for_test("45") == crate::audio_cache::Presence::Missing
-        });
         for indicator in this.cache_indicators_for_test("45") {
             assert!(
                 !indicator
@@ -778,7 +765,7 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         assert_eq!(
             counts(input).media_gets,
             wire.media_gets,
-            "queue presence must not fetch audio"
+            "attempting to open the Wave queue must not fetch audio"
         );
         assert_eq!(counts(input).started_batches, wire.started_batches);
         assert_eq!(counts(input).track_finished, wire.track_finished);

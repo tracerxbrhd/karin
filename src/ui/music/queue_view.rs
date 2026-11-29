@@ -135,16 +135,6 @@ impl Controller {
             ));
             *self.current_art_cover.borrow_mut() = Some(requested_cover);
         }
-        self.widgets
-            .home_queue
-            .set_text(&if model.queue.items().is_empty() {
-                "Очередь пуста".into()
-            } else {
-                format!(
-                    "В очереди: {}",
-                    track_count_text(model.queue.items().len() as u64)
-                )
-            });
         self.widgets.current.set_tooltip_text(Some(current));
         self.widgets
             .current
@@ -406,7 +396,7 @@ impl Controller {
             actions.append(&details);
             actions.append(&add_playlist);
             let popover = gtk::Popover::new();
-            actions.append(&self.track_wave_menu_item(track, &popover));
+            actions.append(&self.track_wave_menu_row(track, &popover));
             actions.append(&sharing::copy_menu_item(
                 sharing::track_link(track),
                 &popover,
@@ -468,7 +458,7 @@ impl Controller {
                 },
             ))]);
             row.set_tooltip_text(Some(if !radio_playable {
-                "Радиосессия завершена. Запустите новую волну на Главной."
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится»."
             } else if track.available {
                 "Воспроизвести трек"
             } else {
@@ -638,7 +628,8 @@ impl Controller {
         if !self.is_wave_queue() || self.wave_current_allowed() {
             return;
         }
-        let guidance = "Радиосессия завершена. Запустите новую волну на Главной.";
+        let guidance =
+            "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».";
         let mut child = self.widgets.queue_rows.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();

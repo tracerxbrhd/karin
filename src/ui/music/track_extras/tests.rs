@@ -1314,7 +1314,7 @@ fn native_line_transitions() {
     let manager = adw::StyleManager::default();
     let scheme = manager.color_scheme();
     manager.set_color_scheme(adw::ColorScheme::ForceDark);
-    let view = ExtrasView::new(Rc::new(|_| {}));
+    let view = ExtrasView::new(&gtk::Button::new(), Rc::new(|_| {}));
     view.set_track(Some(&track(42)), None);
     view.set_modes(false, true);
     let window = gtk::Window::builder()
@@ -1502,7 +1502,7 @@ fn native_feedback_states() {
     assert!(!row.is_visible());
     assert_eq!(root.measure(gtk::Orientation::Vertical, -1).0, 0);
 
-    let view = ExtrasView::new(Rc::new(|_| {}));
+    let view = ExtrasView::new(&gtk::Button::new(), Rc::new(|_| {}));
     view.set_track(Some(&track(42)), None);
     let ticket = Ticket {
         selection: view.inner.epoch.get(),
