@@ -3350,6 +3350,9 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     let volume_bounds = volume_menu.compute_bounds(&now).unwrap();
     assert!(volume_bounds.y() + volume_bounds.height() <= now.height() as f32);
     assert!(!volume_popover.is_mapped() && !volume_readout.is_mapped());
+    if std::env::var_os("KARIN_TEST_CAPTURE_DIR").is_some() {
+        compare_render_readback(&ui, "now-playing-compact");
+    }
     native_click(&ui, &volume_menu);
     pump(|| volume_popover.is_mapped() && volume_readout.is_mapped());
     let readout_bounds = volume_readout.compute_bounds(&volume_popover).unwrap();
@@ -3363,9 +3366,6 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
             .success()
     );
     pump(|| !volume_popover.is_mapped());
-    if std::env::var_os("KARIN_TEST_CAPTURE_DIR").is_some() {
-        compare_render_readback(&ui, "now-playing-compact");
-    }
     click("music-now-playing-lyrics");
     pump(|| lyrics.is_mapped() && !cover.is_mapped());
     assert!(part("music-lyrics-title").is_visible());
