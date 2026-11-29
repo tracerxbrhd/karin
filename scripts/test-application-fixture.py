@@ -602,7 +602,16 @@ try:
     assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
     key("alt+Left")
     wait(lambda: not find("Original river song", "label"), "back from the startup track")
+    recommendation = widget("First Home recommendation", "button")
+    widget("Second Home recommendation", "button")
+    widget("Home recommendation playlist", "button")
+    assert not find("Продолжить слушать") and not find("Сценарии Волны")
     capture("00-startup")
+    click(recommendation)
+    widget("Original river song", "label")
+    assert media_property("PlaybackStatus") == "Stopped"
+    key("alt+Left")
+    widget("First Home recommendation", "button")
     exercise_catalog_links()
     # Release metadata must reach the actual native About dialog, not just CLI.
     click(widget("Меню приложения"))
