@@ -394,7 +394,7 @@ impl TrackPane {
     }
 
     pub(super) fn set_queue_available(&self, available: bool) {
-        if self.enqueue.is_visible() != available {
+        if self.enqueue.get_visible() != available {
             self.enqueue.set_visible(available);
             self.refresh_menu();
         }
@@ -408,7 +408,7 @@ impl TrackPane {
         popover.remove_child(&self.reactions);
         popover.set_menu_model(Some(&menu_model(
             self.delivery_enabled.get(),
-            self.enqueue.is_visible(),
+            self.enqueue.get_visible(),
         )));
         assert!(popover.add_child(&self.reactions, "track-reactions"));
     }
