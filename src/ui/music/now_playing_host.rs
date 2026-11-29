@@ -13,10 +13,14 @@ use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::rc::Rc;
 
+const TRANSITION_MS: u32 = 230;
+
 pub(super) struct Host {
     view: NowPlaying,
     shell: glib::WeakRef<gtk::Stack>,
+    trigger: glib::WeakRef<gtk::Button>,
     section: Cell<Option<Section>>,
+    closing: Cell<bool>,
     inspected_current: Cell<bool>,
 }
 
@@ -25,7 +29,9 @@ impl Host {
         Self {
             view: NowPlaying::new(action),
             shell: glib::WeakRef::new(),
+            trigger: glib::WeakRef::new(),
             section: Cell::new(None),
+            closing: Cell::new(false),
             inspected_current: Cell::new(false),
         }
     }
@@ -57,6 +63,17 @@ impl MusicPane {
         let host = &self.controller.now_playing;
         host.shell.set(Some(shell));
         shell.add_named(&host.view.widget, Some("now-playing"));
+        host.view.widget.set_visible(false);
+        shell.set_transition_duration(TRANSITION_MS);
+        let weak = Rc::downgrade(&self.controller);
+        shell.connect_transition_running_notify(move |shell| {
+            if !shell.is_transition_running()
+                && let Some(controller) = weak.upgrade()
+                && controller.now_playing.closing.get()
+            {
+                controller.finish_now_playing_close(true);
+            }
+        });
         let weak = Rc::downgrade(&self.controller);
         let extent = Cell::new(None);
         host.view.panel_host.add_tick_callback(move |widget, _| {
@@ -99,6 +116,10 @@ impl Controller {
     }
 
     pub(super) fn open_now_playing(&self) {
+        self.open_now_playing_from(&self.widgets.current_art_button);
+    }
+
+    pub(super) fn open_now_playing_from(&self, trigger: &gtk::Button) {
         let host = &self.now_playing;
         if host.is_active() || !self.music_surface_visible.get() {
             return;
@@ -121,6 +142,7 @@ impl Controller {
             gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         }
         host.inspected_current.set(false);
+        host.trigger.set(Some(trigger));
         host.section.set(Some(Section::Player));
         self.track_pane.menu.popdown();
         side.set_surface(None);
@@ -130,20 +152,48 @@ impl Controller {
         host.view.set_queue_available(!self.is_wave_queue());
         self.render_now_playing_snapshot(&snapshot);
         self.sync_now_playing_panel();
-        shell.set_visible_child_name("now-playing");
+        host.view.widget.set_visible(true);
+        shell.set_visible_child_full("now-playing", gtk::StackTransitionType::OverUp);
         self.sync_music_back();
         host.view.focus_back();
     }
 
     pub(super) fn close_now_playing(&self, return_focus: bool) -> bool {
         let host = &self.now_playing;
-        if host.section.take().is_none() {
+        if !host.is_active() {
             return false;
+        }
+        if return_focus && host.closing.get() {
+            return true;
         }
         if let Some(window) = self.window.upgrade() {
             gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         }
         self.track_pane.menu.popdown();
+        host.closing.set(return_focus);
+        if let Some(shell) = host.shell.upgrade() {
+            let transition = if return_focus {
+                gtk::StackTransitionType::UnderDown
+            } else {
+                gtk::StackTransitionType::None
+            };
+            shell.set_visible_child_full("workspace", transition);
+            if return_focus && shell.is_transition_running() {
+                return true;
+            }
+        }
+        self.finish_now_playing_close(return_focus);
+        true
+    }
+
+    fn finish_now_playing_close(&self, return_focus: bool) {
+        let host = &self.now_playing;
+        host.closing.set(false);
+        if host.section.take().is_none() {
+            return;
+        }
+        // Keep the shared pane and the track in the outgoing page until GTK
+        // finishes sliding it over the restored workspace.
         host.view.panel_host.remove(&self.track_pane.widget);
         self.track_pane.set_embedded(false);
         if let Some(side) = self
@@ -154,16 +204,20 @@ impl Controller {
         {
             side.set_surface(Some(self.track_pane.widget.upcast_ref()));
         }
-        self.sync_track_pane();
-        if let Some(shell) = host.shell.upgrade() {
-            shell.set_visible_child_name("workspace");
-        }
+        host.view.widget.set_visible(false);
         host.view.render(&Default::default(), None, None);
+        self.sync_track_pane();
         self.sync_music_back();
-        if return_focus && self.widgets.current_art_button.is_mapped() {
-            self.widgets.current_art_button.grab_focus();
+        let trigger = host.trigger.upgrade();
+        host.trigger.set(None);
+        if return_focus {
+            let button = trigger
+                .filter(|button| button.is_mapped() && button.is_sensitive())
+                .unwrap_or_else(|| self.widgets.current_art_button.clone());
+            if button.is_mapped() && button.is_sensitive() {
+                button.grab_focus();
+            }
         }
-        true
     }
 
     pub(super) fn render_now_playing(&self) {
@@ -252,7 +306,7 @@ impl Controller {
     }
 
     pub(super) fn handle_now_playing_action(self: &Rc<Self>, action: Action) {
-        if self.now_playing.is_active() {
+        if self.now_playing.is_active() && !self.now_playing.closing.get() {
             match action {
                 Action::Back => {
                     self.close_now_playing(true);

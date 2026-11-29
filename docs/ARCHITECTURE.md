@@ -161,26 +161,30 @@ Native window chrome and embedded sign-in keep the platform typography.
 
 The collection overview reads the account-scoped liked and playlist feeds
 used by the full sections. Preview playback uses the same loaded occurrence
-and queue context as the full liked list. Two preview columns share a
+and queue context as the full liked list. When playback began before the full
+feed opened, both views identify the current occurrence through its original
+position and track IDs in the overlapping positions. Two preview columns share a
 horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
 
 Home shows the current track in a compact panel above a looping carousel of
-personal Wave presets. The square cards keep their size as the window grows,
-leaving vertical space available below the carousel. Karin reads the validated
+personal Wave presets. A click on the track opens Now Playing. Horizontal
+swipes use the shared transport to skip forward or back. The square cards keep
+their size as the window grows, leaving space below the carousel. Karin reads the validated
 account's advertised Wave settings. Each card identifies its mode with a symbol
 selected from the normalized category and tag, and starts a session through the
 shared player.
-The default card starts the ordinary personal Wave and is centered when Home
-opens. Its looping copies stay mounted through resizing, and the viewport
-settles on the center after GTK allocates it. Refresh updates the choices
+The default card starts the ordinary personal Wave. Home highlights the active
+carousel preset and uses it as the center anchor. The default card is the
+initial anchor when no active preset matches. The looping copies stay mounted
+through resizing, and the viewport settles after GTK allocates it. Refresh updates the choices
 without starting a session. Mouse-wheel, primary-button drag, buttons and
 keyboard navigation share the carousel. A drag is claimed after the horizontal
 threshold so it cannot accidentally start playback. Album and playlist
-recommendations retain their account-bound landing feed and catalog routes in an internal
-collection discovery page. Expanded Wave scenarios, pins and recent catalog
-state retain their existing services. Pins and local ordering use a separate
+recommendations retain their account-bound landing feed and catalog routes in
+an internal collection discovery page. Expanded Wave scenarios, pins and recent
+catalog state retain their existing services. Pins and local ordering use a separate
 private account-bound record removed through the forget barrier. Track,
 artist, album and playlist Wave actions retain their usual source admission.
 The Liked Tracks Wave shortcut uses the existing collection seed.
@@ -201,14 +205,17 @@ normal account validation. An album-qualified track must appear in that
 album's catalog result. Opening a link changes the detail view. Playback
 starts when the user chooses Listen.
 
-The footer track opens Now Playing inside the same window. Its heading uses a
-native window handle and the desktop's window controls. Closing follows the
-existing window lifecycle, including the opt-in tray behavior. The regular
-workspace keeps its widgets in the navigation stack, preserving page, scroll and
+The footer and Home track open Now Playing inside the same window. The view
+slides up over the workspace and slides down on Back or Escape. GTK follows
+the system animation setting. The shared pane stays attached to the outgoing
+view until the transition ends, then returns to the workspace. Focus returns to
+the opening control. The heading uses native window controls. Window closing
+follows the opt-in tray behavior. The regular workspace retains its page, scroll and
 side panel intent. The heading shows the admitted playback source across tabs,
 including the selected Wave preset. Restored queues recover their typed source
-without storing display titles. Now Playing borrows the existing Info, Lyrics and Queue
-surface in the expanded layout and follows the active synchronized lyric line.
+without storing display titles. Now Playing borrows the existing Info, Lyrics
+and Queue surface in the expanded layout and follows the active synchronized
+lyric line.
 Now Playing, Mini and the footer share the player's transport, queue order,
 volume and verified reaction state. The volume icon reflects the current level,
 shows the percentage and opens the slider on click. Wheel adjustments use the

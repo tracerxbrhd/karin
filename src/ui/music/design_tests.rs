@@ -3087,11 +3087,11 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
 
     gtk::init().unwrap();
     adw::init().unwrap();
-    gtk::Settings::default()
-        .unwrap()
-        .set_property("gtk-decoration-layout", ":minimize,maximize,close");
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_property("gtk-decoration-layout", ":minimize,maximize,close");
     let _manager = WindowManager::start();
     let (fixture, _app, ui, liked, _album) = populated_window(true);
+    settings.set_gtk_enable_animations(true);
     let this = &ui.music.controller;
     resize(&ui, 1080, 720);
     this.select_track_info(liked.items[1].clone(), None, false);
@@ -3114,11 +3114,29 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     let now = named_widget(&ui.window, "music-now-playing");
     let part = |name| named_widget(&now, name);
     let click = |name| native_click(&ui, &part(name));
+    let presentation = now.parent().and_downcast::<gtk::Stack>().unwrap();
+    let directions = Rc::new(RefCell::new(Vec::new()));
+    let track_title = part("music-now-playing-title")
+        .downcast::<gtk::Label>()
+        .unwrap();
+    let transition_track = track_title.downgrade();
+    let playing_title = liked.items[0].title.clone();
+    let transition_directions = directions.clone();
+    let _transition = presentation.connect_transition_running_notify(move |stack| {
+        if stack.is_transition_running() {
+            let page = stack.visible_child_name().unwrap();
+            if page == "workspace" {
+                assert_eq!(transition_track.upgrade().unwrap().text(), playing_title);
+            }
+            transition_directions.borrow_mut().push(page);
+        }
+    });
 
     assert!(nav.is_mapped());
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     native_click(&ui, &this.widgets.current_art_button);
-    pump(|| now.is_mapped() && !nav.is_mapped());
+    pump(|| now.is_mapped() && !nav.is_mapped() && !presentation.is_transition_running());
+    assert_eq!(directions.borrow().as_slice(), ["now-playing"]);
     let back = part("music-now-playing-back");
     assert!(back.has_focus());
     let back_label = part("music-back-label").downcast::<gtk::Label>().unwrap();
@@ -3321,7 +3339,14 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
             .unwrap()
             .success()
     );
-    pump(|| !now.is_mapped() && nav.is_mapped());
+    pump(|| {
+        !presentation.is_transition_running()
+            && !this.now_playing.is_active()
+            && !now.is_mapped()
+            && nav.is_mapped()
+    });
+    assert_eq!(directions.borrow().as_slice(), ["now-playing", "workspace"]);
+    assert_eq!(track_title.text(), "Трек не выбран");
     assert!(!lyrics.has_css_class("karin-lyrics-expanded"));
     assert_eq!(
         this.widgets.stack.visible_child_name().as_deref(),
@@ -3342,8 +3367,10 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     this.set_panel_mode(PanelMode::Closed);
     resize(&ui, 420, 520);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+    settings.set_gtk_enable_animations(false);
     native_click(&ui, &this.widgets.current_art_button);
     pump(|| now.is_mapped() && part("music-now-playing-play").is_mapped());
+    assert!(!presentation.is_transition_running());
     assert!(back.compute_bounds(&handle).unwrap().y() >= 6.0);
     let play_bounds = part("music-now-playing-play").compute_bounds(&now).unwrap();
     assert!(play_bounds.y() + play_bounds.height() <= now.height() as f32);
@@ -3373,6 +3400,8 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     pump(|| this.widgets.queue_rows.is_mapped() && !cover.is_mapped());
     click("music-now-playing-back");
     pump(|| !now.is_mapped() && nav.is_mapped() && this.widgets.current_art_button.is_mapped());
+    assert!(!presentation.is_transition_running());
+    assert_eq!(directions.borrow().as_slice(), ["now-playing", "workspace"]);
     assert_eq!(this.panel_mode.get(), PanelMode::Closed);
     native_click(&ui, &this.widgets.current_art_button);
     pump(|| window_control("close").is_mapped());
