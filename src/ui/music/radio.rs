@@ -445,6 +445,9 @@ impl Controller {
             .context()
             .is_some_and(|c| c.source_kind() == ContextKind::Wave)
     }
+    pub(super) fn admitted_wave_source(&self) -> Option<Arc<WaveSource>> {
+        self.model.borrow().queue.context()?.wave_source()
+    }
     /// A later deliberate ordinary-source action supersedes a pending start.
     /// Automatic EOS never calls this; final reports already retiring retain
     /// their separate bounded lane and validated-account binding.
@@ -1091,7 +1094,7 @@ impl Controller {
         );
         let marker = batch.marker();
         let context_id = format!("wave-{epoch}");
-        let source_name = wave_display_name(&self.radio.borrow().source);
+        let source = self.radio.borrow().source.clone();
         let Ok(context) = PlaybackContext::new(
             ContextKind::Wave,
             Some(context_id.clone()),
@@ -1111,9 +1114,11 @@ impl Controller {
             let saved = (model.queue.shuffle(), model.queue.repeat_mode());
             model.queue.set_shuffle(false);
             model.queue.set_repeat_mode(RepeatMode::Off);
-            model
-                .queue
-                .replace_context(context.with_display_name(source_name));
+            model.queue.replace_context(
+                context
+                    .with_display_name(wave_display_name(&source))
+                    .with_wave_source(source),
+            );
             let bindings = (0..model.queue.items().len())
                 .map(|position| Binding {
                     occurrence: model.queue.occurrence_id(position).unwrap().clone(),

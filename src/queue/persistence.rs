@@ -274,6 +274,7 @@ impl QueueSnapshot {
             origin: self.origin.clone(),
             source_id,
             display_name: None,
+            wave_source: None,
             items: Arc::new(items),
             source_positions: Arc::new(positions),
             current_index: current,

@@ -3871,16 +3871,20 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     );
     pump_until(|| group.selected() == 1);
     assert_eq!(fixture.counts.lock().unwrap().wave_sessions, 0);
+    assert!(this.admitted_wave_source().is_none());
     capture_native("wave-personal-tuning");
     native_click(&ui.window, &play);
     wait_playing(this, 0);
     let serial = this.music_serial();
+    let admitted = this.admitted_wave_source().unwrap();
+    assert_eq!(*admitted, this.personal_wave_tuning().into_source());
     pump_until(|| ui.window.visible_dialog().is_none());
     native_click(&ui.window, &this.widgets.home_wave.primary);
     pump_until(|| {
         this.music_snapshot()
             .is_some_and(|state| state.state == PlaybackState::Paused)
     });
+    assert_eq!(this.admitted_wave_source().as_ref(), Some(&admitted));
     native_click(&ui.window, &this.widgets.home_wave.settings);
     let (group, play) = wait_tuning();
     assert_eq!(group.selected(), 1);
@@ -4610,6 +4614,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     wait_playing(pending_this, 0);
     pending_this.start_wave();
     pump_until(|| pending.counts.lock().unwrap().slow_started);
+    assert!(pending_this.admitted_wave_source().is_none());
     let ordinary_serial = pending_this.music_serial();
     let ordinary_worker = pending_this.player.borrow().controller.clone().unwrap();
     let ordinary_occurrence = pending_this

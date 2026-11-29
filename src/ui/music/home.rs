@@ -272,7 +272,10 @@ impl Controller {
     pub(super) fn render_wave(&self) {
         let status = self.radio_status();
         self.widgets.home_wave.render(status);
-        self.widgets.home_wave_presets.sync_wave_sensitivity(status);
+        let source = self.admitted_wave_source();
+        self.widgets
+            .home_wave_presets
+            .sync_wave_state(status, source.as_deref());
         self.widgets.home_wave.liked.set_sensitive(
             status.authenticated
                 && !matches!(status.phase, RadioPhase::Starting | RadioPhase::Finishing)

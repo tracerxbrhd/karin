@@ -2,7 +2,7 @@
 //! Bounded playback context of actual service metadata and manual additions.
 //! Selection records an occurrence, not the first matching track identifier.
 
-use crate::music::Track;
+use crate::music::{Track, wave::WaveSource};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -101,6 +101,7 @@ pub struct PlaybackContext {
     origin: PlaybackOrigin,
     // Presentation belongs to this admitted queue and is kept in memory.
     display_name: Option<Arc<str>>,
+    wave_source: Option<Arc<WaveSource>>,
     items: Arc<Vec<Track>>,
     // Original loaded occurrence positions survive queue edits. Manual extras
     // have no source position; track IDs cannot identify duplicate occurrences.
@@ -174,6 +175,7 @@ impl PlaybackContext {
             origin: PlaybackOrigin::from_source(source_kind, source_id.as_deref()),
             source_id,
             display_name: None,
+            wave_source: None,
             source_positions: Arc::new((0..loaded_items).map(Some).collect()),
             items: Arc::new(items),
             current_index,
@@ -227,6 +229,7 @@ impl PlaybackContext {
             && self.source_id == other.source_id
             && self.origin == other.origin
             && self.display_name == other.display_name
+            && self.wave_source == other.wave_source
             && self.current_index == other.current_index
             && self.loaded_items == other.loaded_items
             && self.partial == other.partial
@@ -247,6 +250,14 @@ impl PlaybackContext {
     }
     pub(crate) fn display_name(&self) -> Option<&str> {
         self.display_name.as_deref()
+    }
+    pub(crate) fn with_wave_source(mut self, source: WaveSource) -> Self {
+        debug_assert_eq!(self.source_kind, ContextKind::Wave);
+        self.wave_source = Some(Arc::new(source));
+        self
+    }
+    pub(crate) fn wave_source(&self) -> Option<Arc<WaveSource>> {
+        self.wave_source.clone()
     }
     pub fn source_id(&self) -> Option<&str> {
         self.source_id.as_deref()
@@ -352,6 +363,7 @@ impl MusicQueue {
                 source_id: None,
                 origin: PlaybackOrigin::Queue,
                 display_name: None,
+                wave_source: None,
                 items: Arc::new(vec![track]),
                 source_positions: Arc::new(vec![None]),
                 current_index: 0,

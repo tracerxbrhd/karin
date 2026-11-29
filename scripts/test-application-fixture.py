@@ -608,9 +608,11 @@ try:
     assert media_property("PlaybackStatus") == "Stopped", "startup link started playback"
     key("alt+Left")
     wait(lambda: not find("Original river song", "label"), "back from the startup track")
-    widget("Моя волна", "button")
+    default_wave = widget("Моя волна", "button")
     widget("Варианты «Моей волны»", "label")
     preset = widget("Незнакомое", "button")
+    assert not prop(default_wave["ref"], ACCESS, "Description")
+    assert not prop(preset["ref"], ACCESS, "Description")
     assert log_contains("request=home-wave-settings")
     assert not log_contains("request=home-wave-session"), "Home started a station on arrival"
     assert not find("First Home recommendation", "button")
@@ -636,13 +638,21 @@ try:
         lambda: log_contains("event=home-wave-track-started"),
         "tuned Wave reported the actual track start",
     )
+    wait(
+        lambda: prop(preset["ref"], ACCESS, "Description") == "Текущий режим",
+        "the admitted tuned Wave is highlighted",
+    )
+    assert not prop(default_wave["ref"], ACCESS, "Description")
     click(widget("Сейчас играет: Original Wave song · Karin original recording", "button"))
     widget("Моя волна · Незнакомое", "label")
     key("Escape")
     wait(lambda: not find("Моя волна · Незнакомое", "label"), "closed Now Playing")
     playerctl("stop")
     wait(lambda: media_property("PlaybackStatus") == "Stopped", "tuned Wave stopped")
-    widget("Незнакомое", "button")
+    wait(
+        lambda: not prop(widget("Незнакомое", "button")["ref"], ACCESS, "Description"),
+        "stopping Wave removed its highlight",
+    )
     exercise_catalog_links()
     # Release metadata must reach the actual native About dialog, not just CLI.
     click(widget("Меню приложения"))

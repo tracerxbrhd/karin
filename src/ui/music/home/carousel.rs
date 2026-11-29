@@ -11,6 +11,7 @@ const GAP: i32 = 12;
 const CARD_SIZE: i32 = 136;
 const WAVE_CARD_SIDE: i32 = 144;
 const WHEEL_STEP: f64 = 112.0;
+const CURRENT_WAVE_CLASS: &str = "music-home-wave-current";
 
 #[derive(Clone)]
 struct Rail {
@@ -22,6 +23,7 @@ struct Rail {
     period: Rc<Cell<f64>>,
     centered: Rc<Cell<bool>>,
     wrapping: Rc<Cell<bool>>,
+    center_wave: Option<Rc<dyn Fn()>>,
 }
 
 impl Rail {
@@ -61,7 +63,7 @@ impl Rail {
             button.set_visible(false);
         }
         let wave_clamp = wave.then(|| adw::Clamp::builder().hexpand(true).child(&scroller).build());
-        let rail = Self {
+        let mut rail = Self {
             viewport: scroller,
             wave_clamp,
             copies,
@@ -70,9 +72,10 @@ impl Rail {
             period: Rc::default(),
             centered: Rc::default(),
             wrapping: Rc::default(),
+            center_wave: None,
         };
         if wave {
-            rail.connect_wave_position();
+            rail.center_wave = Some(rail.connect_wave_position());
             rail.connect_drag();
         } else {
             rail.connect_leading_position();
@@ -87,14 +90,14 @@ impl Rail {
             .map_or(self.viewport.upcast_ref(), |clamp| clamp.upcast_ref())
     }
 
-    fn connect_wave_position(&self) {
+    fn connect_wave_position(&self) -> Rc<dyn Fn()> {
         let viewport = self.viewport.downgrade();
         let center = self.copies[1].downgrade();
         let mirrors = self.copies[0].downgrade();
         let period = self.period.clone();
         let centered = self.centered.clone();
         let pending = Rc::new(Cell::new(false));
-        let schedule = Rc::new(move || {
+        let schedule: Rc<dyn Fn()> = Rc::new(move || {
             if pending.replace(true) {
                 return;
             }
@@ -125,9 +128,12 @@ impl Rail {
                 {
                     return;
                 }
-                let Some(card) =
-                    std::iter::successors(center.first_child(), WidgetExt::next_sibling)
-                        .find(|card| card.widget_name() == "music-home-wave-default")
+                let mut cards =
+                    std::iter::successors(center.first_child(), WidgetExt::next_sibling);
+                let Some(card) = cards
+                    .clone()
+                    .find(|card| card.has_css_class(CURRENT_WAVE_CLASS))
+                    .or_else(|| cards.find(|card| card.widget_name() == "music-home-wave-default"))
                 else {
                     return;
                 };
@@ -142,9 +148,11 @@ impl Rail {
         });
         let on_map = schedule.clone();
         self.viewport.connect_map(move |_| on_map());
+        let on_change = schedule.clone();
         self.viewport
             .hadjustment()
-            .connect_changed(move |_| schedule());
+            .connect_changed(move |_| on_change());
+        schedule
     }
 
     fn connect_leading_position(&self) {
@@ -371,7 +379,7 @@ impl Rail {
         for (copy_index, copy) in self.copies.iter().enumerate() {
             for index in 0..count {
                 let index = if wave {
-                    (index + count.div_ceil(2)) % count
+                    wave_source_index(index, count)
                 } else {
                     index
                 };
@@ -402,6 +410,10 @@ impl Rail {
         self.backwards.set_sensitive(false);
         self.forwards.set_sensitive(false);
     }
+}
+
+fn wave_source_index(position: usize, count: usize) -> usize {
+    (position + count.div_ceil(2)) % count
 }
 
 fn loop_position(value: f64, span: f64) -> f64 {
@@ -436,6 +448,12 @@ enum Items {
     Collections(Vec<HomeRecommendation>),
 }
 
+#[derive(Default)]
+struct WavePresets {
+    sources: Vec<WaveSource>,
+    current: Option<usize>,
+}
+
 #[derive(Clone)]
 pub(in crate::ui::music) struct Carousel {
     pub widget: gtk::Box,
@@ -446,6 +464,7 @@ pub(in crate::ui::music) struct Carousel {
     retry: gtk::Button,
     request: Rc<Cell<Request>>,
     serial: Rc<Cell<u64>>,
+    wave_presets: Rc<RefCell<WavePresets>>,
 }
 
 impl Carousel {
@@ -506,11 +525,13 @@ impl Carousel {
             retry,
             request: Rc::default(),
             serial: Rc::default(),
+            wave_presets: Rc::default(),
         }
     }
 
     pub(in crate::ui::music) fn clear(&self) {
         if self.request.replace(Request::Idle) != Request::Idle {
+            self.wave_presets.replace(WavePresets::default());
             self.rail.set_cards(0, |_| unreachable!());
             self.feedback("", false, false);
         }
@@ -520,9 +541,40 @@ impl Carousel {
         matches!(self.request.get(), Request::Loading(_))
     }
 
-    pub(super) fn sync_wave_sensitivity(&self, status: RadioStatus) {
+    pub(super) fn sync_wave_state(&self, status: RadioStatus, source: Option<&WaveSource>) {
         for copy in &self.rail.copies {
             copy.set_sensitive(can_start_wave(status));
+        }
+        let source = source.filter(|_| status.authenticated);
+        let (previous, current, count) = {
+            let mut presets = self.wave_presets.borrow_mut();
+            let current =
+                source.and_then(|source| presets.sources.iter().position(|s| s == source));
+            let previous = std::mem::replace(&mut presets.current, current);
+            (previous, current, presets.sources.len())
+        };
+        if previous == current {
+            return;
+        }
+        for copy in &self.rail.copies {
+            let cards = std::iter::successors(copy.first_child(), WidgetExt::next_sibling);
+            for (position, card) in cards.enumerate() {
+                let index = wave_source_index(position, count);
+                if current == Some(index) {
+                    card.add_css_class(CURRENT_WAVE_CLASS);
+                    card.update_property(&[gtk::accessible::Property::Description(
+                        "Текущий режим",
+                    )]);
+                } else if previous == Some(index) {
+                    card.remove_css_class(CURRENT_WAVE_CLASS);
+                    card.reset_property(gtk::AccessibleProperty::Description);
+                }
+            }
+        }
+        if current.is_some()
+            && let Some(center_wave) = &self.rail.center_wave
+        {
+            center_wave();
         }
     }
 
@@ -561,6 +613,7 @@ impl Carousel {
             }
         }
 
+        self.wave_presets.take();
         self.rail.set_cards(cards.len(), |index| {
             let (title, category, source, icon) = &cards[index];
             let button = wave_card(title, *category, *icon);
@@ -588,7 +641,12 @@ impl Carousel {
             });
             button
         });
-        self.sync_wave_sensitivity(this.radio_status());
+        self.wave_presets.replace(WavePresets {
+            sources: cards.into_iter().map(|(_, _, source, _)| source).collect(),
+            current: None,
+        });
+        let source = this.admitted_wave_source();
+        self.sync_wave_state(this.radio_status(), source.as_deref());
     }
 
     fn show_collections(
@@ -674,22 +732,7 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     icon.set_pixel_size(34);
     icon.set_halign(gtk::Align::Start);
     icon.update_state(&[gtk::accessible::State::Hidden(true)]);
-    if category.is_none() {
-        button.add_css_class("music-home-wave-featured");
-        let motif = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        motif.add_css_class("music-home-wave-featured-motif");
-        motif.set_halign(gtk::Align::Center);
-        for glyph in ["go-next-symbolic", "karin-chevron-left-symbolic"] {
-            let arrow = gtk::Image::from_icon_name(glyph);
-            arrow.set_pixel_size(14);
-            arrow.update_state(&[gtk::accessible::State::Hidden(true)]);
-            motif.append(&arrow);
-        }
-        motif.insert_child_after(&icon, motif.first_child().as_ref());
-        content.append(&motif);
-    } else {
-        content.append(&icon);
-    }
+    content.append(&icon);
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
     labels.set_valign(gtk::Align::End);
     labels.set_vexpand(true);
@@ -699,9 +742,6 @@ fn wave_card(title: &str, category: Option<&str>, icon: (&str, &str)) -> gtk::Bu
     name.set_width_chars(1);
     // Measure the tile from its side, then paint as much text as fits.
     name.set_max_width_chars(1);
-    if category.is_none() {
-        name.set_xalign(0.5);
-    }
     labels.append(&name);
     if let Some(category) = category {
         let category = text(category, "caption");

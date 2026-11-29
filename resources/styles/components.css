@@ -38,14 +38,13 @@
 .karin-presentation-root .music-home-wave-preset:hover {
     background: alpha(@theme_fg_color, .11);
 }
-.karin-presentation-root .music-home-wave-preset.music-home-wave-featured {
+.karin-presentation-root .music-home-wave-preset.music-home-wave-current {
     background: alpha(@accent_bg_color, .16);
     box-shadow: inset 0 0 0 1px alpha(@accent_color, .48);
 }
-.karin-presentation-root .music-home-wave-preset.music-home-wave-featured:hover {
+.karin-presentation-root .music-home-wave-preset.music-home-wave-current:hover {
     background: alpha(@accent_bg_color, .24);
 }
-.karin-presentation-root .music-home-wave-featured-motif { color: @accent_color; }
 .karin-presentation-root .music-home-wave-preset-icon {
     padding: 8px;
     border-radius: 12px;
@@ -74,11 +73,8 @@
 .karin-presentation-root.karin-high-contrast .music-home-wave-preset {
     box-shadow: inset 0 0 0 1px @window_fg_color;
 }
-.karin-presentation-root.karin-high-contrast .music-home-wave-featured {
+.karin-presentation-root.karin-high-contrast .music-home-wave-current {
     box-shadow: inset 0 0 0 2px @window_fg_color;
-}
-.karin-presentation-root.karin-high-contrast .music-home-wave-featured-motif {
-    color: @window_fg_color;
 }
 .karin-presentation-root .music-home-recommendation-card { padding: 8px; border-radius: 12px; }
 .karin-presentation-root .music-home-recommendation-art {
