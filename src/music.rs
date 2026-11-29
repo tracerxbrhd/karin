@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 use crate::session::AccessToken;
 
 pub mod cache_codec;
+pub(crate) mod home_recommendations;
 pub mod interactions;
 pub mod library_index;
 pub mod playlist_creation;

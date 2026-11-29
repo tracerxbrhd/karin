@@ -288,6 +288,37 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             }]})
         }
         "/users/1234/likes/playlists" => json!({"result":[]}),
+        "/landing3" => {
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "eitherUserId" && value == "1234")
+            );
+            json!({"result":{"blocks":[
+                {"type":"new-releases","entities":[
+                    {"type":"album","data":{"id":8,"title":"First Home recommendation","available":true}},
+                    {"type":"album","data":{"id":9,"title":"Second Home recommendation","available":true}}
+                ]},
+                {"type":"new-playlists","entities":[
+                    {"type":"playlist","data":{"uid":1234,"kind":78,"title":"Home recommendation playlist","trackCount":2}}
+                ]}
+            ]}})
+        }
+        "/albums/8/with-tracks" | "/albums/9/with-tracks" => {
+            let (id, title) = if url.path().starts_with("/albums/8/") {
+                (8, "First Home recommendation")
+            } else {
+                (9, "Second Home recommendation")
+            };
+            json!({"result": {
+                "id": id, "title": title, "volumes": [[track("46"), track("47")]]
+            }})
+        }
+        "/users/1234/playlists/78" => {
+            json!({"result": {
+                "uid": 1234, "kind": 78, "title": "Home recommendation playlist", "trackCount": 2,
+                "tracks": [{"id": 46}, {"id": 47}]
+            }})
+        }
         "/users/1234/playlists/77" => {
             json!({"result": {
                 "uid": 1234, "kind": 77,
