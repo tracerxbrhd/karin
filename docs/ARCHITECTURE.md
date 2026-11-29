@@ -170,7 +170,9 @@ credits on hover or focus when animations are enabled.
 
 Home shows the current track in a compact panel above a looping carousel of
 personal Wave presets. A click on the track opens Now Playing. Horizontal
-swipes use the shared transport to skip forward or back. The square cards keep
+swipes move the cover and metadata together in a stationary card and use the
+shared transport to skip forward or back. The moving content follows GTK's
+animation setting. The square cards keep
 their size as the window grows, leaving space below the carousel. Karin reads the validated
 account's advertised Wave settings. Each card identifies its mode with a symbol
 selected from the normalized category and tag, and starts a session through the

@@ -12,6 +12,7 @@ use crate::{
 pub(super) mod carousel;
 pub(super) mod library;
 mod presentation;
+mod track_motion;
 
 pub(super) use presentation::Player;
 

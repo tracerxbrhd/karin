@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Home track card opens Now Playing and routes horizontal swipes to the shared queue.
 
+use super::track_motion::TrackMotion;
 use super::*;
 
 #[derive(Clone)]
@@ -11,6 +12,7 @@ pub(in crate::ui::music) struct Player {
     idle: gtk::Box,
     title: gtk::Label,
     artist: gtk::Label,
+    motion: TrackMotion,
     cover: Rc<RefCell<Option<CoverArt>>>,
 }
 
@@ -73,7 +75,8 @@ impl Player {
                 "Смахните влево для следующего трека или вправо для предыдущего.",
             ),
         ]);
-        open.set_child(Some(&content));
+        let motion = TrackMotion::new(&content);
+        open.set_child(Some(&motion));
         open.set_visible(false);
         widget.append(&open);
 
@@ -84,6 +87,7 @@ impl Player {
             idle,
             title,
             artist,
+            motion,
             cover: Rc::default(),
         }
     }
@@ -124,49 +128,68 @@ impl Player {
         self.artist.set_visible(!artists.is_empty());
     }
 
-    fn connect_swipe(&self, skip: impl Fn(bool) + 'static) {
+    fn connect_swipe(&self, skip: impl Fn(bool) -> bool + 'static) {
         let gesture = gtk::GestureDrag::new();
         gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
         gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
         let claimed = Rc::new(Cell::new(false));
         let open = self.open.downgrade();
+        let motion = self.motion.downgrade();
         let started = Rc::clone(&claimed);
         gesture.connect_drag_begin(move |gesture, _, _| {
             started.set(false);
             if open.upgrade().is_none_or(|button| !button.is_mapped()) {
                 gesture.set_state(gtk::EventSequenceState::Denied);
+            } else if let Some(motion) = motion.upgrade() {
+                motion.reset();
             }
         });
 
         let moved = Rc::clone(&claimed);
+        let motion = self.motion.downgrade();
         gesture.connect_drag_update(move |gesture, dx, dy| {
-            if moved.get() {
-                return;
+            if !moved.get() {
+                let threshold = swipe_threshold(gesture);
+                if swipe_forward(dx, dy, threshold).is_some() {
+                    // Claim before the button receives release, even at the queue edge.
+                    moved.set(gesture.set_state(gtk::EventSequenceState::Claimed));
+                } else if dy.abs() > threshold && dy.abs() >= dx.abs() {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                }
             }
-            let threshold = swipe_threshold(gesture);
-            if swipe_forward(dx, dy, threshold).is_some() {
-                // Claim before the button receives release, even if this
-                // direction has reached the edge of the queue.
-                moved.set(gesture.set_state(gtk::EventSequenceState::Claimed));
-            } else if dy.abs() > threshold && dy.abs() >= dx.abs() {
-                gesture.set_state(gtk::EventSequenceState::Denied);
+            if moved.get()
+                && let Some(motion) = motion.upgrade()
+            {
+                motion.drag(dx);
             }
         });
         let finished = Rc::clone(&claimed);
         let open = self.open.downgrade();
+        let motion = self.motion.downgrade();
         gesture.connect_drag_end(move |gesture, dx, dy| {
             if finished.replace(false)
                 && open.upgrade().is_some_and(|button| button.is_mapped())
-                && let Some(forward) = swipe_forward(dx, dy, swipe_threshold(gesture))
+                && let Some(motion) = motion.upgrade()
             {
-                skip(forward);
+                motion.release(swipe_forward(dx, dy, swipe_threshold(gesture)), &skip);
             }
         });
-        gesture.connect_cancel(move |_, _| claimed.set(false));
+        let motion = self.motion.downgrade();
+        gesture.connect_cancel(move |_, _| {
+            if claimed.replace(false)
+                && let Some(motion) = motion.upgrade()
+            {
+                motion.release(None, |_| false);
+            }
+        });
         let drag = gesture.downgrade();
+        let motion = self.motion.downgrade();
         self.open.connect_unmap(move |_| {
             if let Some(gesture) = drag.upgrade() {
                 gesture.reset();
+            }
+            if let Some(motion) = motion.upgrade() {
+                motion.reset();
             }
         });
         self.widget.add_controller(gesture);
@@ -272,16 +295,20 @@ impl Controller {
         });
         let weak = Rc::downgrade(self);
         player.connect_swipe(move |forward| {
-            if let Some(this) = weak.upgrade() {
-                let transport = if forward {
-                    &this.widgets.next
-                } else {
-                    &this.widgets.previous
-                };
-                if transport.is_sensitive() {
-                    this.skip_music(forward, false);
-                }
+            let Some(this) = weak.upgrade() else {
+                return false;
+            };
+            let transport = if forward {
+                &this.widgets.next
+            } else {
+                &this.widgets.previous
+            };
+            if !transport.is_sensitive() {
+                return false;
             }
+            let before = this.model.borrow().queue.current_occurrence_id().cloned();
+            this.skip_music(forward, false);
+            before.as_ref() != this.model.borrow().queue.current_occurrence_id()
         });
     }
 }
@@ -306,6 +333,8 @@ mod tests {
         const TITLE: &str = "Karin synthetic Home track card fixture";
         gtk::init().unwrap();
         adw::init().unwrap();
+        let settings = gtk::Settings::default().unwrap();
+        settings.set_gtk_enable_animations(true);
         let window = gtk::Window::builder()
             .title(TITLE)
             .default_width(420)
@@ -314,7 +343,10 @@ mod tests {
         let player = Player::new();
         let events = Rc::new(RefCell::new(Vec::new()));
         let swipes = Rc::clone(&events);
-        player.connect_swipe(move |forward| swipes.borrow_mut().push(Some(forward)));
+        player.connect_swipe(move |forward| {
+            swipes.borrow_mut().push(Some(forward));
+            forward
+        });
         let activations = Rc::clone(&events);
         player
             .open
@@ -382,20 +414,23 @@ mod tests {
                 id,
                 &(x + step).to_string(),
                 &y,
-                "sleep",
-                "0.06",
-                "mouseup",
-                "1",
             ]);
+            pump_until(|| player.motion.offset().abs() > 30.0);
+            assert_eq!(player.motion.offset().is_sign_negative(), forward);
+            assert_eq!(events.borrow().len(), index);
+            input(&["mouseup", "1"]);
             pump_until(|| events.borrow().len() > index);
             assert_eq!(events.borrow()[index], Some(forward));
+            pump_until(|| player.motion.offset() == 0.0);
         }
+        settings.set_gtk_enable_animations(false);
         input(&["mousemove", "--window", id, &x_string, &y, "click", "1"]);
         pump_until(|| events.borrow().len() >= 3);
         assert!(player.open.grab_focus());
         input(&["windowfocus", "--sync", id, "key", "space"]);
         pump_until(|| events.borrow().len() >= 4);
         assert_eq!(*events.borrow(), [Some(true), Some(false), None, None]);
+        assert_eq!(player.motion.offset(), 0.0);
         window.close();
     }
 }
