@@ -1623,7 +1623,7 @@ impl Controller {
             views.finish(result.map(|state| state.liked), true);
             this.refresh_current_reactions_after_like(&changed_id);
             this.model.borrow_mut().liked = None;
-            this.render_home_preview();
+            this.render_collection_overview();
             if let Err(InteractionError::Music(error @ (MusicError::AccessDenied | MusicError::Unauthenticated))) = result {
                 this.show_error(error);
                 return;

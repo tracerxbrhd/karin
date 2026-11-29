@@ -514,8 +514,8 @@ impl Fixture {
                         },
                         "/tracks" => json!({"result":[track]}),
                         path if request.starts_with("GET ")
-                            && super::tests::empty_similar_response(path).is_some() => {
-                            super::tests::empty_similar_response(path).unwrap()
+                            && super::tests::empty_secondary_catalog_response(path).is_some() => {
+                            super::tests::empty_secondary_catalog_response(path).unwrap()
                         },
                         _ => panic!("unexpected synthetic artwork metadata route"),
                     }.to_string();

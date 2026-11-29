@@ -366,9 +366,9 @@ fn serve(
             json!({"result":"ok"})
         }
         path if method == "GET"
-            && crate::ui::music::tests::empty_similar_response(path).is_some() =>
+            && crate::ui::music::tests::empty_secondary_catalog_response(path).is_some() =>
         {
-            crate::ui::music::tests::empty_similar_response(path).unwrap()
+            crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap()
         }
         path if path.starts_with("/tracks/") && path.ends_with("/download-info") => {
             counts.lock().unwrap().offers += 1;

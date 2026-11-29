@@ -360,16 +360,15 @@ fn native_catalog_native_music_layout() {
     }
     this.render_controls();
     this.set_info_open(false);
-    this.render_home_preview();
-    assert!(
+    this.render_collection_overview();
+    assert_eq!(
         children(&this.widgets.home_signedin)
-            .iter()
-            .any(|child| child.widget_name() == "music-wave-hero")
+            .into_iter()
+            .map(|child| child.widget_name())
+            .collect::<Vec<_>>(),
+        ["music-home-player", "music-home-recommendations"]
     );
-    assert!(
-        children(&this.widgets.home_preview).is_empty(),
-        "Wave never loads detached personal-track previews"
-    );
+    assert!(!this.widgets.home_wave.widget.is_mapped());
     // A real collection action is inert until there is a playable loaded
     // item. A later append failure must not disable the usable loaded prefix.
     let availability = this.new_track_feed(
@@ -866,8 +865,7 @@ fn native_catalog_native_music_layout() {
         Some("home"),
         "retired-account collection action cannot navigate"
     );
-    this.render_home_preview();
-    assert!(children(&this.widgets.home_collections).is_empty());
+    this.render_collection_overview();
     ui.music.close();
     window.close();
 }

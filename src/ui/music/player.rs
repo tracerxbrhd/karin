@@ -1680,27 +1680,15 @@ impl Controller {
             &self.widgets.position,
             controls.seek,
         );
-        let continuation = selected.filter(|track| {
-            controls.ready
-                && active_footer
-                && track.available
-                && player.failure.is_none()
-                && !matches!(state, PlaybackState::Error | PlaybackState::Ended)
-                && !self.is_wave_queue()
-                && model
-                    .queue
-                    .current_occurrence_id()
-                    .is_some_and(|occurrence| {
-                        player.source_occurrence.as_ref() == Some(occurrence)
-                            || player.restored_occurrence.as_ref() == Some(occurrence)
-                    })
-        });
-        self.widgets.home_continue.render(
-            continuation,
-            state,
-            controls.play_pause && !controls.loading,
-            controls.loading,
-            progress.position,
+        self.widgets.home_player.render(
+            selected.filter(|_| controls.ready && active_footer),
+            home::PlaybackControls {
+                playing: state == PlaybackState::Playing,
+                play_pause: controls.play_pause && !controls.loading,
+                previous: controls.previous,
+                next: controls.next,
+            },
+            self.artwork.as_ref(),
         );
         drop(player);
         drop(model);

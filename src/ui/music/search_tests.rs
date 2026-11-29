@@ -509,9 +509,12 @@ fn native_search_retry_normalized_results_and_density() {
                         json!({"result":{"tracks":[normalized_track("50")],"pager":{"page":0,"perPage":20,"total":1}}}),
                     ),
                     path if request.starts_with("GET ")
-                        && super::tests::empty_similar_response(path).is_some() =>
+                        && super::tests::empty_secondary_catalog_response(path).is_some() =>
                     {
-                        (200, super::tests::empty_similar_response(path).unwrap())
+                        (
+                            200,
+                            super::tests::empty_secondary_catalog_response(path).unwrap(),
+                        )
                     }
                     _ => panic!("unexpected synthetic search fixture route"),
                 };

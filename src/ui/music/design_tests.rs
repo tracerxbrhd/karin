@@ -458,9 +458,9 @@ impl Fixture {
                             "artists":{"total":1,"perPage":20,"page":0,"results":[{"id":11,"name":"Aster Field","cover":{"uri":cover(0)}}]},
                             "playlists":{"total":3,"perPage":20,"page":0,"results":(0..3).map(playlist).collect::<Vec<_>>()}}}),
                         path if headers.starts_with("GET ")
-                            && tests::empty_similar_response(path).is_some() =>
+                            && tests::empty_secondary_catalog_response(path).is_some() =>
                         {
-                            tests::empty_similar_response(path).unwrap()
+                            tests::empty_secondary_catalog_response(path).unwrap()
                         }
                         path if headers.starts_with("GET ")
                             && path
@@ -1466,7 +1466,7 @@ fn populated_window_with_initial_selection(
         "account admission before the window maps must enable the navigation surface"
     );
     this.render_queue();
-    this.render_home_preview();
+    this.render_collection_overview();
     this.render_liked(Ok(liked.clone()), 0);
     if let Some(context) = context {
         this.select_track_info(liked.items[0].clone(), Some(context), true);

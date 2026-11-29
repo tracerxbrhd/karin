@@ -201,8 +201,8 @@ fn native_library_interactions_confirmed_fixture() {
                         playlist_detail_reads.fetch_add(1, Ordering::AcqRel);
                         (200, json!({"result":{"kind":9,"trackCount":0}}).to_string())
                     },
-                    ("GET", path) if crate::ui::music::tests::empty_similar_response(path).is_some() => {
-                        (200, crate::ui::music::tests::empty_similar_response(path).unwrap().to_string())
+                    ("GET", path) if crate::ui::music::tests::empty_secondary_catalog_response(path).is_some() => {
+                        (200, crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap().to_string())
                     },
                     _ => panic!("unexpected synthetic interaction operation"),
                 };

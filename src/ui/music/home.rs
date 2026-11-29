@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Native music Home and its validated shortcuts into the shared player and catalog.
+//! The native Home composition and the preserved Wave discovery surface.
 
 use super::continuous_loading::FeedSource;
 use super::radio::{RadioFailure, RadioPhase, RadioStage, RadioStatus};
@@ -8,9 +8,12 @@ use crate::{
     music::{PlaylistId, SearchPlaylist, wave::WaveSource},
     playback::PlaybackState,
 };
-use std::time::Duration;
 
+pub(super) mod carousel;
 pub(super) mod library;
+mod presentation;
+
+pub(super) use presentation::{PlaybackControls, Player};
 
 #[cfg(test)]
 mod tests;
@@ -18,97 +21,42 @@ mod tests;
 pub(super) struct HomeParts {
     pub home: gtk::Box,
     pub home_signedin: gtk::Box,
-    pub home_hero: gtk::Box,
-    pub home_liked: gtk::Button,
-    pub home_playlists: gtk::Button,
-    pub home_search: gtk::Button,
+    pub home_player: Player,
+    pub home_recommendations: carousel::Recommendations,
+    pub wave_tools: gtk::Box,
     pub home_wave: WaveParts,
-    pub home_continue: ContinuationParts,
     pub home_library: library::Library,
-    pub home_queue: gtk::Label,
-    pub home_preview: gtk::ListBox,
-    pub home_collections: gtk::FlowBox,
 }
 
 impl HomeParts {
     pub(super) fn new() -> Self {
-        let home = gtk::Box::new(gtk::Orientation::Vertical, 20);
+        let home = gtk::Box::new(gtk::Orientation::Vertical, 0);
         home.set_widget_name("music-home");
+        home.set_vexpand(true);
         let home_signedin = gtk::Box::new(gtk::Orientation::Vertical, 24);
         home_signedin.set_widget_name("music-home-library");
-        let home_wave = WaveParts::new();
-        home_signedin.append(&home_wave.widget);
-
-        // These are ordinary existing controller actions, not another library
-        // snapshot or an eager read of personalized recommendations.
-        let routes = gtk::FlowBox::new();
-        routes.set_widget_name("music-home-shortcuts");
-        routes.set_selection_mode(gtk::SelectionMode::None);
-        routes.set_focusable(false);
-        routes.set_homogeneous(true);
-        routes.set_min_children_per_line(1);
-        routes.set_max_children_per_line(3);
-        routes.set_column_spacing(12);
-        routes.set_row_spacing(12);
-        let home_liked = shortcut(
-            "music-home-liked",
-            interactions::like_icon_name(None),
-            "Нравится",
-            "Любимые композиции",
-        );
-        let home_playlists = shortcut(
-            "music-home-playlists",
-            "karin-playlist-symbolic",
-            "Плейлисты",
-            "Ваши музыкальные подборки",
-        );
-        let home_search = shortcut(
-            "music-home-search",
-            "karin-search-symbolic",
-            "Поиск",
-            "Треки, альбомы и исполнители",
-        );
-        for button in [&home_liked, &home_playlists, &home_search] {
-            routes.insert(button, -1);
-            if let Some(wrapper) = button.parent() {
-                wrapper.set_focusable(false);
-            }
-        }
-        home_signedin.append(&routes);
-
-        let home_continue = ContinuationParts::new();
-        home_signedin.append(&home_continue.widget);
-        let home_library = library::Library::new(&home_signedin);
-
-        let home_queue = text("", "caption");
-        home_queue.set_widget_name("music-home-queue-summary");
-        home_queue.add_css_class("dim-label");
-        home_queue.set_visible(false);
-        home_signedin.append(&home_queue);
+        home_signedin.set_vexpand(true);
+        let home_player = Player::new();
+        home_signedin.append(&home_player.widget);
+        let home_recommendations = carousel::Recommendations::new();
+        home_signedin.append(&home_recommendations.widget);
         home.append(&home_signedin);
 
-        // Retain the existing renderer targets without mounting a second full
-        // liked list/grid on Home. No new request or stale personal preview is
-        // created; future verified sections can be added to the native Box.
-        let home_hero = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        home_hero.set_widget_name("music-home-hero");
-        let home_preview = list();
-        home_preview.set_widget_name("music-home-liked-preview");
-        let home_collections = catalog_layout::tile_grid();
-        home_collections.set_widget_name("music-home-collections");
+        // The next discovery page is deliberately kept out of public navigation.
+        // Contextual Wave entries still use the same controller and saved pins.
+        let wave_tools = gtk::Box::new(gtk::Orientation::Vertical, 20);
+        wave_tools.set_widget_name("music-wave-tools");
+        let home_wave = WaveParts::new();
+        wave_tools.append(&home_wave.widget);
+        let home_library = library::Library::new(&wave_tools);
         Self {
             home,
             home_signedin,
-            home_hero,
-            home_liked,
-            home_playlists,
-            home_search,
+            home_player,
+            home_recommendations,
+            wave_tools,
             home_wave,
-            home_continue,
             home_library,
-            home_queue,
-            home_preview,
-            home_collections,
         }
     }
 }
@@ -300,93 +248,6 @@ impl WaveParts {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct ContinuationParts {
-    widget: gtk::Box,
-    pub action: gtk::Button,
-    track: gtk::Label,
-    status: gtk::Label,
-}
-
-impl ContinuationParts {
-    fn new() -> Self {
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        widget.set_widget_name("music-home-continuation");
-        widget.set_visible(false);
-        widget.append(&text("Продолжить слушать", "title-3"));
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let metadata = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        metadata.set_hexpand(true);
-        let track = text("", "heading");
-        track.set_widget_name("music-home-continuation-track");
-        track.set_wrap(false);
-        track.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        metadata.append(&track);
-        let status = text("", "dim-label");
-        status.set_wrap(false);
-        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        metadata.append(&status);
-        row.append(&metadata);
-        let action = gtk::Button::new();
-        action.set_widget_name("music-home-continue-playback");
-        action.set_valign(gtk::Align::Center);
-        action.set_sensitive(false);
-        row.append(&action);
-        widget.append(&row);
-        Self {
-            widget,
-            action,
-            track,
-            status,
-        }
-    }
-
-    pub(super) fn render(
-        &self,
-        track: Option<&Track>,
-        state: PlaybackState,
-        available: bool,
-        loading: bool,
-        position: Option<Duration>,
-    ) {
-        let Some(track) = track else {
-            self.clear();
-            return;
-        };
-        self.widget.set_visible(true);
-        if self.track.text() != track.title {
-            self.track.set_text(&track.title);
-        }
-        let status = if loading {
-            "Подготовка аудио…".into()
-        } else {
-            position.map_or_else(String::new, player::music_time)
-        };
-        if self.status.text() != status {
-            self.status.set_text(&status);
-        }
-        self.status.set_visible(!status.is_empty());
-        let action = if state == PlaybackState::Playing {
-            "Пауза"
-        } else {
-            "Продолжить"
-        };
-        if self.action.label().as_deref() != Some(action) {
-            self.action.set_label(action);
-        }
-        self.action.set_sensitive(available);
-    }
-
-    pub(super) fn clear(&self) {
-        if self.widget.is_visible() {
-            self.widget.set_visible(false);
-            self.action.set_sensitive(false);
-            self.track.set_text("");
-            self.status.set_text("");
-        }
-    }
-}
-
 /// Original static decoration. It never animates or claims playback activity.
 fn wave_motif() -> gtk::Box {
     let motif = gtk::Box::new(gtk::Orientation::Horizontal, 5);
@@ -479,35 +340,4 @@ fn failure_message(failure: RadioFailure) -> &'static str {
         }
         RadioFailure::Capacity => "Достигнут локальный предел волны. Можно начать новую сессию.",
     }
-}
-
-fn shortcut(name: &str, icon: &str, title: &str, description: &str) -> gtk::Button {
-    let button = gtk::Button::new();
-    button.set_widget_name(name);
-    button.add_css_class("flat");
-    button.add_css_class("music-home-shortcut");
-    button.set_width_request(200);
-    button.set_height_request(72);
-    button.set_hexpand(true);
-    button.set_tooltip_text(Some(title));
-    button.update_property(&[gtk::accessible::Property::Label(title)]);
-    let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    super::super::margins(&content, 12);
-    let icon = gtk::Image::from_icon_name(icon);
-    icon.set_pixel_size(24);
-    icon.set_valign(gtk::Align::Center);
-    content.append(&icon);
-    let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    labels.set_hexpand(true);
-    labels.set_valign(gtk::Align::Center);
-    labels.append(&text(title, "heading"));
-    let subtitle = text(description, "dim-label");
-    subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    subtitle.set_wrap(false);
-    subtitle.set_width_chars(1);
-    subtitle.set_tooltip_text(Some(description));
-    labels.append(&subtitle);
-    content.append(&labels);
-    button.set_child(Some(&content));
-    button
 }

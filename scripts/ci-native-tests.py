@@ -49,6 +49,7 @@ FUNCTIONAL = [
     "native_wave_advertised_setting_starts_on_explicit_listen",
     "native_wave_retirement_supported_feedback_and_cleanup",
     "native_wave_home_experiment_layout_and_controls",
+    "native_home_recommendation_rail_wheel_and_resize",
     "native_music_playback_context_occurrences_and_shared_transport",
     "native_music_player_progress_duration_transitions",
     "native_music_playback_media_error_visibility_stop_retry_and_catalog_preservation",

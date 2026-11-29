@@ -238,7 +238,7 @@ fn readable_samples(ui: &crate::ui::MainWindow, name: &str) -> Vec<Value> {
     }
 
     for (kind, class) in [
-        ("home-description", "music-wave-subtitle"),
+        ("home-description", "music-home-description"),
         ("visible-track-title", "music-track-title"),
         ("visible-track-artist", "music-track-artist"),
     ] {

@@ -6,6 +6,33 @@
 .karin-presentation-root .music-wave-subtitle { font-size: 1.05em; }
 .karin-presentation-root .music-wave-primary { min-width: 128px; min-height: 40px; border-radius: 999px; }
 .karin-presentation-root .music-wave-motif > box { background: @accent_bg_color; border-radius: 999px; }
+.karin-presentation-root .music-home-player {
+    background: linear-gradient(135deg, alpha(@accent_bg_color, .20), @window_bg_color 76%);
+    border: 1px solid @borders;
+    border-radius: 22px;
+}
+.karin-presentation-root .music-home-idle-emblem {
+    color: @accent_color;
+    background: alpha(@accent_bg_color, .13);
+    border: 1px solid alpha(@accent_bg_color, .23);
+    border-radius: 22px;
+    padding: 20px;
+}
+.karin-presentation-root .music-home-description { font-size: 1.12em; }
+.karin-presentation-root .music-home-player-title { font-size: 1.65em; font-weight: 800; }
+.karin-presentation-root .music-home-player-art { border-radius: 12px; }
+.karin-presentation-root .music-home-player-play { min-width: 46px; min-height: 46px; }
+.karin-presentation-root .music-home-recommendation-card { padding: 8px; border-radius: 12px; }
+.karin-presentation-root .music-home-recommendation-art {
+    background: alpha(@theme_fg_color, .065);
+    border-radius: 8px;
+}
+.karin-presentation-root.karin-high-contrast .music-home-player,
+.karin-presentation-root.karin-high-contrast .music-home-idle-emblem {
+    background: @window_bg_color;
+    color: @window_fg_color;
+    border-color: @window_fg_color;
+}
 .karin-presentation-root .music-workspace { background: @window_bg_color; }
 .karin-presentation-root .music-header { min-height: 52px; }
 /* Keep the icon inset fixed while GTK reallocates the header at the breakpoint. */
@@ -86,7 +113,7 @@
 .karin-presentation-root .music-catalog-grid-row { padding: 0; background: transparent; }
 .karin-presentation-root .music-catalog-grid > flowboxchild { padding: 0; }
 .karin-presentation-root .music-artist-art { border-radius: 999px; }
-.karin-presentation-root .music-home-hero-art, .karin-presentation-root .music-collection-hero image, .karin-presentation-root .music-collection-hero picture,
+.karin-presentation-root .music-collection-hero image, .karin-presentation-root .music-collection-hero picture,
 .karin-presentation-root .karin-playlist-cover, .karin-presentation-root .music-catalog-tile picture { border-radius: 10px; }
 .karin-presentation-root .karin-track-pane-header { min-height: 44px; }
 .karin-presentation-root .karin-track-pane-cover { border-radius: 12px; }

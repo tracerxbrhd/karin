@@ -135,16 +135,6 @@ impl Controller {
             ));
             *self.current_art_cover.borrow_mut() = Some(requested_cover);
         }
-        self.widgets
-            .home_queue
-            .set_text(&if model.queue.items().is_empty() {
-                "Очередь пуста".into()
-            } else {
-                format!(
-                    "В очереди: {}",
-                    track_count_text(model.queue.items().len() as u64)
-                )
-            });
         self.widgets.current.set_tooltip_text(Some(current));
         self.widgets
             .current

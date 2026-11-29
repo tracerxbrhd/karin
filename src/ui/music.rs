@@ -141,16 +141,10 @@ struct Widgets {
     status: adw::ActionRow,
     status_revealer: gtk::Revealer,
     home_signedin: gtk::Box,
-    home_hero: gtk::Box,
-    home_liked: gtk::Button,
-    home_playlists: gtk::Button,
-    home_search: gtk::Button,
+    home_player: home::Player,
+    home_recommendations: home::carousel::Recommendations,
     home_wave: home::WaveParts,
-    home_continue: home::ContinuationParts,
     home_library: home::library::Library,
-    home_queue: gtk::Label,
-    home_preview: gtk::ListBox,
-    home_collections: gtk::FlowBox,
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
@@ -483,18 +477,14 @@ impl MusicPane {
         let home::HomeParts {
             home,
             home_signedin,
-            home_hero,
-            home_liked,
-            home_playlists,
-            home_search,
+            home_player,
+            home_recommendations,
+            wave_tools,
             home_wave,
-            home_continue,
             home_library,
-            home_queue,
-            home_preview,
-            home_collections,
         } = home::HomeParts::new();
         stack.add_titled(&home, Some("home"), "Главная");
+        stack.add_named(&wave_tools, Some("wave-tools"));
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -700,16 +690,10 @@ impl MusicPane {
             status,
             status_revealer,
             home_signedin,
-            home_hero,
-            home_liked,
-            home_playlists,
-            home_search,
+            home_player,
+            home_recommendations,
             home_wave,
-            home_continue,
             home_library,
-            home_queue,
-            home_preview,
-            home_collections,
             stack,
             library_mode,
             primary_navigation: navigation,
@@ -1094,23 +1078,8 @@ impl Controller {
             }
         });
         self.connect_account_menu();
-        for (button, page) in [
-            (&self.widgets.home_liked, "library"),
-            (&self.widgets.home_playlists, "playlists"),
-        ] {
-            let weak = Rc::downgrade(self);
-            button.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade() {
-                    this.navigate_music_section(page);
-                }
-            });
-        }
-        let weak = Rc::downgrade(self);
-        self.widgets.home_search.connect_clicked(move |_| {
-            if let Some(this) = weak.upgrade() {
-                this.open_global_search();
-            }
-        });
+        self.connect_home_player();
+        self.connect_home_recommendations();
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1232,18 +1201,6 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        self.widgets
-            .home_continue
-            .action
-            .connect_clicked(move |button| {
-                if button.is_mapped()
-                    && button.is_sensitive()
-                    && let Some(this) = weak.upgrade()
-                {
-                    this.toggle_music();
-                }
-            });
-        let weak = Rc::downgrade(self);
         self.widgets.clear_queue.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.stop_music();
@@ -1345,12 +1302,14 @@ impl Controller {
         self.widgets.home_signedin.set_visible(ready);
         if !ready {
             self.widgets.home_library.clear();
-            self.widgets.home_continue.clear();
+            self.widgets.home_player.render(
+                None,
+                home::PlaybackControls::default(),
+                self.artwork.as_ref(),
+            );
+            self.widgets.home_recommendations.clear();
         }
         self.widgets.player_surface.set_visible(ready);
-        self.widgets.home_liked.set_sensitive(ready);
-        self.widgets.home_playlists.set_sensitive(ready);
-        self.widgets.home_search.set_sensitive(ready);
         self.widgets.queue.set_sensitive(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
@@ -1535,7 +1494,7 @@ impl Controller {
         self.clear_search_feedback();
         clear_box(&self.widgets.library_feedback);
         clear_box(&self.widgets.library_hero);
-        self.render_home_preview();
+        self.render_collection_overview();
         clear_box(&self.widgets.detail);
         self.widgets.library_next.set_visible(false);
         self.widgets.library_previous.set_visible(false);
@@ -2081,9 +2040,12 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    /// Empty related results for older focused native fixtures. Only the new
-    /// exact read-only route is admitted; all other server assertions remain.
-    pub(super) fn empty_similar_response(path: &str) -> Option<serde_json::Value> {
+    /// Empty responses for small read-only features unrelated to a fixture.
+    /// All other server assertions remain enforced.
+    pub(super) fn empty_secondary_catalog_response(path: &str) -> Option<serde_json::Value> {
+        if path == "/landing3" {
+            return Some(json!({"result":{"blocks":[]}}));
+        }
         let id = path.strip_prefix("/tracks/")?.strip_suffix("/similar")?;
         if id.is_empty() || id.len() > 20 || !id.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
@@ -2602,7 +2564,7 @@ mod tests {
                 let independent_similar = request
                     .strip_prefix("GET ")
                     .and_then(|line| line.split_whitespace().next())
-                    .and_then(empty_similar_response);
+                    .and_then(empty_secondary_catalog_response);
                 let independent_read = independent_membership || independent_similar.is_some();
                 assert!(request.starts_with(prefix) || independent_read);
                 assert!(
@@ -2765,7 +2727,8 @@ mod tests {
         assert!(this.widgets.home_signedin.is_visible());
         assert!(!this.widgets.welcome.page.is_visible());
         assert!(this.widgets.workspace.is_visible());
-        assert_eq!(rows(&this.widgets.home_preview), 0);
+        assert!(this.widgets.home_player.widget.is_mapped());
+        assert!(this.widgets.home_recommendations.widget.is_mapped());
         for retired_notice in ["Функция проходит проверку", "Предварительная версия"]
         {
             assert!(!contains_text(
@@ -2773,15 +2736,16 @@ mod tests {
                 retired_notice
             ));
         }
+        assert!(!this.widgets.home_wave.widget.is_mapped());
         assert!(contains_text(
             this.widgets.home_signedin.upcast_ref(),
-            "Персональная музыка, которая подстраивается под ваш вкус."
+            "Выберите музыку, чтобы начать"
         ));
         assert_eq!(this.radio_status().phase, radio::RadioPhase::Ready);
         assert!(this.radio_status().authenticated);
         assert!(
             this.widgets.home_wave.primary.is_sensitive(),
-            "validated normal startup offers Wave without an enable action"
+            "validated startup keeps the retained Wave route ready"
         );
         assert!(!this.widgets.home_wave.cancel.is_visible());
         assert!(this.radio_idle_for_test());
@@ -2797,14 +2761,13 @@ mod tests {
             })
         });
         assert_eq!(ui.stack.visible_child_name().as_deref(), Some("home"));
-        this.widgets.home_search.emit_clicked();
         assert_eq!(
             this.widgets.stack.visible_child_name().as_deref(),
             Some("home"),
             "opening global search keeps Home visible until a query is submitted"
         );
         assert!(this.widgets.search.is_mapped());
-        this.widgets.home_liked.emit_clicked();
+        gtk::prelude::WidgetExt::activate_action(&window, "win.music-library", None).unwrap();
         assert_eq!(
             this.widgets.stack.visible_child_name().as_deref(),
             Some("library")

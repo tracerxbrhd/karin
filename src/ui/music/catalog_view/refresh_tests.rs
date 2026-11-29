@@ -161,6 +161,12 @@ fn serve(mut stream: TcpStream, state: &(Mutex<State>, Condvar)) {
         (
             200,
             match path {
+                "/landing3" => json!({"result":{"blocks":[
+                    {"type":"new-releases","entities":[
+                        {"type":"album","data":{"id":7,"title":"Synthetic Home album"}},
+                        {"type":"album","data":{"id":8,"title":"Synthetic second Home album"}}
+                    ]}
+                ]}}),
                 "/account/status" => {
                     json!({"result":{"account":{"uid":1234,"displayName":"Synthetic refresh account"}}})
                 }
@@ -187,8 +193,10 @@ fn serve(mut stream: TcpStream, state: &(Mutex<State>, Condvar)) {
                     );
                     json!({"result":{"tracks":{"page":0,"perPage":20,"total":0,"results":[]}}})
                 }
-                path if crate::ui::music::tests::empty_similar_response(path).is_some() => {
-                    crate::ui::music::tests::empty_similar_response(path).unwrap()
+                path if crate::ui::music::tests::empty_secondary_catalog_response(path)
+                    .is_some() =>
+                {
+                    crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap()
                 }
                 _ => panic!("unexpected refresh fixture endpoint"),
             },
@@ -318,7 +326,12 @@ fn native_content_refresh_routes_and_coalescing() {
         .and_downcast::<gio::SimpleAction>()
         .unwrap();
     pump_until(|| button.is_mapped() && button.is_sensitive());
-    server.hold("/users/1234/likes/tracks");
+    assert_eq!(server.count("/landing3"), 1);
+    assert!(contains_text(
+        this.widgets.home_signedin.upcast_ref(),
+        "Synthetic Home album"
+    ));
+    server.hold("/landing3");
     click(&ui.window, &button);
     pump_until(|| server.state.0.lock().unwrap().entered);
     assert!(!action.is_enabled() && !button.is_sensitive());
@@ -337,13 +350,12 @@ fn native_content_refresh_routes_and_coalescing() {
         button.emit_clicked();
         this.refresh_catalog();
     }
-    assert_eq!(server.count("/users/1234/likes/tracks"), 1);
+    assert_eq!(server.count("/landing3"), 2);
     server.release();
-    pump_until(|| !this.model.borrow().busy);
-    assert_eq!(server.count("/users/1234/likes/tracks"), 1);
-    assert_eq!(server.count("/users/1234/playlists/list"), 1);
-    assert!(this.model.borrow().liked.as_ref().unwrap().is_ok());
-    assert!(this.model.borrow().playlists.as_ref().unwrap().is_ok());
+    pump_until(|| !this.widgets.home_recommendations.loading());
+    assert_eq!(server.count("/landing3"), 2);
+    assert_eq!(server.count("/users/1234/likes/tracks"), 0);
+    assert_eq!(server.count("/users/1234/playlists/list"), 0);
     assert_eq!(
         action.state().and_then(|value| value.get::<bool>()),
         Some(false)

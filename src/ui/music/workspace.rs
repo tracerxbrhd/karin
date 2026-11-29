@@ -994,7 +994,12 @@ impl Controller {
         self.retire_navigation_history();
         self.retire_wave_settings();
         self.widgets.home_library.clear();
-        self.widgets.home_continue.clear();
+        self.widgets.home_player.render(
+            None,
+            home::PlaybackControls::default(),
+            self.artwork.as_ref(),
+        );
+        self.widgets.home_recommendations.clear();
         self.retire_catalog_rows();
         self.retire_playlist_management();
         let dialog = self.playlist_dialog.borrow_mut().take();

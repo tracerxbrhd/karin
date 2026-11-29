@@ -491,7 +491,7 @@ fn native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup() 
     }
     this.widgets.account.set_text("Synthetic fixture account");
     this.render_controls();
-    this.render_home_preview();
+    this.render_collection_overview();
     this.render_queue();
     this.render_music_player();
     ui.window.present();

@@ -78,11 +78,11 @@ pub(super) fn open_by_mouse(window: &adw::ApplicationWindow, id: &str, this: &Co
     );
     click_at(id, blank_x, blank_y);
     pump_until(|| !widgets.search.is_mapped() && widgets.nav_search.has_focus());
-    click(window, id, &widgets.home_search);
+    click(window, id, &widgets.nav_search);
     pump_until(|| entry_focused(window, this));
     // This ordinary navigation action is visible while the three header tabs
     // are replaced. Its destination wins over the saved Home origin.
-    click(window, id, &widgets.home_liked);
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-library", None).unwrap();
     pump_until(|| {
         widgets.stack.visible_child_name().as_deref() == Some("library")
             && !widgets.search.is_mapped()

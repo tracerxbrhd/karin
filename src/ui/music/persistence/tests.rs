@@ -289,8 +289,8 @@ fn serve(mut stream: TcpStream, origin: &str, media: &[u8], fail_account: &Atomi
             if first[0]!="HEAD" {let _ = stream.write_all(&media[start..=end]);}
             return;
         }
-        path if first[0] == "GET" && crate::ui::music::tests::empty_similar_response(path).is_some() => {
-            crate::ui::music::tests::empty_similar_response(path).unwrap()
+        path if first[0] == "GET" && crate::ui::music::tests::empty_secondary_catalog_response(path).is_some() => {
+            crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap()
         }
         _ => panic!("unexpected synthetic persistence API route"),
     }.to_string();
@@ -696,7 +696,7 @@ fn native_persistent_session_restore_settings_forget_and_close() {
         !this.playback_restore_retry_for_test(),
         "private empty playback state must not normalize ambient continuation"
     );
-    pump_until(|| this.widgets.home_wave.primary.is_mapped());
+    pump_until(|| this.widgets.home_player.widget.is_mapped());
     assert_idle_wave_after_startup(this, true);
     // The ordinary production store opens on the persistence worker and binds
     // only after Music account validation. This authority has no storage grant.

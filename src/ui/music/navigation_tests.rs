@@ -110,6 +110,7 @@ fn native_catalog_navigation_latest_actions() {
                 let mut delayed = false;
                 let mut delayed_playlist = false;
                 let (status, body) = match url.path() {
+                    "/landing3" => (200, json!({"result":{"blocks":[]}})),
                     "/account/status" => (200, json!({"result":{"account":{"uid":1234,"displayName":"Synthetic account"}}})),
                     "/users/1234/likes/tracks" => {
                         library.store(true, Ordering::Release); delayed = true;
@@ -538,11 +539,13 @@ fn native_catalog_navigation_latest_actions() {
         }
     };
     ui.show_page("music-home");
-    let recent = named_widget(this.widgets.home_signedin.upcast_ref(), "music-home-recent")
-        .expect("Home recent collections");
+    assert!(named_widget(this.widgets.home_signedin.upcast_ref(), "music-home-recent").is_none());
+    let tools = this.widgets.stack.child_by_name("wave-tools").unwrap();
+    this.widgets.stack.set_visible_child_name("wave-tools");
+    let recent = named_widget(&tools, "music-home-recent").expect("retained recent collections");
     let row = named_widget(&recent, "music-home-recent-collection")
         .and_downcast::<adw::ActionRow>()
-        .expect("opened playlist on Home");
+        .expect("opened playlist in the retained tools");
     assert_eq!(row.title(), "Synthetic empty playlist");
     assert!(!contains_text(&recent, "Synthetic failed playlist"));
     pump_until(|| row.is_mapped());
@@ -580,8 +583,8 @@ fn native_catalog_navigation_latest_actions() {
     pump_until(|| pin_wave.label().as_deref() == Some("Открепить волну"));
     assert_eq!(catalog_confirmations.load(Ordering::Acquire), 0);
     back();
-    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("home"));
-    let home = this.widgets.home_signedin.upcast_ref();
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("wave-tools"));
+    let home = &tools;
     let pinned = named_widget(home, "music-home-pinned").unwrap();
     let frequent = named_widget(home, "music-home-frequent").unwrap();
     assert!(pinned.is_visible() && contains_text(&pinned, "Synthetic empty playlist"));

@@ -512,7 +512,7 @@ fn serve(
         }
         return;
     } else if first[0] == "GET"
-        && let Some(response) = crate::ui::music::tests::empty_similar_response(path)
+        && let Some(response) = crate::ui::music::tests::empty_secondary_catalog_response(path)
     {
         response
     } else {

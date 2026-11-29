@@ -438,7 +438,7 @@ impl Controller {
         model.playlists = None;
         model.liked_playlists = None;
         drop(model);
-        self.render_home_preview();
+        self.render_collection_overview();
     }
 }
 

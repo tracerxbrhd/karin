@@ -414,32 +414,25 @@ fn native_wave_home_experiment_layout_and_controls() {
     assert!(this.radio_status().authenticated);
     assert!(
         this.widgets.home_wave.primary.is_sensitive(),
-        "normal validated Home offers Listen without an experimental enabler"
+        "the retained Wave surface is usable for a validated account"
     );
+    assert!(this.widgets.home_player.widget.is_mapped());
+    assert!(!this.widgets.home_wave.widget.is_mapped());
     let wave = WaveParts::new();
     let wave_refs: Vec<_> = descendants(wave.widget.upcast_ref())
         .into_iter()
         .map(|widget| widget.downgrade())
         .collect();
-    let previous = this.widgets.home_wave.widget.prev_sibling();
-    assert!(
-        previous.is_none(),
-        "Wave is the first signed-in Home element"
-    );
-    this.widgets
-        .home_signedin
-        .remove(&this.widgets.home_wave.widget);
-    this.widgets
-        .home_signedin
-        .insert_child_after(&wave.widget, previous.as_ref());
-    assert_eq!(
-        this.widgets.home_signedin.first_child(),
-        Some(wave.widget.clone().upcast())
-    );
-    assert_eq!(
-        wave.widget.next_sibling().unwrap().widget_name(),
-        "music-home-shortcuts"
-    );
+    let tools = this
+        .widgets
+        .stack
+        .child_by_name("wave-tools")
+        .unwrap()
+        .downcast::<gtk::Box>()
+        .unwrap();
+    tools.remove(&this.widgets.home_wave.widget);
+    tools.prepend(&wave.widget);
+    this.widgets.stack.set_visible_child_name("wave-tools");
     pump_until(|| wave.widget.is_mapped() && ui.window.width() >= 400);
     let id = window_id();
     let unknown = RadioPhase::Failed {
@@ -549,11 +542,8 @@ fn native_wave_home_experiment_layout_and_controls() {
         !wave.widget.is_mapped(),
         "signed-out Home must hide personal controls"
     );
-    this.widgets.home_signedin.remove(&wave.widget);
-    this.widgets
-        .home_signedin
-        .insert_child_after(&this.widgets.home_wave.widget, previous.as_ref());
-    drop(previous);
+    tools.remove(&wave.widget);
+    tools.prepend(&this.widgets.home_wave.widget);
     drop(wave);
     pump_until(|| wave_refs.iter().all(|widget| widget.upgrade().is_none()));
     let cleaned = ui.close_for_smoke();

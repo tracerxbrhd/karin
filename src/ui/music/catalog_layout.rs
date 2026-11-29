@@ -261,12 +261,6 @@ impl Controller {
         self.sync_catalog_rows_with_selection(selection);
     }
 
-    fn render_home_collections(self: &Rc<Self>) {
-        while let Some(child) = self.widgets.home_collections.first_child() {
-            self.widgets.home_collections.remove(&child);
-        }
-    }
-
     pub(super) fn detail_primary(self: &Rc<Self>, play: Option<gtk::Button>) {
         let Some(play) = play else { return };
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -358,14 +352,6 @@ impl Controller {
                 }
             }
         }
-        self.render_home_collections();
-    }
-
-    pub(super) fn render_home_preview(self: &Rc<Self>) {
-        clear_box(&self.widgets.home_hero);
-        clear_list(&self.widgets.home_preview);
-        self.render_home_collections();
-        self.render_collection_overview();
     }
 
     #[cfg(test)]
@@ -439,7 +425,7 @@ impl Controller {
     }
 
     pub(super) fn load_initial_library_policy(self: &Rc<Self>, force: bool) {
-        self.render_home_preview();
+        self.render_collection_overview();
         // A forced Home read replaces its snapshots, but cannot overwrite a
         // newer collection read or server mutation started while it was away.
         let revisions = {
@@ -573,7 +559,7 @@ impl Controller {
                     if render {
                         this.show_library();
                     }
-                    this.render_home_preview();
+                    this.render_collection_overview();
                     if force && let Some(error) = error {
                         this.show_error(error);
                     }
@@ -997,7 +983,7 @@ impl Controller {
                 }
             }
             "home" => {
-                self.widgets.home_liked.grab_focus();
+                self.widgets.nav_wave.grab_focus();
             }
             _ => {
                 self.widgets.nav_liked.grab_focus();

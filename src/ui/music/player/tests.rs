@@ -414,7 +414,9 @@ fn serve(
             json!({"result":ids.into_iter().rev().map(|id| json!({"id":id,"title":"Synthetic remote player track","durationMs":4000,
             "available":!unavailable.contains(&id),"artists":[{"name":"Synthetic artist"}]})).collect::<Vec<_>>()}),
         );
-    } else if let Some(response) = crate::ui::music::tests::empty_similar_response(url.path()) {
+    } else if let Some(response) =
+        crate::ui::music::tests::empty_secondary_catalog_response(url.path())
+    {
         json_response(&mut stream, response);
     } else if url.path().starts_with("/tracks/") && url.path().ends_with("/supplement") {
         json_response(&mut stream, json!({"result":{"lyrics":null}}));
@@ -3799,6 +3801,7 @@ fn native_wave_advertised_setting_starts_on_explicit_listen() {
     let fixture = Fixture::new();
     let (_app, ui) = player_window(&fixture);
     let this = &ui.music.controller;
+    this.widgets.stack.set_visible_child_name("wave-tools");
     pump_until(|| this.widgets.home_wave.settings.is_mapped());
     assert_eq!(fixture.counts.lock().unwrap().wave_settings_reads, 0);
     let wait_dialog = |label: &str| {
@@ -3939,6 +3942,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     let fixture = Fixture::new();
     let (_app, ui) = player_window(&fixture);
     let this = &ui.music.controller;
+    this.widgets.stack.set_visible_child_name("wave-tools");
     pump_until(|| this.widgets.home_wave.primary.is_mapped());
     assert_eq!(this.radio_status().phase, RadioPhase::Ready);
     assert!(this.radio_status().authenticated);
@@ -4165,11 +4169,11 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     assert_eq!(fixture.counts.lock().unwrap().wave_sessions, home_sessions);
     let hero_clicks = Rc::new(Cell::new(0));
     let observed_clicks = hero_clicks.clone();
-    this.widgets.home_wave.primary.connect_clicked(move |_| {
+    this.widgets.home_player.play.connect_clicked(move |_| {
         observed_clicks.set(observed_clicks.get() + 1);
     });
-    assert_inline_transport_target(&ui, this.widgets.home_wave.primary.upcast_ref());
-    native_click(&ui.window, &this.widgets.home_wave.primary);
+    assert_inline_transport_target(&ui, this.widgets.home_player.play.upcast_ref());
+    native_click(&ui.window, &this.widgets.home_player.play);
     pump_until(|| hero_clicks.get() == 1);
     pump_until(|| engine.snapshot().state == PlaybackState::Paused);
     let paused = engine.snapshot().playing_time;

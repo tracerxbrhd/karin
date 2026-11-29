@@ -230,7 +230,7 @@ impl Controller {
 
     fn refresh_operation(&self) -> Option<Operation> {
         match self.widgets.stack.visible_child_name().as_deref() {
-            Some("home" | "collection") => Some(Operation::InitialLibrary),
+            Some("collection") => Some(Operation::InitialLibrary),
             Some("library") => Some(Operation::Library),
             Some("playlists") => Some(Operation::PlaylistSections),
             Some("detail") if self.detail_refresh.borrow().is_some() => Some(Operation::Detail),
@@ -245,7 +245,12 @@ impl Controller {
     /// existing bounded request lanes. Its boolean state is presentation only.
     pub(super) fn render_catalog_refresh(&self) {
         let operation = self.refresh_operation();
-        let busy = self.catalog_refresh_busy(operation);
+        let home = self.widgets.stack.visible_child_name().as_deref() == Some("home");
+        let busy = if home {
+            self.widgets.home_recommendations.loading()
+        } else {
+            self.catalog_refresh_busy(operation)
+        };
         let ready = {
             let model = self.model.borrow();
             model.account_valid && !model.closed
@@ -256,7 +261,7 @@ impl Controller {
             .and_then(|window| window.lookup_action("music-refresh"))
             .and_downcast::<gio::SimpleAction>()
         {
-            action.set_enabled(ready && operation.is_some() && !busy);
+            action.set_enabled(ready && (home || operation.is_some()) && !busy);
             action.set_state(&(ready && busy).to_variant());
         }
     }
@@ -266,6 +271,10 @@ impl Controller {
             let model = self.model.borrow();
             model.account_valid && !model.closed
         };
+        if ready && self.widgets.stack.visible_child_name().as_deref() == Some("home") {
+            self.load_home_recommendations(true);
+            return;
+        }
         let Some(operation) = self
             .refresh_operation()
             .filter(|operation| ready && !self.catalog_refresh_busy(Some(*operation)))
@@ -293,12 +302,7 @@ impl Controller {
                 let page = self.model.borrow().search_page;
                 self.search(page);
             }
-            Operation::InitialLibrary
-                if self.widgets.stack.visible_child_name().as_deref() == Some("collection") =>
-            {
-                self.refresh_collection();
-            }
-            Operation::InitialLibrary => self.load_initial_library_policy(true),
+            Operation::InitialLibrary => self.refresh_collection(),
             _ => unreachable!("only a current catalog route can be refreshed"),
         }
         self.render_catalog_refresh();

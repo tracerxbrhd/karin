@@ -243,8 +243,8 @@ fn native_catalog_rows_mouse_keyboard_details_and_delivery() {
                     "/albums/7/with-tracks" => json!({"result":{"id":7,"title":"Synthetic input album","artists":[],"volumes":[[track]]}}),
                     "/artists/11/tracks" => json!({"result":{"tracks":[track],"pager":{"page":0,"perPage":20,"total":1}}}),
                     path if request.starts_with("GET ")
-                        && super::tests::empty_similar_response(path).is_some() => {
-                        super::tests::empty_similar_response(path).unwrap()
+                        && super::tests::empty_secondary_catalog_response(path).is_some() => {
+                        super::tests::empty_secondary_catalog_response(path).unwrap()
                     }
                     _ => panic!("unexpected synthetic input fixture route"),
                 }.to_string();
