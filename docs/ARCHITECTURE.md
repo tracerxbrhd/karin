@@ -64,8 +64,10 @@ by the Secret Portal. Unavailable storage permits memory-only login. Restore
 requires fresh Music validation. Logout fences late work, drops the credential
 and purges retired personal data. An uncertain cleanup keeps a visible Retry
 and prevents restore. Ordinary playback continuation stores bounded,
-account-bound selectors, order and position. It resolves fresh access before
-restoring and waits for Play. Wave sessions are transient.
+account-bound selectors, order and position. A normal exit also records whether
+the current track was playing. After fresh account and track validation, Karin
+resumes that occurrence from the saved position if it was playing. Paused
+sessions and older snapshots remain paused. Wave sessions are transient.
 
 ## Catalog and queue
 
@@ -164,16 +166,16 @@ horizontal viewport with arrow navigation when the window is narrow. Playable
 rows retain their accessible full text and scroll overflowing titles and artist
 credits on hover or focus when animations are enabled.
 
-Home continuation projects the currently owned ordinary queue occurrence and
-calls the same transport action as the footer. A restored continuation waits
-for Play. The Liked Tracks Wave shortcut uses the existing collection seed.
-Home ranks a bounded set of successfully opened albums and playlists by recent
-and repeated opens. Pins and this local ordering use a separate private record
-bound to the validated account. Logout removes that record through the existing
-forget barrier. Advertised Wave shortcuts must match a fresh signed-in catalogue
-entry. Track, artist, album and playlist Wave shortcuts store typed IDs and go
-through the ordinary Wave admission for that source. Collection shortcuts open
-their catalog route independently of any pinned Wave.
+Home shows the ordinary player's current media and a horizontal carousel fed
+by the validated account's Yandex Music landing resource. The request stays
+account-bound and the UI admits bounded album and playlist cards through the
+existing catalog routes. Mouse-wheel and keyboard navigation share the same
+responsive carousel. Expanded Wave scenarios, pins and recent catalog state
+remain available in the underlying feature. Pins and local ordering use a
+separate private account-bound record removed through the forget barrier.
+Advertised Wave shortcuts require a fresh signed-in catalog match. Track,
+artist, album and playlist Wave actions retain their ordinary source admission.
+The Liked Tracks Wave shortcut uses the existing collection seed.
 
 The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The
@@ -198,8 +200,12 @@ workspace keeps its widgets in the navigation stack, preserving page, scroll and
 side panel intent. Now Playing borrows the existing Info, Lyrics and Queue
 surface in the expanded layout and follows the active synchronized lyric line.
 Now Playing, Mini and the footer share the player's transport, queue order,
-volume and verified reaction state. Opening another surface reuses the current
-reaction state. Now Playing preserves the saved regular side panel preference.
+volume and verified reaction state. The volume icon reflects the current level,
+shows the percentage and opens the slider on click. Wheel adjustments use the
+same control and display the new level immediately. Karin saves the whole
+percentage in the profile's preferences. Queue controls are available for
+editable playback contexts. Now Playing preserves the saved regular side panel
+preference.
 
 Discord Rich Presence is enabled for new profiles and can be disabled under
 Integrations. Earlier settings files represented an unchecked switch by omitting
