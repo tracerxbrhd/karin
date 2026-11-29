@@ -4876,6 +4876,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
         counts.wave_feedback_status = Some(400);
         counts.wave_reject_event = Some("skip");
     }
+    radio.widgets.stack.set_visible_child_name("wave-tools");
     let liked_wave = &radio.widgets.home_wave.liked;
     pump_until(|| liked_wave.is_mapped() && liked_wave.is_sensitive());
     native_click(&seeded_ui.window, liked_wave);
