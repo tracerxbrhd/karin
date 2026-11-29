@@ -705,7 +705,12 @@ mod tests {
         window.present();
         pump_until(|| rail.viewport.is_mapped() && rail.period.get() > 0.0);
         let first_card = rail.copies[1].first_child().unwrap();
-        assert!(first_card.width() >= WAVE_CARD_WIDTH && first_card.height() >= WAVE_CARD_HEIGHT);
+        let card_bounds = first_card.compute_bounds(&rail.copies[1]).unwrap();
+        assert!(
+            card_bounds.width() >= WAVE_CARD_WIDTH as f32
+                && card_bounds.height() >= WAVE_CARD_HEIGHT as f32,
+            "expected minimum card bounds, got {card_bounds:?}"
+        );
         let span = rail.period.get();
         let adjustment = rail.viewport.hadjustment();
         assert_eq!(adjustment.value(), span);
