@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+const HOME_SETTINGS: &str = "/rotor/wave/settings";
+
 #[derive(Default)]
 struct State {
     paths: Vec<String>,
@@ -134,8 +136,9 @@ fn serve(mut stream: TcpStream, state: &(Mutex<State>, Condvar)) {
         .unwrap();
     let url = reqwest::Url::parse(&format!("http://127.0.0.1{target}")).unwrap();
     let path = url.path();
-    let failed = {
+    let (failed, first_home_settings) = {
         let mut current = state.0.lock().unwrap();
+        let first_home_settings = !current.paths.iter().any(|path| path == HOME_SETTINGS);
         current.paths.push(path.into());
         if current.hold.as_deref() == Some(path) {
             current.entered = true;
@@ -150,7 +153,7 @@ fn serve(mut stream: TcpStream, state: &(Mutex<State>, Condvar)) {
                 "refresh gate released within its budget"
             );
         }
-        current.fail.as_deref() == Some(path)
+        (current.fail.as_deref() == Some(path), first_home_settings)
     };
     let (status, value) = if failed {
         (
@@ -161,12 +164,24 @@ fn serve(mut stream: TcpStream, state: &(Mutex<State>, Condvar)) {
         (
             200,
             match path {
-                "/landing3" => json!({"result":{"blocks":[
-                    {"type":"new-releases","entities":[
-                        {"type":"album","data":{"id":7,"title":"Synthetic Home album"}},
-                        {"type":"album","data":{"id":8,"title":"Synthetic second Home album"}}
-                    ]}
-                ]}}),
+                HOME_SETTINGS => {
+                    assert_eq!(url.query(), Some("seeds=user%3Aonyourwave"));
+                    let discover = if first_home_settings {
+                        "Незнакомое"
+                    } else {
+                        "Новые открытия"
+                    };
+                    json!({"result":{"settingRestrictions":{
+                        "diversity":{"type":"enum","possibleValues":[
+                            {"name":"Все","value":"default","serializedSeed":"settingDiversity:default","unspecified":true},
+                            {"name":discover,"value":"discover","serializedSeed":"settingDiversity:discover"}
+                        ]},
+                        "moodEnergy":{"type":"enum","possibleValues":[
+                            {"name":"Спокойная","value":"calm","serializedSeed":"settingMoodEnergy:calm"}
+                        ]}
+                    }}})
+                }
+                "/landing3" => panic!("public Home must not request discovery collections"),
                 "/account/status" => {
                     json!({"result":{"account":{"uid":1234,"displayName":"Synthetic refresh account"}}})
                 }
@@ -325,13 +340,18 @@ fn native_content_refresh_routes_and_coalescing() {
         .lookup_action("music-refresh")
         .and_downcast::<gio::SimpleAction>()
         .unwrap();
-    pump_until(|| button.is_mapped() && button.is_sensitive());
-    assert_eq!(server.count("/landing3"), 1);
+    pump_until(|| {
+        button.is_mapped()
+            && button.is_sensitive()
+            && contains_text(this.widgets.home_signedin.upcast_ref(), "Незнакомое")
+    });
+    assert_eq!(server.count(HOME_SETTINGS), 1);
     assert!(contains_text(
         this.widgets.home_signedin.upcast_ref(),
-        "Synthetic Home album"
+        "Спокойная"
     ));
-    server.hold("/landing3");
+    assert_eq!(server.count("/landing3"), 0);
+    server.hold(HOME_SETTINGS);
     click(&ui.window, &button);
     pump_until(|| server.state.0.lock().unwrap().entered);
     assert!(!action.is_enabled() && !button.is_sensitive());
@@ -350,10 +370,17 @@ fn native_content_refresh_routes_and_coalescing() {
         button.emit_clicked();
         this.refresh_catalog();
     }
-    assert_eq!(server.count("/landing3"), 2);
+    assert_eq!(server.count(HOME_SETTINGS), 2);
     server.release();
-    pump_until(|| !this.widgets.home_recommendations.loading());
-    assert_eq!(server.count("/landing3"), 2);
+    pump_until(|| {
+        !this.widgets.home_wave_presets.loading()
+            && contains_text(this.widgets.home_signedin.upcast_ref(), "Новые открытия")
+    });
+    assert!(!contains_text(
+        this.widgets.home_signedin.upcast_ref(),
+        "Незнакомое"
+    ));
+    assert_eq!(server.count(HOME_SETTINGS), 2);
     assert_eq!(server.count("/users/1234/likes/tracks"), 0);
     assert_eq!(server.count("/users/1234/playlists/list"), 0);
     assert_eq!(
@@ -459,6 +486,8 @@ fn native_content_refresh_routes_and_coalescing() {
     );
     assert_eq!(this.model.borrow().queue.items().len(), 1);
     assert_eq!(this.model.borrow().queue.items()[0].id, "42");
+    assert_eq!(server.count(HOME_SETTINGS), 2);
+    assert_eq!(server.count("/landing3"), 0);
     this.close();
     ui.window.close();
 }
