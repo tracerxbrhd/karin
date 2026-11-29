@@ -138,9 +138,6 @@ impl Controller {
     }
 
     pub(super) fn resume_current_source(self: &Rc<Self>) {
-        if self.accept_transition() {
-            return;
-        }
         if self.play_pending_source_renewal() {
             return;
         }
@@ -251,7 +248,6 @@ impl Controller {
             renewal.phase = Phase::Waiting;
             renewal.attempted = true;
             renewal.force_online = force_online;
-            player.transitions.cancel();
             player.requested = true;
             player.failure = None;
             player.owned_error = None;

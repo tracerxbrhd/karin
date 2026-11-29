@@ -210,8 +210,6 @@ fn local_first_failure_after_actual_playing_preserves_the_listening_ledger() {
     let mut worker = Worker {
         output: PlaybackOutput::Fakesink,
         shared: shared.clone(),
-        overlap: None,
-        renderer: None,
         source: Some(stored.source.clone()),
         pipeline: None,
         pending: None,

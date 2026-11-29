@@ -12,9 +12,7 @@ use adw::prelude::*;
 use crate::{
     cache::CacheStats,
     discord_presence::Status as DiscordStatus,
-    settings::{
-        Appearance, CacheLimit, MAX_CROSSFADE_SECONDS, Preferences, TrackTransition, UiStyle,
-    },
+    settings::{Appearance, CacheLimit, Preferences, UiStyle},
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -88,8 +86,6 @@ pub(super) struct PreferencesView {
     system_style_row: adw::ActionRow,
     scheme: adw::ComboRow,
     close_to_tray: adw::SwitchRow,
-    track_transition: adw::ComboRow,
-    crossfade_duration: adw::SpinRow,
     remember: adw::SwitchRow,
     external_lyrics: adw::SwitchRow,
     discord: adw::SwitchRow,
@@ -222,43 +218,6 @@ impl PreferencesView {
         });
         window.add(&close_to_tray);
         page.add(&window);
-
-        let playback = adw::PreferencesGroup::builder()
-            .title("Воспроизведение")
-            .description("Переходы работают между треками, сохранёнными в аудиокэше, после проверки доступа. Настройка применяется со следующего трека. Без метаданных о задержке MP3 пауза внутри файла сохраняется.")
-            .build();
-        let track_transition = adw::ComboRow::builder()
-            .title("Переход между треками")
-            .model(&gtk::StringList::new(&[
-                "Обычный",
-                "Бесшовный",
-                "Кроссфейд",
-            ]))
-            .use_markup(false)
-            .build();
-        track_transition.set_widget_name("preferences-track-transition");
-        track_transition.connect_selected_notify({
-            let state = Rc::clone(&state);
-            move |row| {
-                let mode = match row.selected() {
-                    1 => TrackTransition::Gapless,
-                    2 => TrackTransition::Crossfade,
-                    _ => TrackTransition::Standard,
-                };
-                state.change(|values| values.track_transition = mode);
-            }
-        });
-        let crossfade_duration =
-            adw::SpinRow::with_range(1.0, f64::from(MAX_CROSSFADE_SECONDS), 1.0);
-        crossfade_duration.set_title("Длительность смешивания, с");
-        crossfade_duration.set_widget_name("preferences-crossfade-duration");
-        crossfade_duration.connect_value_notify({
-            let state = Rc::clone(&state);
-            move |row| state.change(|values| values.crossfade_seconds = row.value().round() as u8)
-        });
-        playback.add(&track_transition);
-        playback.add(&crossfade_duration);
-        page.add(&playback);
 
         let lyrics = adw::PreferencesGroup::builder()
             .title("Тексты песен")
@@ -536,8 +495,6 @@ impl PreferencesView {
             system_style_row,
             scheme,
             close_to_tray,
-            track_transition,
-            crossfade_duration,
             remember,
             external_lyrics,
             discord,
@@ -589,18 +546,6 @@ impl PreferencesView {
         self.scheme.set_sensitive(ready);
         self.close_to_tray.set_active(snapshot.values.close_to_tray);
         self.close_to_tray.set_sensitive(ready);
-        self.track_transition.set_sensitive(ready);
-        self.track_transition
-            .set_selected(match snapshot.values.track_transition {
-                TrackTransition::Standard => 0,
-                TrackTransition::Gapless => 1,
-                TrackTransition::Crossfade => 2,
-            });
-        self.crossfade_duration
-            .set_value(snapshot.values.crossfade_seconds.into());
-        self.crossfade_duration
-            .set_visible(snapshot.values.track_transition == TrackTransition::Crossfade);
-        self.crossfade_duration.set_sensitive(ready);
         self.external_lyrics
             .set_active(snapshot.values.lyrics_external_auto);
         self.external_lyrics.set_sensitive(ready);

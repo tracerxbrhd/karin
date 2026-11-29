@@ -17,7 +17,6 @@ use crate::{
 };
 
 mod source_renewal;
-mod transitions;
 
 /// One timeline projection for both the label and the native adjustment.
 /// Native position/duration queries can settle independently during preroll.
@@ -129,7 +128,6 @@ pub(super) struct MusicPlayback {
     fixture_resolver: Option<StreamResolver>,
     renewal: Option<source_renewal::Renewal>,
     renewal_serial: u64,
-    transitions: transitions::Transitions,
 }
 
 impl Default for MusicPlayback {
@@ -164,7 +162,6 @@ impl Default for MusicPlayback {
             fixture_resolver: None,
             renewal: None,
             renewal_serial: 0,
-            transitions: transitions::Transitions::default(),
         }
     }
 }
@@ -370,9 +367,6 @@ impl Controller {
     }
 
     pub(super) fn toggle_music(self: &Rc<Self>) {
-        if self.accept_transition() {
-            return;
-        }
         if self.music_requested() {
             if self.source_renewal_active() {
                 self.pause_music();
@@ -406,9 +400,6 @@ impl Controller {
     }
 
     pub(super) fn play_music(self: &Rc<Self>) {
-        if self.accept_transition() {
-            return;
-        }
         if self.play_pending_source_renewal() {
             return;
         }
@@ -502,24 +493,15 @@ impl Controller {
         if self.seek_source_renewal(position) {
             return;
         }
-        let snapshot = self.music_snapshot();
-        let before = snapshot.as_ref().map_or(0, |snapshot| snapshot.seek_serial);
-        let result = {
-            let mut player = self.player.borrow_mut();
-            if snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.transitions_active)
-            {
-                player.transitions.cancel();
-            }
-            player.controller.as_ref().map(|controller| {
-                if let Some(snapshot) = &snapshot {
-                    controller.seek_generation(position, snapshot.generation)
-                } else {
-                    controller.seek(position)
-                }
-            })
-        };
+        let before = self
+            .music_snapshot()
+            .map_or(0, |snapshot| snapshot.seek_serial);
+        let result = self
+            .player
+            .borrow()
+            .controller
+            .as_ref()
+            .map(|controller| controller.seek(position));
         if self.music_command_result(result) {
             // Acceptance only arms the bridge. It emits Seeked after a later
             // actual worker snapshot acknowledges this position/track binding.
@@ -707,23 +689,15 @@ impl Controller {
                         }
                         let output = this.player.borrow().output;
                         let volume = this.player.borrow().volume;
-                        let overlap = (source.is_cached() && !this.is_wave_queue())
-                            .then(|| this.transition_preference())
-                            .flatten();
                         let prepared = PlaybackController::new(output).and_then(|controller| {
                             controller.set_volume(volume)?;
-                            if let Some(overlap) = overlap {
-                                controller.prepare_transitions(source, overlap)?;
-                            } else {
-                                controller.prepare(source)?;
-                            }
+                            controller.prepare(source)?;
                             Ok(controller)
                         });
                         match prepared {
                             Ok(controller) => {
                                 let mut player = this.player.borrow_mut();
                                 player.controller = Some(controller);
-                                player.transitions.overlap = overlap;
                                 let autoplay = intent.autoplay || player.play_intent;
                                 player.preparing = Some((autoplay, intent.position));
                                 player.failure = None;
@@ -819,7 +793,6 @@ impl Controller {
         let (old, owned_error) = {
             let mut player = self.player.borrow_mut();
             player.serial = player.serial.wrapping_add(1);
-            player.transitions.reset();
             // An unarmed preparation belongs only to this player selection.
             // Armed downloads are independent and survive ordinary changes.
             if let Some(fill) = player.cache_fill_prepared.take() {
@@ -947,13 +920,12 @@ impl Controller {
     }
 
     pub(super) fn music_snapshot(&self) -> Option<PlaybackSnapshot> {
-        let snapshot = {
-            let player = self.player.borrow();
-            player
-                .controller
-                .as_ref()
-                .and_then(|controller| player.transitions.presenting(controller.snapshot()))
-        };
+        let snapshot = self
+            .player
+            .borrow()
+            .controller
+            .as_ref()
+            .map(PlaybackController::snapshot);
         self.resume_presentation(snapshot)
     }
 
@@ -1086,9 +1058,6 @@ impl Controller {
             self.show_error(MusicError::Unauthenticated);
             return;
         }
-        if self.accept_transition() {
-            return;
-        }
         let snapshot = self.music_snapshot();
         if self.tick_source_renewal() {
             self.render_music_player();
@@ -1154,8 +1123,6 @@ impl Controller {
         self.begin_cache_fill();
         if ended {
             self.skip_music(true, true);
-        } else if let Some(snapshot) = &snapshot {
-            self.tick_transition(snapshot);
         }
         self.render_music_player();
     }

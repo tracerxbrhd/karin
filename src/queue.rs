@@ -619,22 +619,6 @@ impl MusicQueue {
         self.next_track()
     }
 
-    /// A successor whose order is already known, without consuming the queue
-    /// or shuffle RNG. The first item of a new shuffle cycle remains ordinary.
-    pub(crate) fn transition_next(&self) -> Option<(&OccurrenceId, &Track)> {
-        let context = self.context.as_ref()?;
-        if self.repeat_mode() == RepeatMode::One || context.source_kind() == ContextKind::Wave {
-            return None;
-        }
-        let next = self
-            .order
-            .known_next(context.items(), context.current_index)?;
-        if next == context.current_index {
-            return None;
-        }
-        Some((self.occurrence_id(next)?, &context.items()[next]))
-    }
-
     /// Positions refer to the original PlaybackContext, not unique track IDs.
     /// At most one future cycle is exposed. Previewing copies bounded index
     /// policy only, never the loaded Track models, and does not consume RNG.
@@ -762,30 +746,6 @@ mod tests {
         assert_eq!(queue.current().unwrap().id, "second");
         assert!(queue.select(99).is_none());
         assert_eq!(queue.previous_track().unwrap().id, "first");
-    }
-
-    #[test]
-    fn audio_transition_previews_exact_occurrences_and_observes_reorder_and_repeat() {
-        let mut queue = MusicQueue::new();
-        for id in ["duplicate", "duplicate", "different"] {
-            queue.append(track(id)).unwrap();
-        }
-        let first = queue.current_occurrence_id().unwrap().clone();
-        let second = queue.occurrence_id(1).unwrap().clone();
-        let third = queue.occurrence_id(2).unwrap().clone();
-        assert_eq!(queue.transition_next().unwrap().0, &second);
-        assert_eq!(queue.current_occurrence_id(), Some(&first));
-        assert_eq!(queue.transition_next().unwrap().1.id, "duplicate");
-        assert!(queue.move_next(&third));
-        assert_eq!(queue.transition_next().unwrap().0, &third);
-        queue.set_repeat_mode(RepeatMode::One);
-        assert!(queue.transition_next().is_none());
-        assert_eq!(queue.advance_eos().unwrap().id, "duplicate");
-        assert_eq!(queue.current_occurrence_id(), Some(&first));
-        queue.set_repeat_mode(RepeatMode::Off);
-        assert_eq!(queue.transition_next().unwrap().0, &third);
-        assert_eq!(queue.advance_eos().unwrap().id, "different");
-        assert_eq!(queue.current_occurrence_id(), Some(&third));
     }
 
     #[test]

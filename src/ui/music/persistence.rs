@@ -1440,8 +1440,6 @@ impl Controller {
             p.values.lyrics_external_auto = values.lyrics_external_auto;
             p.values.discord_presence = values.discord_presence;
             p.values.close_to_tray = values.close_to_tray;
-            p.values.track_transition = values.track_transition;
-            p.values.crossfade_seconds = values.crossfade_seconds;
             p.values.cache_enabled = values.cache_enabled;
             p.values.cache_limit = values.cache_limit;
             if !values.remember_login || (p.supported && !p.values.forget_pending) {
@@ -1458,9 +1456,7 @@ impl Controller {
                 && previous.track_info_open == p.values.track_info_open
                 && previous.lyrics_external_auto == p.values.lyrics_external_auto
                 && previous.discord_presence == p.values.discord_presence
-                && previous.close_to_tray == p.values.close_to_tray
-                && previous.track_transition == p.values.track_transition
-                && previous.crossfade_seconds == p.values.crossfade_seconds;
+                && previous.close_to_tray == p.values.close_to_tray;
             if cache_changed {
                 if let Some(budget) = &p.cache_budget {
                     let _ =
@@ -1488,7 +1484,6 @@ impl Controller {
                 p.enabled,
             )
         };
-        self.invalidate_outdated_transition();
         if cache_changed && !self.persistence.borrow().values.cache_enabled {
             self.clear_cache_presence();
             self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::CacheDisabled);

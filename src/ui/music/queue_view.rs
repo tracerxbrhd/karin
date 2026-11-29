@@ -11,7 +11,6 @@ const LARGE_QUEUE_PAGE_SIZE: usize = 200;
 
 impl Controller {
     pub(super) fn render_queue(self: &Rc<Self>) {
-        self.invalidate_outdated_transition();
         self.render_queue_page(0);
         self.refresh_liked_header_play();
     }
