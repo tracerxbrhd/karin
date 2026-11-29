@@ -115,7 +115,7 @@ pub(super) fn control(name: &str, initial_value: f64) -> VolumeControl {
 }
 
 fn percent(volume: f64) -> String {
-    format!("{:.0}%", volume * 100.0)
+    format!("{:.0}%", (volume * 100.0).round())
 }
 
 fn update_icon(menu: &gtk::MenuButton, scale: &gtk::Scale) {

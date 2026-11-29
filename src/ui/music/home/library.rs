@@ -569,10 +569,10 @@ impl Controller {
             button.set_label(label);
         }
         button.set_sensitive(!local.loading && (pinned || local.profile.pins().len() < MAX_PINS));
-        let accessible = format!("{label} «{}» на главной", entry.title);
+        let accessible = format!("{label} «{}»", entry.title);
         button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
         button.set_tooltip_text(Some(if !pinned && local.profile.pins().len() >= MAX_PINS {
-            "Открепите один из сценариев или коллекций на главной"
+            "Достигнут предел закреплённых сценариев и коллекций"
         } else {
             label
         }));

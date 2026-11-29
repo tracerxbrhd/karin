@@ -458,7 +458,7 @@ impl Controller {
                 },
             ))]);
             row.set_tooltip_text(Some(if !radio_playable {
-                "Радиосессия завершена. Запустите новую волну на Главной."
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится»."
             } else if track.available {
                 "Воспроизвести трек"
             } else {
@@ -628,7 +628,8 @@ impl Controller {
         if !self.is_wave_queue() || self.wave_current_allowed() {
             return;
         }
-        let guidance = "Радиосессия завершена. Запустите новую волну на Главной.";
+        let guidance =
+            "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».";
         let mut child = self.widgets.queue_rows.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();

@@ -250,7 +250,7 @@ impl Controller {
         if context.source_kind() == crate::queue::ContextKind::Wave {
             self.widgets
                 .status
-                .set_title("Запустите новую «Мою волну» на Главной.");
+                .set_title("Запустите «Мою волну» из меню трека или из «Мне нравится».");
             return;
         }
         if !context.items()[context.current_index()].available {
@@ -288,9 +288,9 @@ impl Controller {
 
     pub(super) fn play_music_queue(self: &Rc<Self>, index: usize) {
         if self.is_wave_queue() && !self.wave_current_allowed() {
-            self.widgets
-                .status
-                .set_title("Радиосессия завершена. Запустите новую волну на Главной.");
+            self.widgets.status.set_title(
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+            );
             return;
         }
         {
@@ -534,9 +534,9 @@ impl Controller {
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
         if !self.wave_current_allowed() {
-            self.widgets
-                .status
-                .set_title("Радиосессия завершена. Запустите новую волну на Главной.");
+            self.widgets.status.set_title(
+                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+            );
             return;
         }
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
