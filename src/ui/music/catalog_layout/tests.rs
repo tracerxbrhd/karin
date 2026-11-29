@@ -368,9 +368,15 @@ fn native_catalog_native_music_layout() {
         )
         .map(|child| child.widget_name())
         .collect::<Vec<_>>(),
-        ["music-home-player", "music-home-recommendations"]
+        ["music-home-player", "music-home-wave-presets"]
     );
     assert!(!this.widgets.home_wave.widget.is_mapped());
+    let discovery = this
+        .widgets
+        .stack
+        .child_by_name("discovery-collections")
+        .expect("collection discovery stays available to the application");
+    assert!(!discovery.is_mapped());
     // A real collection action is inert until there is a playable loaded
     // item. A later append failure must not disable the usable loaded prefix.
     let availability = this.new_track_feed(
