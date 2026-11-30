@@ -181,6 +181,42 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let window = found.lines().next().unwrap();
     input(&["windowfocus", window]);
 
+    let ordinary_preferences = this.persistence.borrow().values.clone();
+    let mut compact_preferences = ordinary_preferences.clone();
+    compact_preferences.personalization.player_bar_layout =
+        crate::settings::PlayerBarLayout::Compact;
+    let controls = [
+        this.widgets.play.upcast_ref::<gtk::Widget>(),
+        this.widgets.previous.upcast_ref::<gtk::Widget>(),
+        this.widgets.next.upcast_ref::<gtk::Widget>(),
+        this.widgets.current_info.upcast_ref::<gtk::Widget>(),
+        this.widgets.volume_menu.upcast_ref::<gtk::Widget>(),
+    ];
+    let targets = controls.map(|control| control.compute_bounds(&ui.window).unwrap());
+    let player_height = ui.music.player_bar.height();
+    let worker_position = playing.snapshot().position;
+    this.preferences_changed(compact_preferences);
+    pump_until(|| ui.music.player_bar.height() < player_height);
+    for (control, ordinary) in controls.into_iter().zip(targets) {
+        let bounds = control.compute_bounds(&ui.window).unwrap();
+        assert!(control.is_mapped());
+        assert!(bounds.height() >= ordinary.height() - 1.0);
+        assert!(ui.window.height() as f32 - bounds.y() - bounds.height() >= 24.0);
+    }
+    assert!(this.widgets.progress.is_mapped());
+    assert_eq!(playing.snapshot().generation, generation);
+    assert_eq!(playing.snapshot().position, worker_position);
+    assert_eq!(this.music_serial(), serial);
+    let style = adw::StyleManager::default();
+    let scheme = style.color_scheme();
+    let gtk_settings = gtk::Settings::default().unwrap();
+    let animations = gtk_settings.is_gtk_enable_animations();
+    capture_native("personalization-player-compact");
+    style.set_color_scheme(scheme);
+    gtk_settings.set_gtk_enable_animations(animations);
+    this.preferences_changed(ordinary_preferences);
+    pump_until(|| ui.music.player_bar.height() == player_height);
+
     // Receipt at an ancestor's capture phase proves even a saturated gesture
     // was actually dispatched before checking its unchanged boundary value.
     let delivered = Rc::new(Cell::new(0));

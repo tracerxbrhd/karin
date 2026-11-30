@@ -21,6 +21,14 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod home;
+mod personalization;
+
+use personalization::preference_or_default;
+pub use personalization::{
+    AccentColor, AccentMode, InfoPanelPosition, InterfaceDensity, NavigationPosition,
+    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, Personalization,
+    PlayerBarLayout,
+};
 
 const FILE_NAME: &str = "preferences.json";
 const FORMAT_VERSION: u32 = 3;
@@ -151,7 +159,13 @@ pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub ui_style: UiStyle,
+    #[serde(deserialize_with = "preference_or_default")]
     pub appearance: Appearance,
+    #[serde(
+        deserialize_with = "preference_or_default",
+        skip_serializing_if = "Personalization::is_default"
+    )]
+    pub personalization: Personalization,
     /// The preference is effective only when protected storage is available.
     pub remember_login: bool,
     /// Durable deletion intent, managed by session lifecycle rather than a UI
@@ -175,6 +189,7 @@ impl Default for Preferences {
         Self {
             ui_style: UiStyle::System,
             appearance: Appearance::System,
+            personalization: Personalization::default(),
             remember_login: true,
             forget_pending: false,
             cache_enabled: true,
@@ -189,6 +204,12 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn reset_appearance(&mut self) {
+        self.appearance = Appearance::default();
+        self.ui_style = UiStyle::default();
+        self.personalization = Personalization::default();
+    }
+
     pub fn validate(&self) -> Result<(), SettingsError> {
         if self.volume_percent > 100 {
             return Err(SettingsError::InvalidPreferences);
@@ -282,6 +303,7 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
             Some(Preferences {
                 ui_style: UiStyle::System,
                 appearance: legacy.appearance,
+                personalization: Personalization::default(),
                 remember_login: legacy.remember_login,
                 forget_pending: legacy.forget_pending,
                 cache_enabled: legacy.cache_enabled.as_bool().unwrap_or(true),

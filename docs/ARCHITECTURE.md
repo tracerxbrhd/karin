@@ -154,6 +154,20 @@ plain text requires an explicit rights indication. Synchronized lookup in
 LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
+Personalization lives in the same private preferences as the color scheme.
+Navigation, its labels, panel side, footer density, and Now Playing layout
+are independent. The workspace moves the existing navigation and search
+widgets. Width constraints change only the effective layout. The controller,
+queue, navigation history, and playback worker remain the same.
+
+Adaptive accent and Now Playing share the decoded current cover. A bounded
+in-memory palette cache keys results to the artwork loader's epoch, and the
+owner admits only results for the current playback occurrence. Scoped CSS
+changes the accent on music controls. Native dialogs and semantic colors keep
+their Libadwaita treatment. Now Playing composes static GSK gradients and
+runs a bounded transition only while visible. High Contrast restores native
+surfaces and accents, and Reduced Motion applies the result immediately.
+
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
 fonts used for actual Cyrillic glyphs and digits at normal and HiDPI scales.

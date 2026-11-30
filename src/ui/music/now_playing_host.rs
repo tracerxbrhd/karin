@@ -7,7 +7,11 @@ use super::{
     now_playing::{Action, NowPlaying, Section},
     workspace::{InfoHost, PanelMode},
 };
-use crate::queue::{ContextKind, PlaybackContext, PlaybackOrigin};
+use crate::{
+    artwork::ArtworkPalette,
+    queue::{ContextKind, PlaybackContext, PlaybackOrigin},
+    settings::Preferences,
+};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::Cell;
@@ -40,6 +44,10 @@ impl Host {
         self.section.get().is_some()
     }
 
+    pub(super) fn needs_artwork_palette(&self) -> bool {
+        self.is_active() && self.view.needs_artwork_palette()
+    }
+
     pub(super) fn reactions_host(&self) -> &gtk::Box {
         &self.view.reactions_slot
     }
@@ -64,6 +72,25 @@ impl MusicPane {
         host.shell.set(Some(shell));
         shell.add_named(&host.view.widget, Some("now-playing"));
         host.view.widget.set_visible(false);
+        let weak = Rc::downgrade(&self.controller);
+        host.view.on_backdrop_mapped(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.refresh_artwork_appearance();
+            }
+        });
+        let manager = adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(shell));
+        let weak = Rc::downgrade(&self.controller);
+        let contrast = manager.connect_high_contrast_notify(move |_| {
+            if let Some(controller) = weak.upgrade() {
+                controller.refresh_artwork_appearance();
+            }
+        });
+        let contrast = Cell::new(Some(contrast));
+        host.view.widget.connect_destroy(move |_| {
+            if let Some(contrast) = contrast.take() {
+                manager.disconnect(contrast);
+            }
+        });
         shell.set_transition_duration(TRANSITION_MS);
         let weak = Rc::downgrade(&self.controller);
         shell.connect_transition_running_notify(move |shell| {
@@ -109,6 +136,18 @@ impl MusicPane {
 }
 
 impl Controller {
+    pub(super) fn apply_now_playing_preferences(&self, values: &Preferences) {
+        self.now_playing.view.apply_preferences(
+            values.personalization.now_playing_background,
+            values.personalization.now_playing_layout,
+        );
+        self.sync_now_playing_panel();
+    }
+
+    pub(super) fn set_now_playing_palette(&self, palette: Option<ArtworkPalette>) {
+        self.now_playing.view.set_palette(palette);
+    }
+
     pub(super) fn effective_panel_mode(&self) -> PanelMode {
         self.now_playing
             .panel_mode()
@@ -154,6 +193,7 @@ impl Controller {
         self.sync_now_playing_panel();
         host.view.widget.set_visible(true);
         shell.set_visible_child_full("now-playing", gtk::StackTransitionType::OverUp);
+        self.refresh_artwork_appearance();
         self.sync_music_back();
         host.view.focus_back();
     }
@@ -206,6 +246,7 @@ impl Controller {
         }
         host.view.widget.set_visible(false);
         host.view.render(&Default::default(), None, None);
+        self.refresh_artwork_appearance();
         self.sync_track_pane();
         self.sync_music_back();
         let trigger = host.trigger.upgrade();

@@ -109,12 +109,10 @@ pub(super) fn catalog_item(title: &str, subtitle: &str) -> (gtk::ListBoxRow, gtk
     let row = gtk::ListBoxRow::new();
     row.set_widget_name("music-track-row");
     row.add_css_class("music-track-row");
-    row.set_height_request(64);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    body.add_css_class("music-track-row-body");
     body.set_margin_start(8);
     body.set_margin_end(8);
-    body.set_margin_top(8);
-    body.set_margin_bottom(8);
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
     labels.set_hexpand(true);
     labels.set_valign(gtk::Align::Center);

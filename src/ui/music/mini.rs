@@ -55,6 +55,12 @@ impl MiniPlayback {
         self.0.upgrade()?.mini_snapshot()
     }
 
+    pub(in crate::ui) fn attach_accent(&self, window: &adw::ApplicationWindow) {
+        if let Some(controller) = self.0.upgrade() {
+            controller.accent.attach_mini(window);
+        }
+    }
+
     pub(in crate::ui) fn set_reactions_host(&self, host: Option<&gtk::Box>) {
         if let Some(controller) = self.0.upgrade() {
             controller.set_mini_reactions_host(host);

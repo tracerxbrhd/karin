@@ -4,6 +4,10 @@
 use super::sliding_panel::SlidingPanel;
 use super::*;
 use crate::playback::PlaybackState;
+use crate::settings::InfoPanelPosition;
+
+mod navigation_host;
+pub(super) use navigation_host::NavigationHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PanelMode {
@@ -499,6 +503,16 @@ impl Controller {
                 gtk::AccessibleTristate::False
             })]);
         let mode = host.presentation();
+        let requested_left = self
+            .persistence
+            .borrow()
+            .values
+            .personalization
+            .info_panel_position
+            == InfoPanelPosition::Left;
+        let desktop_left = requested_left && mode != InfoPresentation::Compact;
+        let rtl = overlay.direction() == gtk::TextDirection::Rtl;
+        let at_start = desktop_left != rtl;
         // Keep the translated surface inside the native workspace, rather
         // than rounding a pane flush against the window edge. Compact uses
         // small symmetric margins; desktop preserves the pane's useful width.
@@ -507,8 +521,19 @@ impl Controller {
             InfoPresentation::Medium => (0, 12, 16),
             InfoPresentation::Wide => (0, 12, 20),
         };
-        reveal.set_margin_start(leading_gap);
-        reveal.set_margin_end(trailing_gap);
+        let (start_margin, end_margin) = if at_start {
+            (trailing_gap, leading_gap)
+        } else {
+            (leading_gap, trailing_gap)
+        };
+        reveal.set_margin_start(start_margin);
+        reveal.set_margin_end(end_margin);
+        reveal.set_slide_left(desktop_left);
+        if desktop_left {
+            reveal.add_css_class("music-information-left");
+        } else {
+            reveal.remove_css_class("music-information-left");
+        }
         reveal.set_compact_presentation(mode == InfoPresentation::Compact);
         let hide_content = open && mode == InfoPresentation::Compact;
         // Clear focus before hiding its native subtree. Besides leaving a
@@ -570,6 +595,8 @@ impl Controller {
             .set_available_size(panel_width, overlay.height());
         reveal.set_halign(if mode == InfoPresentation::Compact {
             gtk::Align::Fill
+        } else if at_start {
+            gtk::Align::Start
         } else {
             gtk::Align::End
         });
@@ -589,7 +616,9 @@ impl Controller {
         } else {
             f64::from(panel_width + trailing_gap + content_gap)
         };
-        content.set_margin_end((reserved * reveal.progress()).ceil() as i32);
+        let reservation = (reserved * reveal.progress()).ceil() as i32;
+        content.set_margin_start(if at_start { reservation } else { 0 });
+        content.set_margin_end(if at_start { 0 } else { reservation });
         content.set_visible(!hide_content);
         if host.is_open() != open {
             reveal.set_reveal_child(open);

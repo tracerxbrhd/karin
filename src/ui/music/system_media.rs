@@ -2,10 +2,11 @@
 //! Session desktop controls are an adapter to the existing player and queue.
 use super::*;
 use crate::{
-    artwork::{ArtworkError, ArtworkRequest, CoverPixels},
+    artwork::{ArtworkError, ArtworkPalette, ArtworkRequest, CoverPixels, PaletteStamp},
     discord_presence::{Activity, Presence, Progress, Status as DiscordStatus},
     mpris::{Command, LocalArtwork, Metadata, Mpris, Snapshot, Status},
     playback::PlaybackState,
+    settings::{AccentMode, Personalization},
 };
 use gtk::{
     gdk,
@@ -28,12 +29,83 @@ pub(super) struct SystemMedia {
     serial: u64,
     repeat_restart: Option<u64>,
     snapshot: Snapshot,
-    cover_request: Option<ArtworkRequest>,
+    cover_request: Option<(PaletteStamp, ArtworkRequest)>,
     cover_admission: Option<(CoverArt, u8, Instant)>,
     cover_encoding: Option<Receiver<Option<PrivateCover>>>,
     cover: Option<PrivateCover>,
     mini_cover: Option<MiniCover>,
+    artwork_appearance: Personalization,
+    cover_colors: CoverColors,
     seek: Option<(u64, u64, i64)>,
+}
+
+#[derive(Default)]
+struct CoverColors {
+    decoded: Option<(PaletteStamp, Arc<CoverPixels>)>,
+    result: Option<Option<ArtworkPalette>>,
+    work: Option<PaletteWork>,
+}
+
+struct PaletteWork {
+    serial: u64,
+    stamp: PaletteStamp,
+    result: Receiver<Option<ArtworkPalette>>,
+}
+
+impl CoverColors {
+    fn retire(&mut self) {
+        self.decoded = None;
+        self.result = None;
+    }
+
+    fn refresh(
+        &mut self,
+        loader: &ArtworkLoader,
+        serial: u64,
+        requested: bool,
+    ) -> Option<ArtworkPalette> {
+        if (self.decoded.is_none() || self.result.is_some() || !requested) && self.work.is_none() {
+            return self.result.flatten();
+        }
+        let stamp = loader.palette_stamp();
+        if let Some(pending) = self.work.as_ref() {
+            let result = match pending.result.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+                Err(mpsc::TryRecvError::Empty) => return self.result.flatten(),
+            };
+            if pending.serial == serial && pending.stamp == stamp && self.decoded.is_some() {
+                self.result = Some(result);
+            }
+            self.work = None;
+        }
+        if requested
+            && self.result.is_none()
+            && let Some((source_stamp, pixels)) = &self.decoded
+        {
+            let source_stamp = *source_stamp;
+            let pixels = Arc::clone(pixels);
+            let loader = loader.clone();
+            let (sender, result) = mpsc::sync_channel(1);
+            self.work = Some(PaletteWork {
+                serial,
+                stamp,
+                result,
+            });
+            // Leave at most one palette computation outstanding. Playback
+            // already polls current artwork; it will admit the newest cover
+            // when the earlier computation returns.
+            glib::spawn_future_local(async move {
+                let palette =
+                    gio::spawn_blocking(move || loader.cover_palette(&pixels, stamp, source_stamp))
+                        .await
+                        .ok()
+                        .flatten();
+                let _ = sender.send(palette);
+            });
+        }
+        self.result.flatten()
+    }
 }
 
 enum MiniCover {
@@ -356,6 +428,40 @@ impl Controller {
         media.mini_cover.as_mut().map(MiniCover::texture)
     }
 
+    pub(super) fn sync_artwork_appearance(&self, preferences: Personalization) {
+        self.system_media.borrow_mut().artwork_appearance = preferences;
+        self.refresh_artwork_appearance();
+    }
+
+    pub(super) fn refresh_artwork_appearance(&self) {
+        let (preferences, palette) = {
+            let mut media = self.system_media.borrow_mut();
+            let preferences = media.artwork_appearance;
+            let requested = preferences.accent_mode == AccentMode::Adaptive
+                || self.now_playing.needs_artwork_palette();
+            let serial = media.serial;
+            let palette = self
+                .artwork
+                .as_ref()
+                .and_then(|loader| media.cover_colors.refresh(loader, serial, requested));
+            (preferences, palette)
+        };
+        self.accent
+            .apply(preferences.accent_mode, preferences.custom_accent, palette);
+        self.set_now_playing_palette(palette);
+    }
+
+    #[cfg(test)]
+    pub(super) fn current_artwork_palette(&self) -> Option<ArtworkPalette> {
+        self.system_media.borrow().cover_colors.result.flatten()
+    }
+
+    pub(super) fn clear_artwork_palette_cache(&self) {
+        if let Some(loader) = &self.artwork {
+            loader.clear_cover_palettes();
+        }
+    }
+
     pub(super) fn clear_system_media(&self) {
         let mut media = self.system_media.borrow_mut();
         media.discord_event = None;
@@ -367,11 +473,14 @@ impl Controller {
         media.cover_encoding = None;
         media.cover = None;
         media.mini_cover = None;
+        media.cover_colors.retire();
         media.seek = None;
         media.snapshot = Snapshot::default();
         if let Some(bus) = &media.bus {
             bus.publish(media.snapshot.clone());
         }
+        drop(media);
+        self.refresh_artwork_appearance();
     }
     pub(super) fn shutdown_system_media(&self) {
         self.clear_system_media();
@@ -403,7 +512,8 @@ impl Controller {
         let requested = self.music_requested();
         let renewing = self.source_renewal_active();
         let mut media = self.system_media.borrow_mut();
-        if media.binding != key {
+        let binding_changed = media.binding != key;
+        if binding_changed {
             media.binding = key;
             media.repeat_restart = None;
             media.serial = media.serial.wrapping_add(1).max(1);
@@ -411,6 +521,7 @@ impl Controller {
             media.cover_encoding = None;
             media.cover = None;
             media.mini_cover = None;
+            media.cover_colors.retire();
             media.seek = None;
             media.cover_admission = selected
                 .and_then(|track| track.cover.clone())
@@ -423,8 +534,9 @@ impl Controller {
         {
             media.cover_admission = None;
             if let Some(loader) = &self.artwork {
+                let stamp = loader.palette_stamp();
                 match loader.request(&cover, 256, loader.epoch()) {
-                    Ok(request) => media.cover_request = Some(request),
+                    Ok(request) => media.cover_request = Some((stamp, request)),
                     Err(ArtworkError::Busy) if attempt < 2 => {
                         media.cover_admission = Some((
                             cover,
@@ -436,16 +548,19 @@ impl Controller {
                 }
             }
         }
-        if let Some(result) = media
+        let mut artwork_changed = binding_changed;
+        if let Some((stamp, result)) = media
             .cover_request
             .as_ref()
-            .and_then(ArtworkRequest::try_result)
+            .and_then(|(stamp, request)| request.try_result().map(|result| (*stamp, result)))
         {
             media.cover_request = None;
             if let Ok(pixels) = result {
                 // Mini reuses the already-decoded current cover. Convert it
                 // into a GTK texture only when that view asks for the image.
                 media.mini_cover = Some(MiniCover::Decoded(Arc::clone(&pixels)));
+                media.cover_colors.decoded = Some((stamp, Arc::clone(&pixels)));
+                artwork_changed = true;
                 let (tx, rx) = mpsc::sync_channel(1);
                 media.cover_encoding = Some(rx);
                 let app = self.app.upgrade();
@@ -590,6 +705,12 @@ impl Controller {
                 bus.seeked(position);
             }
         }
+        let refresh_appearance = artwork_changed || media.cover_colors.work.is_some();
+        drop(media);
+        drop(model);
+        if refresh_appearance {
+            self.refresh_artwork_appearance();
+        }
     }
 }
 fn micros(value: Duration) -> i64 {
@@ -600,6 +721,45 @@ fn micros(value: Duration) -> i64 {
 mod tests {
     use super::*;
     #[test]
+    fn completed_palette_needs_the_current_track_and_cache_stamp() {
+        let loader = ArtworkLoader::new().unwrap();
+        let stamp = loader.palette_stamp();
+        let image = Arc::new(CoverPixels {
+            width: 1,
+            height: 1,
+            rowstride: 3,
+            alpha: false,
+            bytes: vec![17, 56, 179],
+            palette_cacheable: false,
+        });
+        let palette = loader.cover_palette(&image, stamp, stamp).unwrap();
+        let finished = |serial| {
+            let (sender, result) = mpsc::sync_channel(1);
+            sender.send(Some(palette)).unwrap();
+            PaletteWork {
+                serial,
+                stamp,
+                result,
+            }
+        };
+        let mut colors = CoverColors {
+            decoded: Some((stamp, image)),
+            result: None,
+            work: Some(finished(7)),
+        };
+        assert_eq!(colors.refresh(&loader, 8, false), None);
+        colors.work = Some(finished(8));
+        assert_eq!(colors.refresh(&loader, 8, false), Some(palette));
+        colors.result = None;
+        colors.work = Some(finished(8));
+        loader.clear_cover_palettes();
+        assert_eq!(colors.refresh(&loader, 8, false), None);
+        colors.work = Some(finished(9));
+        colors.retire();
+        assert_eq!(colors.refresh(&loader, 9, false), None);
+    }
+
+    #[test]
     fn desktop_cover_is_a_private_png_and_is_removed_on_discard() {
         use std::os::unix::fs::PermissionsExt;
         let pixels = CoverPixels {
@@ -607,6 +767,7 @@ mod tests {
             height: 2,
             rowstride: 8,
             alpha: true,
+            palette_cacheable: false,
             bytes: vec![
                 20, 40, 80, 255, 20, 40, 80, 255, 20, 40, 80, 255, 20, 40, 80, 255,
             ],

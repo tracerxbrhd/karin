@@ -221,6 +221,7 @@ struct Controller {
     search_input: search_view::SearchInput,
     mutation_busy: Cell<bool>,
     artwork: Option<ArtworkLoader>,
+    accent: super::style::AccentPresentation,
     player: RefCell<player::MusicPlayback>,
     radio: RefCell<radio::RadioLifecycle>,
     wave_settings_read: RefCell<Option<wave_settings::PendingRead>>,
@@ -234,6 +235,7 @@ struct Controller {
     navigation_history: navigation::History,
     info_selection: RefCell<Option<workspace::InfoSelection>>,
     info_host: RefCell<Option<workspace::InfoHost>>,
+    navigation_host: RefCell<Option<workspace::NavigationHost>>,
     info_observed: RefCell<Option<workspace::CurrentOccurrence>>,
     info_target_epoch: Cell<u64>,
     pending_catalog_link: Cell<Option<CatalogLink>>,
@@ -795,6 +797,7 @@ impl MusicPane {
             search_input: search_view::SearchInput::default(),
             mutation_busy: Cell::new(false),
             artwork,
+            accent: super::style::AccentPresentation::new(window),
             player: RefCell::new(player::MusicPlayback::default()),
             radio: RefCell::new(radio::RadioLifecycle::default()),
             wave_settings_read: RefCell::new(None),
@@ -808,6 +811,7 @@ impl MusicPane {
             navigation_history: navigation::History::default(),
             info_selection: RefCell::new(None),
             info_host: RefCell::new(None),
+            navigation_host: RefCell::new(None),
             info_observed: RefCell::new(None),
             info_target_epoch: Cell::new(0),
             pending_catalog_link: Cell::new(None),
@@ -859,7 +863,7 @@ impl MusicPane {
 
     pub(super) fn toolbar_with_player(&self, toolbar: &adw::ToolbarView) -> gtk::Box {
         toolbar.add_bottom_bar(&self.player_bar);
-        player_bar::toolbar_frame(toolbar, self.arrange_player_for_width.clone())
+        self.personalized_toolbar_frame(toolbar)
     }
 
     /// Explicit metadata-only delivery experiment using this Music session.
@@ -886,21 +890,6 @@ impl MusicPane {
 
     pub(in crate::ui) fn header_navigation(&self) -> &gtk::Box {
         &self.controller.widgets.primary_navigation
-    }
-
-    pub(in crate::ui) fn add_compact_navigation_setters(&self, breakpoint: &adw::Breakpoint) {
-        self.add_navigation_label_setters(breakpoint);
-        breakpoint.add_setter(
-            &self.controller.widgets.nav_search,
-            "width-request",
-            Some(&20.to_value()),
-        );
-    }
-
-    pub(in crate::ui) fn add_navigation_label_setters(&self, breakpoint: &adw::Breakpoint) {
-        for label in &self.controller.widgets.nav_labels {
-            breakpoint.add_setter(label, "visible", Some(&false.to_value()));
-        }
     }
 
     pub(in crate::ui) fn workspace_surface(&self) -> gtk::Box {

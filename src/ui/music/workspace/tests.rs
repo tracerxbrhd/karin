@@ -434,6 +434,219 @@ fn projected_occurrence_identity_preserves_provenance_and_manual_reindexing() {
 }
 
 #[test]
+#[ignore = "requires isolated Xvfb, xdotool, Openbox and GTK"]
+fn native_personalized_workspace_navigation_and_panel() {
+    use crate::settings::{
+        InterfaceDensity, NavigationPosition, NavigationPresentation, PlayerBarLayout,
+    };
+
+    let _wm = WindowManager::start();
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("io.github.tracerxbrhd.Karin.PersonalizedWorkspaceFixture")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let ui = super::super::super::build_with_music_pane(
+        &app,
+        crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),
+        |app, window| {
+            MusicPane::with_provider(
+                app,
+                window,
+                None,
+                Arc::new(OfflineProvider),
+                launch_system_browser,
+            )
+        },
+    );
+    ui.window.set_title(Some("Karin synthetic HTTP fixture"));
+    ui.window.set_default_size(1200, 800);
+    let this = Rc::clone(&ui.music.controller);
+    let context = PlaybackContext::new(
+        ContextKind::LikedTracks,
+        None,
+        vec![
+            track("41", "Synthetic track"),
+            track("42", "Synthetic next track"),
+        ],
+        0,
+        true,
+    )
+    .unwrap();
+    {
+        let mut model = this.model.borrow_mut();
+        model.token = Some(AccessToken::for_test(
+            "synthetic-workspace-personalization-token",
+            Duration::from_secs(300),
+        ));
+        model.account_valid = true;
+        model.queue.replace_context(context.clone());
+        model.liked = Some(Ok(Page {
+            items: context.items().to_vec(),
+            has_more: false,
+        }));
+        model.playlists = Some(Ok(Page {
+            items: Vec::new(),
+            has_more: false,
+        }));
+    }
+    this.widgets.account.set_text("Synthetic fixture account");
+    this.render_controls();
+    this.render_collection_overview();
+    this.render_queue();
+    this.render_music_player();
+    ui.window.present();
+    wait_for_size(&ui, 1200, 800);
+    let found = Command::new("xdotool")
+        .args([
+            "search",
+            "--onlyvisible",
+            "--name",
+            "^Karin synthetic HTTP fixture$",
+        ])
+        .output()
+        .unwrap();
+    assert!(found.status.success());
+    let found = String::from_utf8(found.stdout).unwrap();
+    let id = found.lines().next().unwrap();
+    input(&["windowfocus", id]);
+    let nav = &this.widgets.primary_navigation;
+    let search = &this.widgets.search;
+    let reveal = this
+        .info_host
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .revealer()
+        .unwrap();
+    let content = this.info_host.borrow().as_ref().unwrap().content().unwrap();
+    let footer = this.widgets.player_main.parent().unwrap();
+    let mut values = this.persistence.borrow().values.clone();
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    let search_focused = || {
+        gtk::prelude::GtkWindowExt::focus(&ui.window).is_some_and(|focus| {
+            focus == *search.upcast_ref::<gtk::Widget>() || focus.is_ancestor(search)
+        })
+    };
+    let nav_in_header = || nav.is_ancestor(&ui.header);
+    let nav_left_of_panel = || {
+        nav.compute_bounds(&ui.window)
+            .zip(reveal.compute_bounds(&ui.window))
+            .is_some_and(|(nav, panel)| nav.x() + nav.width() <= panel.x())
+    };
+    let nav_right_of_panel = || {
+        nav.compute_bounds(&ui.window)
+            .zip(reveal.compute_bounds(&ui.window))
+            .is_some_and(|(nav, panel)| panel.x() + panel.width() <= nav.x())
+    };
+
+    assert!(nav_in_header());
+    assert_eq!(footer.margin_bottom(), 24);
+    assert!(
+        this.widgets
+            .nav_labels
+            .iter()
+            .all(|label| label.is_mapped())
+    );
+    pump_until(|| reveal.is_child_revealed());
+    assert_eq!(reveal.halign(), gtk::Align::End);
+    capture_native("personalization-navigation-top");
+    click(&ui.window, id, &this.widgets.nav_search);
+    pump_until(|| this.widgets.search_header.is_open() && search_focused());
+    search.set_text("Synthetic retained query");
+
+    values.personalization.navigation_position = NavigationPosition::Left;
+    values.personalization.navigation_presentation = NavigationPresentation::Labels;
+    values.personalization.info_panel_position = InfoPanelPosition::Left;
+    this.preferences_changed(values.clone());
+    pump_until(|| !nav_in_header() && search_focused() && nav_left_of_panel());
+    assert_eq!(search.text(), "Synthetic retained query");
+    assert_eq!(
+        search.parent().unwrap().widget_name(),
+        "music-workspace-search"
+    );
+    assert!(content.margin_start() > 0);
+    assert_eq!(content.margin_end(), 0);
+    assert!(this.track_info_preference());
+    assert!(
+        this.widgets
+            .nav_labels
+            .iter()
+            .all(|label| label.is_mapped())
+    );
+    layout(&ui);
+
+    input(&["windowfocus", id]);
+    input(&["key", "--clearmodifiers", "Escape"]);
+    pump_until(|| !this.widgets.search_header.is_open());
+    click(&ui.window, id, &this.widgets.nav_liked);
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
+    assert!(this.widgets.nav_liked.is_active());
+    layout(&ui);
+    capture_native("personalization-navigation-left");
+    values.personalization.navigation_position = NavigationPosition::Right;
+    values.personalization.navigation_presentation = NavigationPresentation::Icons;
+    values.personalization.info_panel_position = InfoPanelPosition::Right;
+    values.personalization.interface_density = InterfaceDensity::Compact;
+    values.personalization.player_bar_layout = PlayerBarLayout::Compact;
+    this.preferences_changed(values.clone());
+    pump_until(nav_right_of_panel);
+    assert!(
+        this.widgets
+            .nav_labels
+            .iter()
+            .all(|label| !label.is_mapped())
+    );
+    assert_eq!(
+        this.widgets.nav_liked.tooltip_text().as_deref(),
+        Some("Моя коллекция")
+    );
+    assert!(this.widgets.nav_liked.is_active());
+    assert!(ui.window.has_css_class("music-interface-compact"));
+    assert_eq!(footer.margin_top(), 2);
+    assert_eq!(footer.margin_bottom(), 24);
+    assert!(footer.has_css_class("music-player-condensed"));
+    assert!(this.track_info_preference());
+    layout(&ui);
+    capture_native("personalization-navigation-right-compact");
+
+    resize(&ui, 560, 650);
+    pump_until(nav_in_header);
+    assert_eq!(
+        this.persistence
+            .borrow()
+            .values
+            .personalization
+            .navigation_position,
+        NavigationPosition::Right,
+    );
+    assert_eq!(reveal.halign(), gtk::Align::Fill);
+    capture_native("personalization-navigation-narrow");
+    resize(&ui, 1200, 800);
+    pump_until(|| !nav_in_header() && nav_right_of_panel());
+    assert!(this.widgets.nav_liked.is_active());
+    assert_selection(&this, "41", ContextKind::LikedTracks, 0);
+    assert_eq!(
+        this.model.borrow().queue.current_occurrence_id(),
+        occurrence.as_ref()
+    );
+    assert_eq!(this.model.borrow().queue.context(), Some(&context));
+    assert_eq!(
+        this.track_pane.widget.parent().as_ref(),
+        Some(reveal.upcast_ref())
+    );
+    drop(reveal);
+    drop(content);
+    drop(footer);
+    drop(this);
+    let cleanup = ui.close_for_smoke();
+    pump_until(|| cleanup(false));
+    assert!(cleanup(true));
+}
+
+#[test]
 #[ignore = "requires isolated Xvfb, xdotool, Openbox and GTK; synthetic metadata only"]
 fn native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup() {
     let _wm = WindowManager::start();

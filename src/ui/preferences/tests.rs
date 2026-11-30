@@ -2,6 +2,7 @@
 //! Synthetic view snapshots/callbacks; no settings, keyring or account access.
 
 use super::*;
+use crate::settings::Appearance;
 use gtk::{gio, glib};
 use std::{
     process::Command,
@@ -76,6 +77,7 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
     let values = Preferences {
         ui_style: UiStyle::Karin,
         appearance: Appearance::Light,
+        personalization: Default::default(),
         remember_login: false,
         forget_pending: true,
         cache_enabled: false,
@@ -624,7 +626,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().len() == 1);
     assert!(!changes.borrow()[0].remember_login);
     assert!(!changes.borrow()[0].track_info_open);
-    view.scheme.set_selected(2);
+    view.personalization.scheme.set_selected(2);
     assert_eq!(changes.borrow().len(), 2);
     assert_eq!(
         changes.borrow().last().unwrap().appearance,
@@ -766,7 +768,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     snapshot.borrow_mut().session_busy = true;
     view.update(&snapshot.borrow());
     assert!(
-        view.scheme.is_sensitive(),
+        view.personalization.scheme.is_sensitive(),
         "ordinary session work must not freeze unrelated settings"
     );
     assert!(view.cache_clear.is_sensitive());
@@ -777,7 +779,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.settings_ready = false;
     }
     view.update(&snapshot.borrow());
-    assert!(!view.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.is_sensitive());
     assert!(!view.style_system.is_sensitive());
     assert!(!view.close_to_tray.is_sensitive());
     assert!(!view.remember.is_sensitive());
@@ -785,7 +787,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     view.session_retry.emit_clicked();
     view.cache_clear.emit_clicked();
     view.cache_refresh.emit_clicked();
-    view.scheme.set_selected(0);
+    view.personalization.scheme.set_selected(0);
     assert_eq!(changes.borrow().len(), count);
     assert_eq!(retry.get(), 1);
     assert_eq!(clear.get(), 1);
@@ -808,7 +810,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         "quota gestures coalesce while work is running"
     );
     assert!(!view.cache_clear.is_sensitive());
-    assert!(view.scheme.is_sensitive());
+    assert!(view.personalization.scheme.is_sensitive());
     capture(id, "preferences-seamless-cache-busy");
     {
         let mut next = snapshot.borrow_mut();
@@ -930,7 +932,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.session_status = "Каталог настроек пока недоступен.".into();
     }
     view.update(&snapshot.borrow());
-    assert!(!view.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.is_sensitive());
     assert!(
         view.session_retry.is_sensitive(),
         "typed setup Retry remains available while editable settings are frozen"
@@ -948,7 +950,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     view.update(&snapshot.borrow());
     assert!(!view.session_retry.is_visible());
     reenter.set(true);
-    view.scheme.set_selected(2);
+    view.personalization.scheme.set_selected(2);
     assert_eq!(
         changes.borrow().len(),
         count + 2,
@@ -993,7 +995,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     // including during a reentrant render of the real preferences dialog.
     let before_color = changes.borrow().len();
     let mut expected = snapshot.borrow().values.clone();
-    view.scheme.set_selected(1);
+    view.personalization.scheme.set_selected(1);
     expected.appearance = Appearance::Light;
     assert_eq!(changes.borrow().last(), Some(&expected));
     assert_eq!(changes.borrow().len(), before_color + 1);
@@ -1004,6 +1006,55 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     settle();
     assert_eq!(changes.borrow().len(), before_color + 1);
     assert_eq!(snapshot.borrow().values, expected);
+    view.dialog.set_visible_page_name("personalization");
+    pump_until(|| view.personalization.page.is_mapped());
+    let design_changes = changes.borrow().len();
+    capture(id, "preferences-personalization-narrow");
+    window.set_default_size(900, 820);
+    pump_until(|| window.width() >= 850 && window.height() >= 780);
+    capture(id, "preferences-personalization");
+    assert!(!view.personalization.color_row.is_visible());
+    view.personalization.accent.set_selected(2);
+    assert!(view.personalization.color_row.is_visible());
+    assert_eq!(
+        changes.borrow().last().unwrap().personalization.accent_mode,
+        crate::settings::AccentMode::Custom
+    );
+    view.personalization.presets.set_selected(4);
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .custom_accent,
+        crate::settings::AccentColor::new(0xc1, 0x4d, 0x79)
+    );
+    // The native dialog button emits the same property notification after
+    // a user selects an arbitrary opaque color.
+    view.personalization
+        .color
+        .set_rgba(&gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0));
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .custom_accent
+            .channels(),
+        [51, 102, 153]
+    );
+    capture(id, "preferences-personalization-custom");
+    click(&window, id, &view.personalization.reset);
+    pump_until(|| changes.borrow().len() == design_changes + 4);
+    let mut expected = expected.clone();
+    expected.reset_appearance();
+    assert_eq!(changes.borrow().last(), Some(&expected));
+    assert_eq!(view.personalization.scheme.selected(), 0);
+    assert!(!view.personalization.reset.is_sensitive());
+    view.dialog.set_visible_page_name("general");
+    pump_until(|| view.page.is_mapped());
     let before_external = changes.borrow().len();
     assert!(!view.external_lyrics.is_active());
     let external_switch = view.external_lyrics.activatable_widget().unwrap();

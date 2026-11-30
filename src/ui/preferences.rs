@@ -12,8 +12,12 @@ use adw::prelude::*;
 use crate::{
     cache::CacheStats,
     discord_presence::Status as DiscordStatus,
-    settings::{Appearance, CacheLimit, Preferences, UiStyle},
+    settings::{CacheLimit, Preferences, UiStyle},
 };
+
+mod personalization;
+
+use personalization::PersonalizationPage;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -84,7 +88,7 @@ pub(super) struct PreferencesView {
     style_system: gtk::CheckButton,
     style_karin: gtk::CheckButton,
     system_style_row: adw::ActionRow,
-    scheme: adw::ComboRow,
+    personalization: PersonalizationPage,
     close_to_tray: adw::SwitchRow,
     remember: adw::SwitchRow,
     external_lyrics: adw::SwitchRow,
@@ -126,7 +130,11 @@ impl PreferencesView {
             .content_height(700)
             .build();
         dialog.set_widget_name("karin-preferences");
-        let page = adw::PreferencesPage::new();
+        let page = adw::PreferencesPage::builder()
+            .name("general")
+            .title("Основные")
+            .icon_name("preferences-system-symbolic")
+            .build();
         page.add_css_class("karin-font-primary");
         let styles = adw::PreferencesGroup::builder()
             .title("Стиль интерфейса")
@@ -187,22 +195,6 @@ impl PreferencesView {
         karin_style_row.add_prefix(&style_karin);
         styles.add(&karin_style_row);
         page.add(&styles);
-        let appearance = adw::PreferencesGroup::builder().title("Оформление").build();
-        let scheme = adw::ComboRow::builder()
-            .title("Цветовая схема")
-            .model(&gtk::StringList::new(&["Системная", "Светлая", "Тёмная"]))
-            .use_markup(false)
-            .build();
-        scheme.set_widget_name("preferences-appearance");
-        scheme.connect_selected_notify({
-            let state = Rc::clone(&state);
-            move |row| {
-                state.change(|values| values.appearance = appearance_from_index(row.selected()))
-            }
-        });
-        appearance.add(&scheme);
-        page.add(&appearance);
-
         let window = adw::PreferencesGroup::builder().title("Окно").build();
         let close_to_tray = adw::SwitchRow::builder()
             .title("Сворачивать в системный трей при закрытии")
@@ -475,7 +467,9 @@ impl PreferencesView {
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
         page.add(&storage);
+        let personalization = PersonalizationPage::new(&state);
         dialog.add(&page);
+        dialog.add(&personalization.page);
         let message_reveal = Rc::new(MessageReveal::default());
         dialog.connect_map({
             let status = operation_status.downgrade();
@@ -493,7 +487,7 @@ impl PreferencesView {
             style_system,
             style_karin,
             system_style_row,
-            scheme,
+            personalization,
             close_to_tray,
             remember,
             external_lyrics,
@@ -541,9 +535,7 @@ impl PreferencesView {
         });
         self.style_karin.set_active(false);
         self.style_karin.set_sensitive(false);
-        self.scheme
-            .set_selected(appearance_index(snapshot.values.appearance));
-        self.scheme.set_sensitive(ready);
+        self.personalization.render(&snapshot.values, ready);
         self.close_to_tray.set_active(snapshot.values.close_to_tray);
         self.close_to_tray.set_sensitive(ready);
         self.external_lyrics
@@ -701,24 +693,8 @@ fn limit_from_scale(value: f64) -> Option<CacheLimit> {
     CacheLimit::from_index(value.round().clamp(0.0, 5.0) as u32)
 }
 
-fn appearance_index(appearance: Appearance) -> u32 {
-    match appearance {
-        Appearance::System => 0,
-        Appearance::Light => 1,
-        Appearance::Dark => 2,
-    }
-}
-
 fn remember_change_allowed(current: bool, next: bool, supported: bool) -> bool {
     current != next && (supported || !next)
-}
-
-fn appearance_from_index(index: u32) -> Appearance {
-    match index {
-        1 => Appearance::Light,
-        2 => Appearance::Dark,
-        _ => Appearance::System,
-    }
 }
 
 fn usage_text(stats: CacheStats) -> String {

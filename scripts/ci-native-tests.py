@@ -26,6 +26,9 @@ WEBKIT = [
     "webkit_auth_interactive_navigation_frames_and_first_rejection",
 ]
 FUNCTIONAL = [
+    "native_now_playing_personalization_reuses_transport_and_renders_backdrops",
+    "native_personalized_workspace_navigation_and_panel",
+    "native_artwork_personalization_reuses_decoded_current_cover",
     "native_bundled_typography",
     "native_bundled_symbolic_icons_recolor",
     "native_update_dialog_adaptive_status_and_notes",
@@ -85,6 +88,9 @@ VISUAL = [
 # Targeted second-scale regressions, rather than replaying every account/network
 # fixture. The full native functional suite above still runs on every PR.
 HIDPI = [
+    "native_now_playing_personalization_reuses_transport_and_renders_backdrops",
+    "native_personalized_workspace_navigation_and_panel",
+    "native_artwork_personalization_reuses_decoded_current_cover",
     "native_bundled_typography",
     "native_bundled_symbolic_icons_recolor",
     "native_update_dialog_adaptive_status_and_notes",
@@ -111,12 +117,16 @@ GROUPS = {"bus": BUS, "webkit": WEBKIT, "functional": FUNCTIONAL,
           "hidpi": HIDPI, "compatibility": COMPATIBILITY, "visual": VISUAL,
           "lyrics": ["native_v08_lyrics_similar_seek_and_stale_selection"],
           "high-contrast": ["native_system_visual_surfaces", "native_bundled_typography",
-                            "native_bundled_symbolic_icons_recolor"]}
+                            "native_bundled_symbolic_icons_recolor",
+                            "native_now_playing_personalization_reuses_transport_and_renders_backdrops"]}
 
 INTERACTION_SHARDS = 3
 # Approximate seconds from the GitHub-hosted shard logs. These weights only
 # distribute fixtures. Keep a default so newly registered tests are included.
 INTERACTION_COST = {
+    "native_now_playing_personalization_reuses_transport_and_renders_backdrops": 15,
+    "native_personalized_workspace_navigation_and_panel": 16,
+    "native_artwork_personalization_reuses_decoded_current_cover": 13,
     "native_audio_cache_application_process_restart": 90,
     "native_v08_lyrics_similar_seek_and_stale_selection": 78,
     "native_search_retry_normalized_results_and_density": 38,
@@ -132,6 +142,9 @@ INTERACTION_COST = {
     "native_music_resume_expired_source_preserves_occurrence_position_and_cancellation": 10,
 }
 HIDPI_COST = {
+    "native_now_playing_personalization_reuses_transport_and_renders_backdrops": 15,
+    "native_personalized_workspace_navigation_and_panel": 16,
+    "native_artwork_personalization_reuses_decoded_current_cover": 13,
     "native_v08_lyrics_similar_seek_and_stale_selection": 100,
     "native_search_retry_normalized_results_and_density": 42,
     "native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup": 28,

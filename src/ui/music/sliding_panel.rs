@@ -21,6 +21,7 @@ mod imp {
         pub progress: Cell<f64>,
         pub requested: Cell<bool>,
         pub compact: Cell<bool>,
+        pub slide_left: Cell<bool>,
         pub animation: RefCell<Option<adw::TimedAnimation>>,
     }
 
@@ -28,7 +29,16 @@ mod imp {
         fn offset(&self, width: i32) -> f64 {
             // Enter from the workspace edge, including the native outer gap.
             // The surface/clip stay full-size; only their travel distance grows.
-            (1.0 - self.progress.get()) * f64::from(width + self.obj().margin_end())
+            let obj = self.obj();
+            let left = self.slide_left.get();
+            let rtl = obj.direction() == gtk::TextDirection::Rtl;
+            let gap = if left != rtl {
+                obj.margin_start()
+            } else {
+                obj.margin_end()
+            };
+            let distance = (1.0 - self.progress.get()) * f64::from(width + gap);
+            if left { -distance } else { distance }
         }
     }
 
@@ -82,8 +92,11 @@ mod imp {
 
         fn contains(&self, x: f64, y: f64) -> bool {
             let obj = self.obj();
-            x >= self.offset(obj.width())
+            let offset = self.offset(obj.width());
+            x >= 0.0
                 && x < f64::from(obj.width())
+                && x >= offset
+                && x < offset + f64::from(obj.width())
                 && y >= 0.0
                 && y < f64::from(obj.height())
         }
@@ -171,6 +184,13 @@ impl SlidingPanel {
     pub(in crate::ui) fn set_compact_presentation(&self, compact: bool) {
         if self.imp().compact.replace(compact) != compact {
             self.notify("compact-presentation");
+        }
+    }
+
+    pub(super) fn set_slide_left(&self, left: bool) {
+        if self.imp().slide_left.replace(left) != left {
+            self.queue_allocate();
+            self.queue_draw();
         }
     }
 

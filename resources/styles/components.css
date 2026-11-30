@@ -208,6 +208,11 @@
     background-color: @window_bg_color;
     background-image: linear-gradient(to bottom, alpha(@accent_bg_color, .14), transparent 72%);
 }
+/* The cover colors can raise a dark background or tint a light one. Keep
+   metadata readable in this view while keeping the native text color. */
+.karin-presentation-root .music-now-playing-artwork-background .dim-label {
+    opacity: .88;
+}
 .karin-presentation-root .music-now-playing-header { min-height: 42px; }
 .karin-presentation-root .music-now-playing-tabs {
     background: alpha(@theme_fg_color, .07);

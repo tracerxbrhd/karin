@@ -215,6 +215,7 @@ impl WindowTray {
         let Some(playback) = self.playback.borrow().clone() else {
             return;
         };
+        let appearance = playback.clone();
         let weak = Rc::downgrade(self);
         let mini = MiniPlayer::new(
             &app,
@@ -235,6 +236,7 @@ impl WindowTray {
             },
         );
         let window = mini.window.clone();
+        appearance.attach_accent(&window);
         placement.initialize(&window);
         window.set_hide_on_close(true);
         let weak = Rc::downgrade(self);

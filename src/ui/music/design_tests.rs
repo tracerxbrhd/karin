@@ -3594,3 +3594,231 @@ fn native_universal_panel_whole_surface_motion_and_mode_switch() {
 }
 
 mod system_visual;
+
+#[test]
+#[ignore = "requires native GTK/X11 input, decoded covers, and a local playback fixture"]
+fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
+    use crate::{
+        playback::PlaybackState,
+        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout},
+    };
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(false);
+    let _manager = WindowManager::start();
+    let (fixture, _app, ui, _, _) = populated_window(true);
+    let this = &ui.music.controller;
+    let serial = this.music_serial();
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    let high_contrast = adw::StyleManager::default().is_high_contrast();
+
+    resize(&ui, 1280, 820);
+    native_click(&ui, &this.widgets.current_art_button);
+    let now = named_widget(&ui.window, "music-now-playing");
+    let layout = named_widget(&now, "music-now-playing-layout")
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let cover = named_widget(&now, "music-now-playing-artwork")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let play = named_widget(&now, "music-now-playing-play");
+    let backdrop = named_widget(&now, "music-now-playing-backdrop");
+    pump(|| backdrop.is_mapped() && cover.paintable().is_some());
+    assert_eq!(layout.orientation(), gtk::Orientation::Vertical);
+
+    let apply = |theme, background, layout| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.appearance = theme;
+        values.personalization.now_playing_background = background;
+        values.personalization.now_playing_layout = layout;
+        this.preferences_changed(values);
+    };
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|state| state.state == PlaybackState::Playing)
+    });
+    let starting_position = this.music_snapshot().unwrap().position;
+    let requests_during_playback = fixture.media_requests.load(Ordering::Acquire);
+    apply(
+        ColorScheme::Light,
+        NowPlayingBackground::Glow,
+        NowPlayingLayout::Horizontal,
+    );
+    pump(|| {
+        layout.orientation() == gtk::Orientation::Horizontal
+            && this.music_snapshot().is_some_and(|state| {
+                state.state == PlaybackState::Playing && state.position > starting_position
+            })
+    });
+    assert_eq!(serial, this.music_serial());
+    assert_eq!(
+        requests_during_playback,
+        fixture.media_requests.load(Ordering::Acquire)
+    );
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|state| state.state == PlaybackState::Paused)
+    });
+    let media_requests = fixture.media_requests.load(Ordering::Acquire);
+
+    let background = || {
+        if backdrop.width() <= 0 || backdrop.height() <= 0 {
+            return None;
+        }
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
+            &snapshot,
+            f64::from(backdrop.width()),
+            f64::from(backdrop.height()),
+        );
+        snapshot.to_node().map(|node| node.serialize())
+    };
+    let capture = |name: &str| {
+        let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") else {
+            return;
+        };
+        settle();
+        let paintable = gtk::WidgetPaintable::new(Some(&ui.window)).current_image();
+        let snapshot = gtk::Snapshot::new();
+        let scale = ui.window.scale_factor();
+        snapshot.scale(scale as f32, scale as f32);
+        paintable.snapshot(
+            &snapshot,
+            f64::from(paintable.intrinsic_width()),
+            f64::from(paintable.intrinsic_height()),
+        );
+        let filename = format!("{name}-scale{scale}.png");
+        let output = std::path::PathBuf::from(directory).join(filename);
+        ui.window
+            .renderer()
+            .unwrap()
+            .render_texture(snapshot.to_node().unwrap(), None)
+            .save_to_png(output)
+            .unwrap();
+    };
+
+    for (theme, name) in [(ColorScheme::Dark, "dark"), (ColorScheme::Light, "light")] {
+        let mut rendered = Vec::new();
+        for (background_mode, backdrop_name) in [
+            (NowPlayingBackground::System, "system"),
+            (NowPlayingBackground::Gradient, "gradient"),
+            (NowPlayingBackground::Glow, "glow"),
+            (NowPlayingBackground::Atmosphere, "atmosphere"),
+        ] {
+            apply(theme, background_mode, NowPlayingLayout::Vertical);
+            if high_contrast || background_mode == NowPlayingBackground::System {
+                settle();
+                assert!(background().is_none());
+            } else {
+                pump(|| {
+                    background()
+                        .is_some_and(|value| rendered.iter().all(|previous| *previous != value))
+                });
+                rendered.push(background().unwrap());
+            }
+            assert_eq!(layout.orientation(), gtk::Orientation::Vertical);
+            capture(&format!("personalized-now-playing-{name}-{backdrop_name}"));
+        }
+        for widget in ["music-now-playing-title", "music-now-playing-artist"] {
+            let label = named_widget(&now, widget).downcast::<gtk::Label>().unwrap();
+            let contrast = system_visual::text_contrast(&ui, &label);
+            eprintln!(
+                "Now Playing {name} {widget} contrast: {:.2}:1",
+                contrast.ratio
+            );
+            assert!(
+                contrast.ratio >= 4.5,
+                "{widget} must maintain 4.5:1 contrast on the atmospheric {name} background, measured {}",
+                contrast.ratio,
+            );
+        }
+    }
+
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Horizontal,
+    );
+    pump(|| layout.orientation() == gtk::Orientation::Horizontal);
+    settle();
+    let art_bounds = cover.compute_bounds(&now).unwrap();
+    let play_bounds = play.compute_bounds(&now).unwrap();
+    assert!(art_bounds.x() + art_bounds.width() < play_bounds.x());
+    assert!(play_bounds.y() + play_bounds.height() <= now.height() as f32);
+    assert_eq!(play, named_widget(&now, "music-now-playing-play"));
+    capture("personalized-now-playing-horizontal");
+    let panel = named_widget(&now, "music-now-playing-panel");
+    native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
+    pump(|| panel.is_mapped() && cover.is_mapped());
+    assert_eq!(layout.orientation(), gtk::Orientation::Horizontal);
+    native_click(&ui, &named_widget(&now, "music-now-playing-player"));
+    pump(|| !panel.is_mapped());
+
+    // Only the active stack page receives a current allocation. The workspace
+    // resize helper measures the main HeaderBar, so measure this page directly.
+    let resize_player = |width: i32, height: i32| {
+        ui.window.set_default_size(width, height);
+        pump(|| {
+            now.is_mapped()
+                && (now.width() - width).abs() <= 32
+                && (now.height() - height).abs() <= 32
+        });
+        settle();
+    };
+    resize_player(440, 540);
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
+    for name in [
+        "music-now-playing-back",
+        "music-now-playing-tabs",
+        "music-now-playing-progress",
+        "music-now-playing-play",
+        "music-now-playing-volume-menu",
+    ] {
+        let widget = named_widget(&now, name);
+        let bounds = widget.compute_bounds(&now).unwrap();
+        assert!(
+            widget.is_mapped()
+                && bounds.x() >= 0.0
+                && bounds.y() >= 0.0
+                && bounds.x() + bounds.width() <= now.width() as f32
+                && bounds.y() + bounds.height() <= now.height() as f32,
+            "the narrow layout must keep {name} within the expanded player: {bounds:?}",
+        );
+    }
+    assert_eq!(
+        this.persistence
+            .borrow()
+            .values
+            .personalization
+            .now_playing_layout,
+        NowPlayingLayout::Horizontal
+    );
+    capture("personalized-now-playing-narrow");
+    resize_player(1280, 820);
+    pump(|| layout.orientation() == gtk::Orientation::Horizontal);
+    assert_eq!(serial, this.music_serial());
+    assert_eq!(
+        occurrence,
+        this.model.borrow().queue.current_occurrence_id().cloned()
+    );
+    assert_eq!(
+        media_requests,
+        fixture.media_requests.load(Ordering::Acquire)
+    );
+
+    settings.set_gtk_enable_animations(true);
+    let previous = background();
+    native_click(&ui, &named_widget(&now, "music-now-playing-next"));
+    pump(|| this.music_serial() != serial);
+    if !high_contrast {
+        pump(|| background().is_some_and(|paint| Some(paint) != previous));
+    }
+    native_click(&ui, &named_widget(&now, "music-now-playing-back"));
+    pump(|| !backdrop.is_mapped() && !this.now_playing.is_active());
+    assert!(background().is_none());
+    ui.window.close();
+}

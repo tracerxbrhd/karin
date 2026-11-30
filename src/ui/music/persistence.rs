@@ -1315,6 +1315,9 @@ impl Controller {
         if let Some(window) = self.window.upgrade() {
             super::super::style::apply(&values, &window);
         }
+        self.apply_workspace_layout_preferences(values.personalization);
+        self.apply_now_playing_preferences(&values);
+        self.sync_artwork_appearance(values.personalization);
         let tray = self.tray.borrow().upgrade();
         if let Some(tray) = tray {
             tray.set_enabled(close_to_tray);
@@ -1444,6 +1447,7 @@ impl Controller {
             }
             let previous = p.values.clone();
             p.values.appearance = values.appearance;
+            p.values.personalization = values.personalization;
             p.values.ui_style = values.ui_style;
             p.values.track_info_open = values.track_info_open;
             p.values.lyrics_external_auto = values.lyrics_external_auto;
@@ -1460,6 +1464,7 @@ impl Controller {
             let limit_only = previous.cache_limit != p.values.cache_limit
                 && previous.cache_enabled == p.values.cache_enabled
                 && previous.appearance == p.values.appearance
+                && previous.personalization == p.values.personalization
                 && previous.ui_style == p.values.ui_style
                 && previous.remember_login == p.values.remember_login
                 && previous.track_info_open == p.values.track_info_open
@@ -1617,6 +1622,7 @@ impl Controller {
     }
     fn clear_persistent_cache(self: &Rc<Self>) {
         self.clear_cache_presence();
+        self.clear_artwork_palette_cache();
         self.cache_operation(CacheTask::Clear);
     }
     fn cache_operation(self: &Rc<Self>, kind: CacheTask) {

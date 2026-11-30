@@ -6,7 +6,11 @@ use adw::prelude::*;
 
 use crate::settings::{ColorScheme, Preferences, UiStyle};
 
+mod accent;
+pub(in crate::ui) use accent::AccentPresentation;
+
 const COMPONENT_CSS: &str = include_str!("../../resources/styles/components.css");
+const LAYOUT_CSS: &str = include_str!("../../resources/styles/layout.css");
 const SYSTEM_CSS: &str = include_str!("../../resources/styles/system.css");
 const LYRICS_CSS: &str = include_str!("../../resources/styles/lyrics.css");
 const TYPOGRAPHY_CSS: &str = include_str!("../../resources/styles/typography.css");
@@ -104,7 +108,7 @@ pub(super) fn install_for_display(display: &gtk::gdk::Display) {
         // A single provider preserves native components and Lyrics geometry
         // across independent color-scheme changes.
         provider.load_from_string(&format!(
-            "{COMPONENT_CSS}\n{SYSTEM_CSS}\n{LYRICS_CSS}\n{TYPOGRAPHY_CSS}"
+            "{COMPONENT_CSS}\n{LAYOUT_CSS}\n{SYSTEM_CSS}\n{LYRICS_CSS}\n{TYPOGRAPHY_CSS}"
         ));
         gtk::style_context_add_provider_for_display(
             display,
