@@ -2,10 +2,15 @@
 
 ## Change
 
-Describe the problem and the resulting behavior. Link the relevant issue or ADR.
+<!--
+Describe what changes and why. Link the related issue or architecture decision if relevant.
+Architecture decisions are documented at https://github.com/tracerxbrhd/karin/blob/master/docs/ARCHITECTURE.md#decision-history
+-->
 
 ## Verification
 
-List the checks you ran for this revision, their results and any manual checks
-still needed. See the [development checks](https://github.com/tracerxbrhd/karin/blob/master/docs/BUILDING.md#development-checks)
-and [UI verification](https://github.com/tracerxbrhd/karin/blob/master/docs/BUILDING.md#ui-verification).
+<!--
+List the checks you ran and their results. Note any manual checks still needed.
+Development checks are documented at https://github.com/tracerxbrhd/karin/blob/master/docs/BUILDING.md#development-checks
+The UI checklist is at https://github.com/tracerxbrhd/karin/blob/master/docs/BUILDING.md#ui-verification
+-->

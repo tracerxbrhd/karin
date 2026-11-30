@@ -1,58 +1,33 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Contributor instructions
+# Working on Karin
 
-Karin is an independent native Linux client for Yandex Music. Preserve the
-working application; add only confirmed behavior within the requested scope.
-Read [ARCHITECTURE](docs/ARCHITECTURE.md) before changing a contract. Record the
-decision and its rationale in the relevant section.
+Karin is a native Linux client for Yandex Music. Read [Architecture](docs/ARCHITECTURE.md)
+before changing a contract and record the reason and PR in the relevant section.
 
-## Architecture and safety
+## Application contracts
 
-- Keep Rust 1.98 compatibility (test exact 1.98.1 and stable), GTK4/Libadwaita,
-  GStreamer, reqwest/serde, GIO D-Bus/MPRIS and Cargo/Flatpak. Do not casually
-  raise dependency/runtime requirements or use `--ignore-rust-version`.
-- Keep one MusicService, MusicQueue and PlaybackController/GStreamer engine.
-  Separate widgets, API, sessions, cache and platform adapters. Blocking I/O and
-  parsing belong off GTK; bounded work, cancellation, weak owners and account/
-  request/source generations must prevent late or reentrant state updates.
-- Preserve ordinary sign-in through the current provider.
-  WebKitGTK6 is sign-in only: ephemeral session, exact trusted navigation,
-  callback and state checks. Never read passwords/DOM, import another session,
-  persist cookies, weaken TLS or disable the WebKit sandbox.
-- Admit and save tokens only after Music validation. Use protected storage or
-  memory-only login, never plaintext fallback. Preserve forgetting barriers,
-  cancellation, logout cleanup and honest Retry; do not invent refresh/revocation.
-- Never send real credentials/account content to Cloud/CI/GitHub. Use original
-  synthetic fixtures. Logs, D-Bus and errors must exclude secrets, personal data,
-  cookies and signed media URLs. Private captures require publication permission.
-- Playback entitlement, HTTP cacheability and distribution rights are distinct.
-  Preserve the resolver's origin/path/protection checks; no DRM bypass, extracted
-  keys, arbitrary media URIs or OAuth/cookies forwarded to CDNs.
-- Keep the account-scoped shared cache budget, complete-file integrity, HTTP
-  freshness/revalidation, atomic publication, LRU and Clear/Disable fences.
-  Cache failure must preserve admitted playback; no disk work under GTK locks.
-- Preserve opaque queue occurrences, duplicates, source provenance and actual
-  MPRIS state. Search/sort/server edits cannot rewrite active playback. Writes
-  require independent readback; ambiguous POSTs are never replayed. Wave uses
-  the existing bounded feedback ledger, not a second player or persisted radio.
-- Preserve pinned-panel intent, actual-position Lyrics and reduced-motion behavior.
-  External lyrics require consent; text remains memory-only. Do not introduce
-  fake content, inert controls or unavailable styles presented as functional.
-- Preserve [GPL, licenses and upstream provenance](docs/LICENSING.md). Source
-  licensing does not establish OAuth-registration, service or content rights.
+- Keep one `MusicService`, `MusicQueue`, and `PlaybackController`.
+  Run blocking I/O and parsing off GTK. Bound work and discard stale results.
+- Use the existing provider with isolated WebKitGTK sessions and exact navigation, callback, and state checks.
+  Keep TLS and sandboxing enabled. Never read passwords or the DOM, import sessions, or persist cookies.
+- Validate the Music account before accepting credentials. Use protected storage or memory-only sign-in.
+  Preserve cancellation, logout cleanup, and retry. Refresh and revocation require provider support.
+- Keep secrets, private account data, cookies, and signed media URLs out of logs, errors, and D-Bus.
+  Use synthetic fixtures for cloud work, CI, and GitHub. Get permission before publishing private captures.
+- Keep the resolver's origin, path, and protection checks. Keep credentials off CDNs and respect DRM.
+  Preserve cache account scope, budget, integrity checks, revalidation, atomic writes, and Clear/Disable.
+- Preserve queue occurrences and source identity. Report actual playback through MPRIS.
+  Confirm writes with a readback and avoid replaying ambiguous POSTs. Wave uses the shared player.
+  External lyrics require consent and stay in memory. Respect reduced motion and focus restoration.
 
-## Development and handoff
+## Checks and publication
 
-- Follow the user's branch/PR and publication authorization. Use normal commits;
-  no force-push, merge, tag, Release or store submission without authorization.
-- Keep docs concise; audit consumers before deletion. Retain required notices,
-  build inputs and recoverable history rather than adding archival report files.
-- Follow [BUILDING](docs/BUILDING.md#development-checks): formatting, strict Clippy,
-  relevant default/all/minimal tests, locked release and affected native/package
-  checks. Never weaken sandbox, geometry, motion or timing assertions for a pass.
-- UI changes need actual native input, structure and visual inspection at relevant
-  sizes, themes, HiDPI and accessibility settings. Ignored registration is no PASS.
-- Verify final-head CI, links, licenses, source/ELF identity and packaging. Report
-  executed checks and relevant limits. Distinguish synthetic fixtures from
-  live-service, installed-package and physical-desktop acceptance.
+- Follow [Development checks](docs/BUILDING.md#development-checks) and test with Rust 1.98.1 and stable.
+  Keep the minimum Rust version and existing test assertions intact.
+- Use native input for affected [UI checks](docs/BUILDING.md#ui-verification).
+  Report the tested revision and distinguish fixtures from live service, package, and desktop checks.
+- Get authorization before force-pushing, merging, tagging, publishing a release, or submitting to a store.
+  Verify final-commit CI and package identity before publication.
+- Follow [Licensing](docs/LICENSING.md) for notices, provider attribution, and corresponding source.
+  OAuth registration, service access, and distribution rights each have separate requirements.
