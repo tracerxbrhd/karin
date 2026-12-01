@@ -467,6 +467,8 @@ fn capture(window_id: &str, name: &str) {
 }
 
 fn reveal_discord_group(view: &PreferencesView) {
+    view.dialog.set_visible_page_name("integrations");
+    pump_until(|| view.discord.is_mapped());
     let group = view
         .discord
         .ancestor(adw::PreferencesGroup::static_type())
@@ -604,6 +606,10 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     window.present();
     view.present(&window);
     pump_until(|| view.dialog.is_mapped());
+    assert_eq!(view.dialog.visible_page_name().as_deref(), Some("general"));
+    assert_eq!(view.dialog.content_width(), 820);
+    assert!(!view.discord.is_mapped());
+    assert!(!view.system_style_row.is_mapped());
     let output = Command::new("xdotool")
         .args([
             "search",
@@ -638,6 +644,8 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().last().unwrap().close_to_tray);
     click(&window, id, &tray_switch);
     pump_until(|| !changes.borrow().last().unwrap().close_to_tray);
+    reveal_discord_group(&view);
+    assert!(!view.close_to_tray.is_mapped());
     assert!(view.discord.is_active());
     assert_eq!(
         view.discord_status.subtitle().as_deref(),
@@ -671,6 +679,8 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| {
         view.discord_status.subtitle().as_deref() == Some(DiscordStatus::Disabled.label())
     });
+    view.dialog.set_visible_page_name("general");
+    pump_until(|| view.page.is_mapped());
     // Exercise the real native Scale with keyboard input, not only set_value.
     assert!(view.cache_limit.grab_focus());
     input(&["key", "End"]);
@@ -762,13 +772,15 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     capture(id, "preferences-discord-compact");
     window.set_default_size(1440, 900);
     pump_until(|| window.width() >= 1400);
+    view.dialog.set_visible_page_name("general");
+    pump_until(|| view.page.is_mapped());
     assert!(view.cache_limit.grab_focus());
     pump_until(|| coordinates(&window, view.cache_limit.upcast_ref()).is_some());
     capture(id, "preferences-seamless-wide");
     snapshot.borrow_mut().session_busy = true;
     view.update(&snapshot.borrow());
     assert!(
-        view.personalization.scheme.is_sensitive(),
+        view.personalization.scheme.row.is_sensitive(),
         "ordinary session work must not freeze unrelated settings"
     );
     assert!(view.cache_clear.is_sensitive());
@@ -779,7 +791,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.settings_ready = false;
     }
     view.update(&snapshot.borrow());
-    assert!(!view.personalization.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.row.is_sensitive());
     assert!(!view.style_system.is_sensitive());
     assert!(!view.close_to_tray.is_sensitive());
     assert!(!view.remember.is_sensitive());
@@ -810,7 +822,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         "quota gestures coalesce while work is running"
     );
     assert!(!view.cache_clear.is_sensitive());
-    assert!(view.personalization.scheme.is_sensitive());
+    assert!(view.personalization.scheme.row.is_sensitive());
     capture(id, "preferences-seamless-cache-busy");
     {
         let mut next = snapshot.borrow_mut();
@@ -932,7 +944,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.session_status = "Каталог настроек пока недоступен.".into();
     }
     view.update(&snapshot.borrow());
-    assert!(!view.personalization.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.row.is_sensitive());
     assert!(
         view.session_retry.is_sensitive(),
         "typed setup Retry remains available while editable settings are frozen"
@@ -968,6 +980,8 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     }
     view.update(&snapshot.borrow());
     assert_eq!(changes.borrow().len(), count + 2);
+    view.dialog.set_visible_page_name("personalization");
+    pump_until(|| view.system_style_row.is_mapped());
     assert!(view.style_system.is_active());
     assert!(!view.style_karin.is_active());
     assert!(!view.style_karin.is_sensitive());
@@ -1053,6 +1067,61 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert_eq!(changes.borrow().last(), Some(&expected));
     assert_eq!(view.personalization.scheme.selected(), 0);
     assert!(!view.personalization.reset.is_sensitive());
+
+    let background = &view.personalization.background;
+    click(&window, id, &background.row);
+    pump_until(|| background.row.is_expanded() && background.button(3).is_mapped());
+    assert!(background.button(2).grab_focus());
+    pump_until(|| coordinates(&window, background.button(2).upcast_ref()).is_some());
+    let rows = [0, 1, 2, 3].map(|index| {
+        background
+            .button(index)
+            .compute_bounds(&background.row)
+            .unwrap()
+            .y()
+    });
+    assert_eq!(rows[0], rows[1]);
+    assert_eq!(rows[2], rows[3]);
+    assert!(rows[0] < rows[2], "backgrounds form two balanced rows");
+    capture(id, "preferences-background-previews");
+    background.row.set_expanded(false);
+
+    let navigation = &view.personalization.navigation;
+    let before_navigation = changes.borrow().len();
+    assert!(!navigation.row.is_expanded());
+    assert_eq!(navigation.row.subtitle().as_str(), "Сверху");
+    click(&window, id, &navigation.row);
+    pump_until(|| navigation.row.is_expanded() && navigation.button(1).is_mapped());
+    assert_eq!(changes.borrow().len(), before_navigation);
+    let left = navigation.button(1);
+    click(&window, id, left);
+    pump_until(|| left.is_active() && changes.borrow().len() == before_navigation + 1);
+    assert_eq!(navigation.row.subtitle().as_str(), "Слева");
+    click(&window, id, left);
+    assert!(left.is_active());
+    assert_eq!(changes.borrow().len(), before_navigation + 1);
+    capture(id, "preferences-navigation-previews-wide");
+    let right = navigation.button(2);
+    assert!(right.grab_focus());
+    input(&["key", "space"]);
+    pump_until(|| right.is_active() && changes.borrow().len() == before_navigation + 2);
+    assert!(!left.is_active());
+    assert_eq!(navigation.row.subtitle().as_str(), "Справа");
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .navigation_position,
+        crate::settings::NavigationPosition::Right
+    );
+    window.set_default_size(420, 720);
+    pump_until(|| window.width() <= 444);
+    assert!(right.grab_focus());
+    pump_until(|| coordinates(&window, right.upcast_ref()).is_some());
+    capture(id, "preferences-navigation-previews-compact");
+
     view.dialog.set_visible_page_name("general");
     pump_until(|| view.page.is_mapped());
     let before_external = changes.borrow().len();

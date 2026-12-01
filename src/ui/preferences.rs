@@ -126,7 +126,7 @@ impl PreferencesView {
         let dialog = adw::PreferencesDialog::builder()
             .title("Настройки")
             .search_enabled(false)
-            .content_width(620)
+            .content_width(820)
             .content_height(700)
             .build();
         dialog.set_widget_name("karin-preferences");
@@ -194,7 +194,7 @@ impl PreferencesView {
         ]);
         karin_style_row.add_prefix(&style_karin);
         styles.add(&karin_style_row);
-        page.add(&styles);
+
         let window = adw::PreferencesGroup::builder().title("Окно").build();
         let close_to_tray = adw::SwitchRow::builder()
             .title("Сворачивать в системный трей при закрытии")
@@ -229,8 +229,15 @@ impl PreferencesView {
         lyrics.add(&external_lyrics);
         page.add(&lyrics);
 
-        let integrations = adw::PreferencesGroup::builder()
+        let integrations = adw::PreferencesPage::builder()
+            .name("integrations")
             .title("Интеграции")
+            .icon_name("karin-speech-symbolic")
+            .build();
+        integrations.set_widget_name("preferences-integrations");
+        integrations.add_css_class("karin-font-primary");
+        let discord_group = adw::PreferencesGroup::builder()
+            .title("Discord")
             .description("Discord получает название, исполнителей, альбом, публичную обложку и время воспроизведения. Название трека открывает его страницу в Яндекс Музыке.")
             .build();
         let discord = adw::SwitchRow::builder()
@@ -245,7 +252,7 @@ impl PreferencesView {
             let state = Rc::clone(&state);
             move |row| state.change(|values| values.discord_presence = row.is_active())
         });
-        integrations.add(&discord);
+        discord_group.add(&discord);
         let discord_status = adw::ActionRow::builder()
             .title("Подключение Discord")
             .subtitle(DiscordStatus::Disabled.label())
@@ -254,8 +261,8 @@ impl PreferencesView {
             .use_markup(false)
             .build();
         discord_status.set_widget_name("preferences-discord-status");
-        integrations.add(&discord_status);
-        page.add(&integrations);
+        discord_group.add(&discord_status);
+        integrations.add(&discord_group);
 
         let authorization = adw::PreferencesGroup::builder()
             .title("Авторизация")
@@ -467,9 +474,11 @@ impl PreferencesView {
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
         page.add(&storage);
-        let personalization = PersonalizationPage::new(&state);
+        let personalization = PersonalizationPage::new(&state, &styles);
         dialog.add(&page);
         dialog.add(&personalization.page);
+        dialog.add(&integrations);
+        dialog.set_visible_page(&page);
         let message_reveal = Rc::new(MessageReveal::default());
         dialog.connect_map({
             let status = operation_status.downgrade();

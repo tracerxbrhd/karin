@@ -398,6 +398,7 @@ def system_style_control():
 
 
 def check_presentation():
+    click(widget("Персонализация", "page tab"))
     system = wait(system_style_control, "native System presentation")
     assert is_checked(system), "removed saved style did not fall back to System"
     karin = widget("Стиль интерфейса: Karin")

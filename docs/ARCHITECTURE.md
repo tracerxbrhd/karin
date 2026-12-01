@@ -155,6 +155,9 @@ LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
+Expandable appearance and layout controls use static miniature views. Selecting
+a preview updates the saved preference and the row's summary. The Integrations
+page owns the Discord toggle and connection status.
 Navigation, its labels, panel side, footer density, and Now Playing layout
 are independent. The workspace moves the existing navigation and search
 widgets. Width constraints change only the effective layout. The controller,

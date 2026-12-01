@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
 
-use crate::settings::{AccentColor, AccentMode, Preferences};
+use crate::settings::{AccentColor, AccentMode, Personalization, Preferences};
 
 use super::State;
+
+mod preview;
+
+use preview::Preview;
 
 const PRESETS: [(&str, AccentColor); 6] = [
     ("Синий", AccentColor::new(0x35, 0x84, 0xe4)),
@@ -19,23 +23,24 @@ const PRESETS: [(&str, AccentColor); 6] = [
 
 pub(super) struct PersonalizationPage {
     pub(super) page: adw::PreferencesPage,
-    pub(super) scheme: adw::ComboRow,
-    pub(super) accent: adw::ComboRow,
+    pub(super) scheme: PreviewChoice,
+    pub(super) accent: PreviewChoice,
     pub(super) color_row: adw::ActionRow,
     pub(super) color: gtk::ColorDialogButton,
     pub(super) presets: adw::ComboRow,
-    navigation: adw::ComboRow,
-    labels: adw::ComboRow,
-    info: adw::ComboRow,
-    footer: adw::ComboRow,
-    density: adw::ComboRow,
-    background: adw::ComboRow,
-    now_playing: adw::ComboRow,
+    pub(super) navigation: PreviewChoice,
+    labels: PreviewChoice,
+    info: PreviewChoice,
+    footer: PreviewChoice,
+    density: PreviewChoice,
+    pub(super) background: PreviewChoice,
+    now_playing: PreviewChoice,
+    preview_context: Rc<Cell<Personalization>>,
     pub(super) reset: gtk::Button,
 }
 
 impl PersonalizationPage {
-    pub(super) fn new(state: &Rc<State>) -> Self {
+    pub(super) fn new(state: &Rc<State>, styles: &adw::PreferencesGroup) -> Self {
         use crate::settings::{
             Appearance, InfoPanelPosition, InterfaceDensity, NavigationPosition,
             NavigationPresentation, NowPlayingBackground, NowPlayingLayout, PlayerBarLayout,
@@ -49,28 +54,33 @@ impl PersonalizationPage {
         page.set_widget_name("preferences-personalization");
         page.add_css_class("karin-font-primary");
 
+        let preview_context = Rc::new(Cell::new(state.values.borrow().personalization));
         let appearance = group(&page, "Оформление");
-        let scheme = choice(
+        let scheme = preview_choice(
             state,
+            &preview_context,
             &appearance,
-            "appearance",
-            "Цветовая схема",
-            &["Системная", "Светлая", "Тёмная"],
-            |values, selected| {
-                values.appearance =
-                    [Appearance::System, Appearance::Light, Appearance::Dark][selected]
-            },
+            ("appearance", "Цветовая схема"),
+            &[
+                ("Системная", Appearance::System),
+                ("Светлая", Appearance::Light),
+                ("Тёмная", Appearance::Dark),
+            ],
+            Preview::Scheme,
+            |values, selected| values.appearance = selected,
         );
-        let accent = choice(
+        let accent = preview_choice(
             state,
+            &preview_context,
             &appearance,
-            "accent-mode",
-            "Акцентный цвет",
-            &["Системный", "По обложке", "Свой цвет"],
-            |values, selected| {
-                values.personalization.accent_mode =
-                    [AccentMode::System, AccentMode::Adaptive, AccentMode::Custom][selected]
-            },
+            ("accent-mode", "Акцентный цвет"),
+            &[
+                ("Системный", AccentMode::System),
+                ("По обложке", AccentMode::Adaptive),
+                ("Свой цвет", AccentMode::Custom),
+            ],
+            Preview::Accent,
+            |values, selected| values.personalization.accent_mode = selected,
         );
         let color_row = adw::ActionRow::builder()
             .title("Свой акцент")
@@ -110,104 +120,100 @@ impl PersonalizationPage {
             &PRESETS.map(|(name, _)| name),
             |values, selected| values.personalization.custom_accent = PRESETS[selected].1,
         );
+        presets.set_factory(Some(&accent_preset_factory()));
+        page.add(styles);
 
         let layout = group(&page, "Компоновка");
-        let navigation = choice(
+        let navigation = preview_choice(
             state,
+            &preview_context,
             &layout,
-            "navigation-position",
-            "Где расположить навигацию",
-            &["Сверху", "Слева", "Справа"],
-            |values, selected| {
-                values.personalization.navigation_position = [
-                    NavigationPosition::Top,
-                    NavigationPosition::Left,
-                    NavigationPosition::Right,
-                ][selected]
-            },
+            ("navigation-position", "Где расположить навигацию"),
+            &[
+                ("Сверху", NavigationPosition::Top),
+                ("Слева", NavigationPosition::Left),
+                ("Справа", NavigationPosition::Right),
+            ],
+            Preview::Navigation,
+            |values, selected| values.personalization.navigation_position = selected,
         );
-        let labels = choice(
+        let labels = preview_choice(
             state,
+            &preview_context,
             &layout,
-            "navigation-presentation",
-            "Отображение навигации",
-            &["Автоматически", "Только значки", "Значки и подписи"],
-            |values, selected| {
-                values.personalization.navigation_presentation = [
-                    NavigationPresentation::Auto,
-                    NavigationPresentation::Icons,
-                    NavigationPresentation::Labels,
-                ][selected]
-            },
+            ("navigation-presentation", "Отображение навигации"),
+            &[
+                ("Автоматически", NavigationPresentation::Auto),
+                ("Только значки", NavigationPresentation::Icons),
+                ("Значки и подписи", NavigationPresentation::Labels),
+            ],
+            Preview::NavigationPresentation,
+            |values, selected| values.personalization.navigation_presentation = selected,
         );
-        let info = choice(
+        let info = preview_choice(
             state,
+            &preview_context,
             &layout,
-            "info-panel-position",
-            "Информационная панель",
-            &["Справа", "Слева"],
-            |values, selected| {
-                values.personalization.info_panel_position =
-                    [InfoPanelPosition::Right, InfoPanelPosition::Left][selected]
-            },
+            ("info-panel-position", "Информационная панель"),
+            &[
+                ("Справа", InfoPanelPosition::Right),
+                ("Слева", InfoPanelPosition::Left),
+            ],
+            Preview::Info,
+            |values, selected| values.personalization.info_panel_position = selected,
         );
-        let footer = choice(
+        let footer = preview_choice(
             state,
+            &preview_context,
             &layout,
-            "player-bar-layout",
-            "Нижний плеер",
-            &["Стандартный", "Компактный"],
-            |values, selected| {
-                values.personalization.player_bar_layout =
-                    [PlayerBarLayout::Standard, PlayerBarLayout::Compact][selected]
-            },
+            ("player-bar-layout", "Нижний плеер"),
+            &[
+                ("Стандартный", PlayerBarLayout::Standard),
+                ("Компактный", PlayerBarLayout::Compact),
+            ],
+            Preview::Footer,
+            |values, selected| values.personalization.player_bar_layout = selected,
         );
-        let density = choice(
+        let density = preview_choice(
             state,
+            &preview_context,
             &layout,
-            "interface-density",
-            "Плотность интерфейса",
-            &["Стандартная", "Компактная"],
-            |values, selected| {
-                values.personalization.interface_density =
-                    [InterfaceDensity::Standard, InterfaceDensity::Compact][selected]
-            },
+            ("interface-density", "Плотность интерфейса"),
+            &[
+                ("Стандартная", InterfaceDensity::Standard),
+                ("Компактная", InterfaceDensity::Compact),
+            ],
+            Preview::Density,
+            |values, selected| values.personalization.interface_density = selected,
         );
 
         let player = group(&page, "Сейчас играет");
-        let background = choice(
+        let background = preview_choice(
             state,
+            &preview_context,
             &player,
-            "now-playing-background",
-            "Фон",
+            ("now-playing-background", "Фон"),
             &[
-                "Системный",
-                "Градиент по обложке",
-                "Мягкое свечение",
-                "Цвета обложки",
+                ("Системный", NowPlayingBackground::System),
+                ("Градиент по обложке", NowPlayingBackground::Gradient),
+                ("Мягкое свечение", NowPlayingBackground::Glow),
+                ("Цвета обложки", NowPlayingBackground::Atmosphere),
             ],
-            |values, selected| {
-                values.personalization.now_playing_background = [
-                    NowPlayingBackground::System,
-                    NowPlayingBackground::Gradient,
-                    NowPlayingBackground::Glow,
-                    NowPlayingBackground::Atmosphere,
-                ][selected]
-            },
+            Preview::Background,
+            |values, selected| values.personalization.now_playing_background = selected,
         );
-        let now_playing = choice(
+        let now_playing = preview_choice(
             state,
+            &preview_context,
             &player,
-            "now-playing-layout",
-            "Компоновка",
-            &["Автоматически", "Вертикальная", "Горизонтальная"],
-            |values, selected| {
-                values.personalization.now_playing_layout = [
-                    NowPlayingLayout::Auto,
-                    NowPlayingLayout::Vertical,
-                    NowPlayingLayout::Horizontal,
-                ][selected]
-            },
+            ("now-playing-layout", "Компоновка"),
+            &[
+                ("Автоматически", NowPlayingLayout::Auto),
+                ("Вертикальная", NowPlayingLayout::Vertical),
+                ("Горизонтальная", NowPlayingLayout::Horizontal),
+            ],
+            Preview::NowPlaying,
+            |values, selected| values.personalization.now_playing_layout = selected,
         );
 
         let restore = group(&page, "Восстановление");
@@ -234,12 +240,14 @@ impl PersonalizationPage {
             density,
             background,
             now_playing,
+            preview_context,
             reset,
         }
     }
 
     pub(super) fn render(&self, values: &Preferences, ready: bool) {
         let design = values.personalization;
+        let preview_changed = self.preview_context.replace(design) != design;
         for (row, selected) in [
             (&self.scheme, values.appearance as u32),
             (&self.accent, design.accent_mode as u32),
@@ -252,7 +260,12 @@ impl PersonalizationPage {
             (&self.now_playing, design.now_playing_layout as u32),
         ] {
             row.set_selected(selected);
-            row.set_sensitive(ready);
+            row.row.set_sensitive(ready);
+            if preview_changed {
+                for option in &row.options {
+                    option.artwork.queue_draw();
+                }
+            }
         }
         let custom = design.accent_mode == AccentMode::Custom;
         self.color_row.set_visible(custom);
@@ -283,6 +296,126 @@ fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
     group
 }
 
+pub(super) struct PreviewChoice {
+    pub(super) row: adw::ExpanderRow,
+    options: Vec<PreviewOption>,
+}
+
+struct PreviewOption {
+    button: gtk::ToggleButton,
+    artwork: gtk::DrawingArea,
+    label: &'static str,
+}
+
+impl PreviewChoice {
+    pub(super) fn set_selected(&self, selected: u32) {
+        let option = &self.options[selected as usize];
+        option.button.set_active(true);
+        self.row.set_subtitle(option.label);
+    }
+
+    #[cfg(test)]
+    pub(super) fn selected(&self) -> u32 {
+        self.options
+            .iter()
+            .position(|option| option.button.is_active())
+            .expect("one preview is selected") as u32
+    }
+
+    #[cfg(test)]
+    pub(super) fn button(&self, index: usize) -> &gtk::ToggleButton {
+        &self.options[index].button
+    }
+}
+
+fn preview_choice<T: Copy + 'static>(
+    state: &Rc<State>,
+    context: &Rc<Cell<Personalization>>,
+    group: &adw::PreferencesGroup,
+    (name, title): (&str, &str),
+    choices: &[(&'static str, T)],
+    preview: fn(T) -> Preview,
+    changed: fn(&mut Preferences, T),
+) -> PreviewChoice {
+    let row = adw::ExpanderRow::builder()
+        .title(title)
+        .use_markup(false)
+        .build();
+    let name = format!("preferences-{name}");
+    row.set_widget_name(&name);
+    let columns = if choices.len() == 4 {
+        2
+    } else {
+        choices.len() as u32
+    };
+    let cards = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .max_children_per_line(columns)
+        .column_spacing(8)
+        .row_spacing(8)
+        .margin_top(8)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let container = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .focusable(false)
+        .child(&cards)
+        .build();
+    row.add_row(&container);
+
+    let mut options = Vec::<PreviewOption>::with_capacity(choices.len());
+    for (index, &(label, value)) in choices.iter().enumerate() {
+        let button = gtk::ToggleButton::new();
+        button.set_widget_name(&format!("{name}-option-{index}"));
+        button.add_css_class("karin-preference-option");
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        if let Some(first) = options.first() {
+            button.set_group(Some(&first.button));
+        }
+
+        let artwork = preview::artwork(preview(value), Rc::clone(context));
+        let caption = gtk::Label::builder()
+            .label(label)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(14)
+            .justify(gtk::Justification::Center)
+            .build();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&artwork);
+        content.append(&caption);
+        button.set_child(Some(&content));
+        button.connect_toggled({
+            let state = Rc::clone(state);
+            let row = row.downgrade();
+            move |button| {
+                if button.is_active() {
+                    if let Some(row) = row.upgrade() {
+                        row.set_subtitle(label);
+                    }
+                    state.change(|values| changed(values, value));
+                }
+            }
+        });
+        let card = gtk::FlowBoxChild::builder()
+            .focusable(false)
+            .child(&button)
+            .build();
+        cards.append(&card);
+        options.push(PreviewOption {
+            button,
+            artwork,
+            label,
+        });
+    }
+    group.add(&row);
+    PreviewChoice { row, options }
+}
+
 fn choice(
     state: &Rc<State>,
     group: &adw::PreferencesGroup,
@@ -307,4 +440,37 @@ fn choice(
     });
     group.add(&row);
     row
+}
+
+fn accent_preset_factory() -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_bind(|_, object| {
+        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
+        let Some((name, color)) = PRESETS.get(item.position() as usize).copied() else {
+            item.set_child(None::<&gtk::Widget>);
+            return;
+        };
+        let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / 255.0);
+        let swatch = gtk::DrawingArea::builder()
+            .content_width(14)
+            .content_height(14)
+            .valign(gtk::Align::Center)
+            .build();
+        swatch.set_draw_func(move |_, cr, width, height| {
+            cr.set_source_rgb(red, green, blue);
+            cr.arc(
+                f64::from(width) / 2.0,
+                f64::from(height) / 2.0,
+                6.5,
+                0.0,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        });
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        content.append(&swatch);
+        content.append(&gtk::Label::new(Some(name)));
+        item.set_child(Some(&content));
+    });
+    factory
 }
