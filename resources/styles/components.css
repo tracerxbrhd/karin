@@ -268,6 +268,11 @@ window.karin-mini-popup {
     border-radius: 10px;
     padding: 8px;
 }
+#preferences-personalization .karin-preference-preview {
+    /* Computed colors invalidate the drawing when the system scheme or accent changes. */
+    color: @accent_bg_color;
+    background-color: alpha(@window_bg_color, .01);
+}
 #preferences-personalization button.karin-preference-option:hover {
     background: alpha(@theme_fg_color, .07);
 }
@@ -278,6 +283,9 @@ window.karin-mini-popup {
 }
 .karin-high-contrast #preferences-personalization button.karin-preference-option {
     border-color: @theme_fg_color;
+}
+.karin-high-contrast #preferences-personalization .karin-preference-preview {
+    color: @theme_fg_color;
 }
 .karin-high-contrast #preferences-personalization button.karin-preference-option:checked {
     background: @view_bg_color;

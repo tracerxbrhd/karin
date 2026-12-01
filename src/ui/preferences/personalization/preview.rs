@@ -42,6 +42,7 @@ pub(super) fn artwork(preview: Preview, context: Rc<Cell<Personalization>>) -> g
         .hexpand(true)
         .can_target(false)
         .build();
+    area.add_css_class("karin-preference-preview");
     area.set_draw_func(move |area, cr, width, height| {
         let scale = (f64::from(width) / WIDTH).min(f64::from(height) / HEIGHT);
         cr.translate(
@@ -63,7 +64,9 @@ pub(super) fn artwork(preview: Preview, context: Rc<Cell<Personalization>>) -> g
                 named_color(area, "card_bg_color", current.base).unwrap_or(current.surface);
             current.ink = named_color(area, "window_fg_color", current.base).unwrap_or(current.ink);
         }
-        current.system_accent = named_color(area, "accent_bg_color", current.base).unwrap_or(BLUE);
+        // Use the computed foreground so a system accent change invalidates
+        // the cached drawing on every visible card.
+        current.system_accent = blend_rgba(current.base, area.color());
         let values = context.get();
         let scheme = |destination_dark| {
             let palette = if destination_dark == dark {
@@ -186,10 +189,14 @@ fn accent_for(palette: Palette, mode: AccentMode, custom: AccentColor) -> Color 
 
 #[allow(deprecated)] // Required GTK 4.14 lacks a replacement for named color lookup.
 fn named_color(area: &gtk::DrawingArea, name: &str, background: Color) -> Option<Color> {
-    area.style_context().lookup_color(name).map(|rgba| {
-        let color = [rgba.red(), rgba.green(), rgba.blue()].map(f64::from);
-        mix(background, color, f64::from(rgba.alpha()))
-    })
+    area.style_context()
+        .lookup_color(name)
+        .map(|rgba| blend_rgba(background, rgba))
+}
+
+fn blend_rgba(background: Color, rgba: gtk::gdk::RGBA) -> Color {
+    let color = [rgba.red(), rgba.green(), rgba.blue()].map(f64::from);
+    mix(background, color, f64::from(rgba.alpha()))
 }
 
 #[derive(Clone, Copy)]
