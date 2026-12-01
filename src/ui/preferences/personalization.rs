@@ -4,7 +4,9 @@ use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
 
-use crate::settings::{AccentColor, AccentMode, Personalization, Preferences};
+use crate::settings::{
+    AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, Personalization, Preferences,
+};
 
 use super::State;
 
@@ -29,7 +31,7 @@ pub(super) struct PersonalizationPage {
     pub(super) color: gtk::ColorDialogButton,
     pub(super) presets: adw::ComboRow,
     pub(super) navigation: PreviewChoice,
-    labels: PreviewChoice,
+    pub(super) labels: PreviewChoice,
     info: PreviewChoice,
     footer: PreviewChoice,
     density: PreviewChoice,
@@ -43,7 +45,7 @@ impl PersonalizationPage {
     pub(super) fn new(state: &Rc<State>, styles: &adw::PreferencesGroup) -> Self {
         use crate::settings::{
             Appearance, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-            NavigationPresentation, NowPlayingBackground, NowPlayingLayout, PlayerBarLayout,
+            NowPlayingBackground, PlayerBarLayout,
         };
 
         let page = adw::PreferencesPage::builder()
@@ -226,6 +228,30 @@ impl PersonalizationPage {
         });
         restore.add(&reset);
 
+        let expanded_row = Rc::new(gtk::glib::WeakRef::<adw::ExpanderRow>::new());
+        for choice in [
+            &scheme,
+            &accent,
+            &navigation,
+            &labels,
+            &info,
+            &footer,
+            &density,
+            &background,
+            &now_playing,
+        ] {
+            let expanded_row = Rc::clone(&expanded_row);
+            choice.row.connect_expanded_notify(move |row| {
+                if row.is_expanded() {
+                    let previous = expanded_row.upgrade();
+                    expanded_row.set(Some(row));
+                    if let Some(previous) = previous.filter(|previous| previous != row) {
+                        previous.set_expanded(false);
+                    }
+                }
+            });
+        }
+
         Self {
             page,
             scheme,
@@ -377,7 +403,8 @@ fn preview_choice<T: Copy + 'static>(
             button.set_group(Some(&first.button));
         }
 
-        let artwork = preview::artwork(preview(value), Rc::clone(context));
+        let example = preview(value);
+        let artwork = preview::artwork(example, Rc::clone(context));
         let caption = gtk::Label::builder()
             .label(label)
             .wrap(true)
@@ -385,15 +412,45 @@ fn preview_choice<T: Copy + 'static>(
             .max_width_chars(14)
             .justify(gtk::Justification::Center)
             .build();
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         content.append(&artwork);
         content.append(&caption);
+        let hint = match example {
+            Preview::NavigationPresentation(NavigationPresentation::Auto) => Some("По ширине окна"),
+            Preview::NowPlaying(NowPlayingLayout::Auto) => Some("По размеру окна"),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            let detail = gtk::Label::builder()
+                .label(hint)
+                .wrap(true)
+                .max_width_chars(16)
+                .justify(gtk::Justification::Center)
+                .css_classes(["karin-preference-hint"])
+                .build();
+            content.append(&detail);
+            button.update_property(&[gtk::accessible::Property::Description(hint)]);
+        }
+        let mark = gtk::Image::builder()
+            .icon_name("object-select-symbolic")
+            .pixel_size(16)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .visible(false)
+            .can_target(false)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .css_classes(["karin-preference-selection"])
+            .build();
+        let content = gtk::Overlay::builder().child(&content).build();
+        content.add_overlay(&mark);
         button.set_child(Some(&content));
         button.connect_toggled({
             let state = Rc::clone(state);
             let row = row.downgrade();
             move |button| {
-                if button.is_active() {
+                let active = button.is_active();
+                mark.set_visible(active);
+                if active {
                     if let Some(row) = row.upgrade() {
                         row.set_subtitle(label);
                     }

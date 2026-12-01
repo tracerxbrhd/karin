@@ -1084,7 +1084,6 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert_eq!(rows[2], rows[3]);
     assert!(rows[0] < rows[2], "backgrounds form two balanced rows");
     capture(id, "preferences-background-previews");
-    background.row.set_expanded(false);
 
     let navigation = &view.personalization.navigation;
     let before_navigation = changes.borrow().len();
@@ -1092,6 +1091,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert_eq!(navigation.row.subtitle().as_str(), "Сверху");
     click(&window, id, &navigation.row);
     pump_until(|| navigation.row.is_expanded() && navigation.button(1).is_mapped());
+    assert!(!background.row.is_expanded());
     assert_eq!(changes.borrow().len(), before_navigation);
     let left = navigation.button(1);
     click(&window, id, left);
@@ -1116,6 +1116,27 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
             .navigation_position,
         crate::settings::NavigationPosition::Right
     );
+
+    let labels = &view.personalization.labels;
+    click(&window, id, &labels.row);
+    pump_until(|| labels.row.is_expanded() && labels.button(1).is_mapped());
+    assert!(!navigation.row.is_expanded());
+    assert!(right.is_active());
+    assert!(labels.button(1).grab_focus());
+    pump_until(|| coordinates(&window, labels.button(1).upcast_ref()).is_some());
+    let rows = [0, 1, 2].map(|index| {
+        labels
+            .button(index)
+            .compute_bounds(&labels.row)
+            .unwrap()
+            .y()
+    });
+    assert!(rows.iter().all(|row| *row == rows[0]));
+    capture(id, "preferences-navigation-labels");
+    click(&window, id, &navigation.row);
+    pump_until(|| navigation.row.is_expanded() && right.is_mapped());
+    assert!(!labels.row.is_expanded());
+
     window.set_default_size(420, 720);
     pump_until(|| window.width() <= 444);
     assert!(right.grab_focus());

@@ -266,7 +266,7 @@ window.karin-mini-popup {
     background: @view_bg_color;
     border: 1px solid alpha(@theme_fg_color, .18);
     border-radius: 10px;
-    padding: 8px;
+    padding: 6px 9px 7px;
 }
 #preferences-personalization .karin-preference-preview {
     /* Computed colors invalidate the drawing when the system scheme or accent changes. */
@@ -277,9 +277,15 @@ window.karin-mini-popup {
     background: alpha(@theme_fg_color, .07);
 }
 #preferences-personalization button.karin-preference-option:checked {
-    background: alpha(@accent_bg_color, .12);
+    background: alpha(@accent_bg_color, .09);
     border-color: @accent_color;
-    color: @accent_color;
+}
+#preferences-personalization .karin-preference-selection {
+    color: @theme_fg_color;
+}
+#preferences-personalization .karin-preference-hint {
+    font-size: .82em;
+    opacity: .8;
 }
 .karin-high-contrast #preferences-personalization button.karin-preference-option {
     border-color: @theme_fg_color;
@@ -290,5 +296,4 @@ window.karin-mini-popup {
 .karin-high-contrast #preferences-personalization button.karin-preference-option:checked {
     background: @view_bg_color;
     box-shadow: inset 0 0 0 1px @theme_fg_color;
-    color: @theme_fg_color;
 }
