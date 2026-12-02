@@ -1022,7 +1022,9 @@ fn native_workspace_full_shell_adaptive_pane_selection_navigation_and_cleanup() 
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
     click(&ui.window, id, &this.collection_overview.open_liked);
     pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("library"));
-    for width in [720, crate::ui::NAV_LABELS_MIN_WIDTH, 900] {
+    // Keep distinct configure steps for the exact label threshold and the
+    // earlier 760px layout, even with window-manager decoration rounding.
+    for width in [720, crate::ui::NAV_LABELS_MIN_WIDTH, 760, 900] {
         resize_logical(&ui, width, 650);
         assert_eq!(presentation(), InfoPresentation::Medium);
         assert!(this.info_is_open());
