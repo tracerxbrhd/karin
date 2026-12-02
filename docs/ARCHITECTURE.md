@@ -182,8 +182,9 @@ Each analysis window is timestamped against the playback clock. Wave detects
 rises independently across the low, middle, and high bands. Preferences can
 choose a single band or combine them, with a broadband contribution in the
 combined mode. The animator evaluates attacks only on new audio measurements.
-GTK's frame clock interpolates levels, pulse, and circular contours between
-measurements, holding the previous target briefly across a missed read. Migration
+GTK frame updates interpolate levels, pulse, and circular contours between
+measurements, holding the previous target briefly across a missed read. A
+fallback wakes the backdrop if the frame clock stalls. Migration
 maps the former audio-reactive background selection to Wave. The effects can
 run over the system background or a cover-derived background. The visualizer
 fits the visible player area. Spectrum uses a compact arrangement where there

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A paint-only backdrop for the expanded player.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
@@ -92,6 +96,11 @@ impl AppearanceSignals {
     }
 }
 
+struct AudioMotionSources {
+    frame: gtk::TickCallbackId,
+    fallback: glib::SourceId,
+}
+
 mod imp {
     use super::*;
 
@@ -115,7 +124,7 @@ mod imp {
         pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
         pub(super) playing: Cell<bool>,
         pub(super) audio: RefCell<Option<AudioVisualization>>,
-        pub(super) audio_tick: RefCell<Option<gtk::TickCallbackId>>,
+        pub(super) audio_updates: RefCell<Option<AudioMotionSources>>,
         pub(super) audio_motion: Cell<Motion>,
     }
 
@@ -392,7 +401,7 @@ impl Backdrop {
             self.stop_audio_motion();
             return;
         }
-        if state.audio_tick.borrow().is_some() {
+        if state.audio_updates.borrow().is_some() {
             return;
         }
         let Some(audio) = state.audio.borrow().clone() else {
@@ -400,25 +409,50 @@ impl Backdrop {
         };
         let subscription = audio.subscribe();
         let animator = RefCell::new(Animator::default());
-        let tick = self.add_tick_callback(move |view, clock| {
+        let update = Rc::new(move |view: &Self, now| {
             let state = view.imp();
             let wave_sync = (state.visualization.get() == NowPlayingVisualization::Wave)
                 .then(|| state.wave_sync.get());
-            let motion = animator.borrow_mut().frame(
-                clock.frame_time(),
-                subscription.presented_sample(),
-                wave_sync,
-            );
+            let motion =
+                animator
+                    .borrow_mut()
+                    .frame(now, subscription.presented_sample(), wave_sync);
             view.set_audio_motion(motion);
+        });
+        let last_frame = Rc::new(Cell::new(glib::monotonic_time()));
+        let frame = self.add_tick_callback({
+            let last_frame = Rc::clone(&last_frame);
+            let update = Rc::clone(&update);
+            move |view, _| {
+                let now = glib::monotonic_time();
+                last_frame.set(now);
+                update(view, now);
+                glib::ControlFlow::Continue
+            }
+        });
+        // A compositor can stop the frame clock while a silent backdrop is
+        // waiting for audio. Let fresh measurements wake the drawing again.
+        let weak = self.downgrade();
+        let fallback = glib::timeout_add_local(Duration::from_millis(32), move || {
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = glib::monotonic_time();
+            if now.saturating_sub(last_frame.get()) >= 50_000 {
+                update(&view, now);
+            }
             glib::ControlFlow::Continue
         });
-        state.audio_tick.replace(Some(tick));
+        state
+            .audio_updates
+            .replace(Some(AudioMotionSources { frame, fallback }));
     }
 
     fn stop_audio_motion(&self) {
         let state = self.imp();
-        if let Some(source) = state.audio_tick.take() {
-            source.remove();
+        if let Some(sources) = state.audio_updates.take() {
+            sources.frame.remove();
+            sources.fallback.remove();
         }
         self.set_audio_motion(Motion::default());
     }

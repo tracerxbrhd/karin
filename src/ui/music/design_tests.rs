@@ -3890,7 +3890,16 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     };
     set_visualization(NowPlayingVisualization::Wave);
     if !high_contrast {
-        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0) && background() != still);
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.0)
+                && !backdrop.audio_motion_is_neutral()
+        });
+        settle();
+        assert_ne!(
+            background(),
+            still,
+            "live Wave must paint over the backdrop"
+        );
         capture("personalized-now-playing-wave");
         // Change the decoded signal's amplitude through the existing playback
         // pipeline. A sustained tone should settle after its leading accent.
