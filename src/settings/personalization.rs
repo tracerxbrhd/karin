@@ -69,8 +69,8 @@ pub enum NowPlayingBackground {
 pub enum NowPlayingLayout {
     #[default]
     Auto,
+    #[serde(alias = "horizontal")]
     Vertical,
-    Horizontal,
 }
 
 /// An opaque, bounded sRGB color. The settings file uses #rrggbb, without alpha.

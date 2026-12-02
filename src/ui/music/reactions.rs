@@ -299,15 +299,14 @@ impl Controller {
         let group =
             selection.map(|(generation, id)| Rc::new(ReactionControls::new(generation, id)));
         self.current_reactions.replace(group.clone());
-        let mini = self.mini_reactions_host.upgrade();
-        for host in [
-            &self.widgets.current_like_slot,
-            self.now_playing.reactions_host(),
-        ]
-        .into_iter()
-        .chain(mini.as_ref())
-        {
-            self.render_current_reactions_host(host, group.as_ref());
+        self.render_current_reactions_host(&self.widgets.current_like_slot, group.as_ref(), 44);
+        self.render_current_reactions_host(self.now_playing.reactions_host(), group.as_ref(), 34);
+        if let Some(host) = self.mini_reactions_host.upgrade() {
+            self.render_current_reactions_host(
+                &host,
+                group.as_ref(),
+                crate::ui::mini_player::CONTROL_SIDE,
+            );
         }
     }
 
@@ -322,7 +321,11 @@ impl Controller {
         self.mini_reactions_host.set(host);
         if let Some(host) = host {
             let group = self.current_reactions.borrow().clone();
-            self.render_current_reactions_host(host, group.as_ref());
+            self.render_current_reactions_host(
+                host,
+                group.as_ref(),
+                crate::ui::mini_player::CONTROL_SIDE,
+            );
         }
     }
 
@@ -342,11 +345,12 @@ impl Controller {
         self: &Rc<Self>,
         host: &gtk::Box,
         group: Option<&Rc<ReactionControls>>,
+        control_side: i32,
     ) {
         clear_box(host);
         host.set_visible(group.is_some());
         if let Some(group) = group {
-            host.append(&self.footer_reaction_controls(group));
+            host.append(&self.reaction_controls(group, control_side));
         }
     }
 
@@ -366,7 +370,11 @@ impl Controller {
                 .is_some_and(|current| Rc::ptr_eq(current, group))
     }
 
-    fn footer_reaction_controls(self: &Rc<Self>, widgets: &Rc<ReactionControls>) -> gtk::Box {
+    fn reaction_controls(
+        self: &Rc<Self>,
+        widgets: &Rc<ReactionControls>,
+        control_side: i32,
+    ) -> gtk::Box {
         let container = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         container.set_widget_name("music-current-like-controls");
         container.set_valign(gtk::Align::Center);
@@ -379,7 +387,7 @@ impl Controller {
         ] {
             let button = gtk::Button::new();
             button.set_widget_name(name);
-            button.set_size_request(44, 44);
+            button.set_size_request(control_side, control_side);
             button.set_valign(gtk::Align::Center);
             button.add_css_class("flat");
             let surface = gtk::Overlay::new();

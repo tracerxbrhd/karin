@@ -6,22 +6,28 @@ use crate::{
     music::{
         SearchPlaylist,
         home_recommendations::{
-            DiscoveryChart, DiscoveryChartProgress, DiscoveryRecommendations, HomeRecommendation,
+            DiscoveryChart, DiscoveryChartProgress, DiscoveryMix, DiscoveryMixDestination,
+            DiscoveryRecommendations, HomeRecommendation,
         },
         wave::WaveDiscovery,
     },
     queue::PlaybackOrigin,
 };
 
+mod featured_layout;
 mod scenarios;
 
 const CHART_PREVIEW: usize = 6;
+const TRACK_PREVIEW: usize = 4;
 
 #[derive(Clone, Copy)]
 enum Source {
     Landing,
     Scenarios,
     Chart,
+    Mixes,
+    Tracks,
+    PersonalReleases,
 }
 
 impl Source {
@@ -30,6 +36,9 @@ impl Source {
             Self::Landing => "Не удалось обновить подборки Яндекс Музыки.",
             Self::Scenarios => "Не удалось обновить сценарии «Моей волны».",
             Self::Chart => "Не удалось обновить чарт.",
+            Self::Mixes => "Не удалось обновить миксы.",
+            Self::Tracks => "Не удалось получить треки из ваших подборок.",
+            Self::PersonalReleases => "Не удалось обновить ваши новые релизы.",
         }
     }
 }
@@ -38,6 +47,8 @@ enum Feed {
     Landing(DiscoveryRecommendations),
     Scenarios(WaveDiscovery),
     Chart(DiscoveryChart),
+    Mixes(Vec<DiscoveryMix>),
+    PersonalReleases(Vec<HomeRecommendation>),
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -95,18 +106,7 @@ impl Shelf {
                         .map_or_else(|| "Плейлист".into(), track_count_text),
                 ),
             };
-            let tile = catalog_layout::catalog_tile(
-                this.artwork.as_ref(),
-                item.cover(),
-                title,
-                &subtitle,
-                catalog_layout::CatalogTileStyle::Discovery,
-            );
-            tile.set_widget_name("music-discovery-cover-card");
-            tile.add_css_class("music-discovery-cover-card");
-            tile.update_property(&[gtk::accessible::Property::Label(&format!(
-                "{action}: {title}"
-            ))]);
+            let tile = discovery_tile(this, item.cover(), title, &subtitle, action);
             connect_card(this, generation, &tile, move |this| match &item {
                 HomeRecommendation::Album { id, .. } => this.open_album(id.clone()),
                 HomeRecommendation::Playlist(playlist) => {
@@ -118,10 +118,106 @@ impl Shelf {
         self.widget.set_visible(!cards.is_empty());
     }
 
+    fn render_mixes(&self, this: &Rc<Controller>, generation: u64, mixes: &[DiscoveryMix]) {
+        self.rail.set_cards(mixes.len(), |index| {
+            let mix = &mixes[index];
+            let tile = discovery_tile(this, Some(&mix.cover), &mix.title, "", "Открыть миксы");
+            let title = mix.title.clone();
+            let destination = mix.destination.clone();
+            connect_card(this, generation, &tile, move |this| {
+                this.remember_detail();
+                this.open_discovery_mix(title.clone(), destination.clone());
+            });
+            tile
+        });
+        self.widget.set_visible(!mixes.is_empty());
+    }
+
     fn clear(&self) {
         self.rail.set_cards(0, |_| unreachable!());
         self.widget.set_visible(false);
     }
+}
+
+fn discovery_tile(
+    this: &Controller,
+    cover: Option<&CoverArt>,
+    title: &str,
+    subtitle: &str,
+    action: &str,
+) -> gtk::Button {
+    let tile = catalog_layout::catalog_tile(
+        this.artwork.as_ref(),
+        cover,
+        title,
+        subtitle,
+        catalog_layout::CatalogTileStyle::Discovery,
+    );
+    tile.set_widget_name("music-discovery-cover-card");
+    tile.add_css_class("music-discovery-cover-card");
+    tile.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{action}: {title}"
+    ))]);
+    tile
+}
+
+struct TrackShelf {
+    widget: gtk::Box,
+    rows: gtk::ListBox,
+}
+
+impl TrackShelf {
+    const TITLE: &str = "Треки из ваших подборок";
+
+    fn new() -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        widget.set_widget_name("music-discovery-tracks");
+        widget.set_visible(false);
+        widget.set_hexpand(true);
+        let rows = list();
+        widget.append(&heading(Self::TITLE, "title-3", 2));
+        widget.append(&rows);
+        Self { widget, rows }
+    }
+
+    fn clear(&self) {
+        clear_list(&self.rows);
+        self.widget.set_visible(false);
+    }
+
+    fn render(&self, this: &Rc<Controller>, tracks: Vec<Track>) {
+        self.clear();
+        let Ok(context) = PlaybackContext::new(ContextKind::Queue, None, tracks.clone(), 0, false)
+        else {
+            return;
+        };
+        let context = context.with_display_name(Some(Arc::from(Self::TITLE)));
+        for (index, track) in tracks.into_iter().take(TRACK_PREVIEW).enumerate() {
+            let selected = context.with_current_index(index);
+            this.track_row_source(&self.rows, track, Rc::new(move || selected.clone()));
+        }
+        self.widget.set_visible(true);
+    }
+}
+
+fn featured_shelves(personal: &Shelf, tracks: &TrackShelf) -> gtk::Box {
+    let shelves = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    shelves.set_layout_manager(Some(glib::Object::new::<featured_layout::FeaturedLayout>()));
+    shelves.set_visible(false);
+    shelves.append(&personal.widget);
+    shelves.append(&tracks.widget);
+    for child in [&personal.widget, &tracks.widget] {
+        let shelves = shelves.downgrade();
+        child.connect_visible_notify(move |_| {
+            if let Some(shelves) = shelves.upgrade() {
+                shelves.set_visible(
+                    std::iter::successors(shelves.first_child(), WidgetExt::next_sibling)
+                        .any(|child| child.get_visible()),
+                );
+            }
+        });
+    }
+    shelves
 }
 
 struct Chart {
@@ -253,7 +349,11 @@ pub(super) struct Discovery {
     trends_tab: gtk::ToggleButton,
     sections: gtk::Stack,
     personal: Shelf,
+    tracks: TrackShelf,
+    mixes: Shelf,
+    detail_scenarios: RefCell<Option<scenarios::Scenarios>>,
     releases: Shelf,
+    personal_releases: Shelf,
     editorial: Shelf,
     scenarios: scenarios::Scenarios,
     chart: Chart,
@@ -261,7 +361,7 @@ pub(super) struct Discovery {
     status: gtk::Label,
     spinner: gtk::Spinner,
     retry: gtk::Button,
-    loads: [Cell<Load>; 3],
+    loads: [Cell<Load>; 6],
     serial: Cell<u64>,
 }
 
@@ -290,12 +390,18 @@ impl Discovery {
         let personal_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
         let trends_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
         let personal = Shelf::new("music-discovery-personal", "Подборки для вас");
+        let tracks = TrackShelf::new();
+        let mixes = Shelf::new("music-discovery-mixes", "Миксы");
         let releases = Shelf::new("music-discovery-releases", "Новые релизы");
+        let personal_releases =
+            Shelf::new("music-discovery-personal-releases", "Новые релизы для вас");
         let editorial = Shelf::new("music-discovery-editorial", "Подборки Яндекс Музыки");
         let scenarios = scenarios::Scenarios::new();
         let chart = Chart::new();
-        personal_page.append(&personal.widget);
+        personal_page.append(&featured_shelves(&personal, &tracks));
         personal_page.append(&scenarios.widget);
+        personal_page.append(&personal_releases.widget);
+        trends_page.append(&mixes.widget);
         trends_page.append(&releases.widget);
         trends_page.append(&chart.widget);
         trends_page.append(&editorial.widget);
@@ -323,7 +429,11 @@ impl Discovery {
             trends_tab,
             sections,
             personal,
+            tracks,
+            mixes,
+            detail_scenarios: RefCell::default(),
             releases,
+            personal_releases,
             editorial,
             scenarios,
             chart,
@@ -373,10 +483,18 @@ impl Discovery {
         for load in &self.loads {
             load.set(Load::Idle);
         }
-        for shelf in [&self.personal, &self.releases, &self.editorial] {
+        for shelf in [
+            &self.personal,
+            &self.personal_releases,
+            &self.mixes,
+            &self.releases,
+            &self.editorial,
+        ] {
             shelf.clear();
         }
+        self.detail_scenarios.take();
         self.scenarios.clear();
+        self.tracks.clear();
         self.chart.clear();
         self.feedback.set_visible(false);
         self.spinner.stop();
@@ -385,15 +503,28 @@ impl Discovery {
 
     pub(super) fn update_wave(&self, this: &Controller) {
         self.scenarios.update_active(this);
+        if let Some(detail) = self.detail_scenarios.borrow().as_ref()
+            && detail.widget.is_mapped()
+        {
+            detail.update_active(this);
+        }
     }
 
-    fn visible_sources(&self) -> [Source; 2] {
-        let extra = if self.trends_tab.is_active() {
-            Source::Chart
+    pub(super) fn clear_detail(&self) {
+        self.detail_scenarios.take();
+    }
+
+    fn visible_sources(&self) -> &'static [Source] {
+        if self.trends_tab.is_active() {
+            &[Source::Landing, Source::Mixes, Source::Chart]
         } else {
-            Source::Scenarios
-        };
-        [Source::Landing, extra]
+            &[
+                Source::Landing,
+                Source::Tracks,
+                Source::Scenarios,
+                Source::PersonalReleases,
+            ]
+        }
     }
 
     fn state(&self, source: Source) -> &Cell<Load> {
@@ -402,7 +533,8 @@ impl Discovery {
 
     pub(super) fn loading(&self) -> bool {
         self.visible_sources()
-            .into_iter()
+            .iter()
+            .copied()
             .any(|source| matches!(self.state(source).get(), Load::Loading(_)))
     }
 
@@ -423,7 +555,10 @@ impl Discovery {
         let Some(service) = this.service.clone() else {
             return;
         };
-        for source in self.visible_sources() {
+        for &source in self.visible_sources() {
+            if matches!(source, Source::Tracks) {
+                continue; // Track samples depend on the personal landing result.
+            }
             let state = self.state(source);
             if matches!(state.get(), Load::Loading(_)) || (!refresh && state.get() != Load::Idle) {
                 continue;
@@ -431,7 +566,8 @@ impl Discovery {
             let serial = self.serial.get().wrapping_add(1);
             self.serial.set(serial);
             state.set(Load::Loading(serial));
-            let (service, token) = (service.clone(), token.clone());
+            let request = (service.clone(), token.clone());
+            let (service, token) = request.clone();
             let weak = Rc::downgrade(this);
             glib::spawn_future_local(async move {
                 let result = gio::spawn_blocking(move || match source {
@@ -440,6 +576,11 @@ impl Discovery {
                         service.personal_wave_discovery(&token).map(Feed::Scenarios)
                     }
                     Source::Chart => service.discovery_chart(&token).map(Feed::Chart),
+                    Source::Mixes => service.discovery_mixes(&token).map(Feed::Mixes),
+                    Source::PersonalReleases => service
+                        .discovery_personal_releases(&token)
+                        .map(Feed::PersonalReleases),
+                    Source::Tracks => unreachable!("tracks are loaded from landing"),
                 })
                 .await;
                 let Some(this) = weak
@@ -465,9 +606,27 @@ impl Discovery {
                         discovery
                             .editorial
                             .render(&this, generation, &data.editorial);
+                        if data.tracks.is_empty() && !data.personal.is_empty() {
+                            discovery.load_tracks(
+                                &this,
+                                generation,
+                                serial,
+                                request,
+                                data.personal,
+                            );
+                        } else {
+                            discovery.state(Source::Tracks).set(Load::Ready);
+                            discovery.tracks.render(&this, data.tracks);
+                        }
                     }
                     Ok(Ok(Feed::Scenarios(data))) => discovery.scenarios.render(&this, &data),
                     Ok(Ok(Feed::Chart(chart))) => discovery.chart.render(&this, chart),
+                    Ok(Ok(Feed::PersonalReleases(releases))) => discovery
+                        .personal_releases
+                        .render(&this, generation, &releases),
+                    Ok(Ok(Feed::Mixes(mixes))) => {
+                        discovery.mixes.render_mixes(&this, generation, &mixes)
+                    }
                     _ => {}
                 }
                 discovery.render_feedback();
@@ -478,11 +637,47 @@ impl Discovery {
         this.render_catalog_refresh();
     }
 
+    fn load_tracks(
+        &self,
+        this: &Rc<Controller>,
+        generation: u64,
+        serial: u64,
+        (service, token): (MusicService, AccessToken),
+        playlists: Vec<HomeRecommendation>,
+    ) {
+        self.state(Source::Tracks).set(Load::Loading(serial));
+        let weak = Rc::downgrade(this);
+        glib::spawn_future_local(async move {
+            let result =
+                gio::spawn_blocking(move || service.discovery_tracks(&token, &playlists)).await;
+            let Some(this) = weak
+                .upgrade()
+                .filter(|this| active_account(this, Some(generation)))
+            else {
+                return;
+            };
+            let discovery = &this.widgets.discovery;
+            let state = discovery.state(Source::Tracks);
+            if state.get() != Load::Loading(serial) {
+                return;
+            }
+            if let Ok(Ok(tracks)) = result {
+                state.set(Load::Ready);
+                discovery.tracks.render(&this, tracks);
+            } else {
+                state.set(Load::Failed);
+            }
+            discovery.render_feedback();
+            this.render_catalog_refresh();
+        });
+    }
+
     fn render_feedback(&self) {
         let loading = self.loading();
         let errors: Vec<_> = self
             .visible_sources()
-            .into_iter()
+            .iter()
+            .copied()
             .filter_map(|source| match self.state(source).get() {
                 Load::Failed => Some(source.error()),
                 Load::Partial => Some("Часть сценариев «Моей волны» недоступна."),
@@ -511,6 +706,102 @@ impl Discovery {
         self.spinner.set_visible(loading);
         self.retry.set_visible(!loading && !errors.is_empty());
         self.feedback.set_visible(!status.is_empty());
+    }
+}
+
+enum MixContent {
+    Playlists(Vec<HomeRecommendation>),
+    Scenarios(scenarios::Category, WaveDiscovery),
+}
+
+impl Controller {
+    fn open_discovery_mix(self: &Rc<Self>, title: String, destination: DiscoveryMixDestination) {
+        self.detail_loading(&title, "");
+        let (refresh_title, refresh_destination) = (title.clone(), destination.clone());
+        self.detail_refresh.replace(Some(Rc::new(move |this, _| {
+            this.open_discovery_mix(refresh_title.clone(), refresh_destination.clone());
+        })));
+        let retry = destination.clone();
+        self.run_catalog(
+            Operation::Detail,
+            None,
+            true,
+            move |service, token, _, _| {
+                use DiscoveryMixDestination::*;
+                use scenarios::Category;
+                let content = match &destination {
+                    Tag(tag) => {
+                        MixContent::Playlists(service.discovery_mix_playlists(&token, tag)?)
+                    }
+                    Genre | Mood | Activity | Epoch => {
+                        let category = match destination {
+                            Genre => Category::Genre,
+                            Mood => Category::Mood,
+                            Activity => Category::Activity,
+                            Epoch => Category::Epoch,
+                            Tag(_) => unreachable!(),
+                        };
+                        MixContent::Scenarios(category, service.personal_wave_discovery(&token)?)
+                    }
+                };
+                Ok(catalog_view::network(content))
+            },
+            move |this, result| match result {
+                Ok(content) => this.render_discovery_mix(&title, content),
+                Err(error) => this.detail_error(error, move |this| {
+                    this.open_discovery_mix(title.clone(), retry.clone());
+                }),
+            },
+        );
+    }
+
+    fn render_discovery_mix(self: &Rc<Self>, title: &str, content: MixContent) {
+        self.detail_header(title, "");
+        let generation = self.model.borrow().generation;
+        let visible = match content {
+            MixContent::Playlists(cards) => {
+                let grid = catalog_layout::tile_grid();
+                for card in cards {
+                    if let HomeRecommendation::Playlist(playlist) = card {
+                        let subtitle = playlist
+                            .track_count
+                            .map(track_count_text)
+                            .unwrap_or_default();
+                        let tile = discovery_tile(
+                            self,
+                            playlist.cover.as_ref(),
+                            &playlist.title,
+                            &subtitle,
+                            "Открыть плейлист",
+                        );
+                        connect_card(self, generation, &tile, move |this| {
+                            this.open_search_playlist(playlist.clone(), 0);
+                        });
+                        catalog_layout::append_tile(&grid, &tile);
+                    }
+                }
+                let visible = grid.first_child().is_some();
+                self.widgets.detail.append(&grid);
+                visible
+            }
+            MixContent::Scenarios(category, data) => {
+                let section = scenarios::Scenarios::for_category(category);
+                section.render(self, &data);
+                let visible = section.widget.is_visible();
+                self.widgets.detail.append(&section.widget);
+                self.widgets
+                    .discovery
+                    .detail_scenarios
+                    .replace(Some(section));
+                visible
+            }
+        };
+        if !visible {
+            self.widgets
+                .detail
+                .append(&text("Здесь пока нет подборок.", "dim-label"));
+        }
+        self.widgets.status.set_title("Миксы Яндекс Музыки");
     }
 }
 

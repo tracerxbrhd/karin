@@ -543,7 +543,7 @@ fn native_global_search_measured_slot_and_motion() {
     // A wider translation applied while open must resize the field and stay
     // available to GTK measurement while the buttons are hidden.
     let liked = &this.widgets.nav_liked;
-    let liked_label = &this.widgets.nav_labels[1];
+    let liked_label = &this.widgets.nav_labels[2];
     let original = liked_label.label();
     let before = liked.parent().unwrap().width();
     input(&["key", "--clearmodifiers", "ctrl+f"]);

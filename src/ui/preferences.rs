@@ -126,8 +126,8 @@ impl PreferencesView {
         let dialog = adw::PreferencesDialog::builder()
             .title("Настройки")
             .search_enabled(false)
-            .content_width(820)
-            .content_height(700)
+            .content_width(1020)
+            .content_height(840)
             .build();
         dialog.set_widget_name("karin-preferences");
         let page = adw::PreferencesPage::builder()

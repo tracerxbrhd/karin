@@ -12,6 +12,8 @@ use gtk::{gdk, glib};
 
 use super::music::{MiniCommand, MiniSnapshot, mini_time, repeat_button, set_order_presentation};
 
+pub(in crate::ui) const CONTROL_SIDE: i32 = 32;
+
 pub(super) enum Action {
     Playback(MiniCommand),
     OpenMain,
@@ -85,13 +87,13 @@ impl MiniPlayer {
         toolbar.add_top_bar(&header);
         window.set_content(Some(&toolbar));
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         content.add_css_class("karin-font-primary");
-        super::margins(&content, 14);
-        let track = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        super::margins(&content, 10);
+        let track = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let cover = gtk::Overlay::builder()
-            .width_request(56)
-            .height_request(56)
+            .width_request(48)
+            .height_request(48)
             .valign(gtk::Align::Center)
             .overflow(gtk::Overflow::Hidden)
             .build();
@@ -130,13 +132,14 @@ impl MiniPlayer {
         timeline.append(&time);
         content.append(&timeline);
 
-        let transport = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let transport = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        transport.set_widget_name("karin-mini-controls");
         transport.add_css_class("music-transport");
         transport.set_halign(gtk::Align::Center);
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_widget_name("karin-mini-shuffle");
         shuffle.set_icon_name("karin-arrows-shuffle-symbolic");
-        shuffle.set_size_request(38, 38);
+        shuffle.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
         shuffle.set_valign(gtk::Align::Center);
         shuffle.add_css_class("flat");
         let previous = transport_button(
@@ -146,7 +149,7 @@ impl MiniPlayer {
         );
         let play = gtk::Button::new();
         play.set_widget_name("karin-mini-play");
-        play.set_size_request(44, 44);
+        play.set_size_request(40, 40);
         play.set_valign(gtk::Align::Center);
         play.add_css_class("circular");
         play.add_css_class("suggested-action");
@@ -172,7 +175,7 @@ impl MiniPlayer {
         );
         let repeat = repeat_button();
         repeat.set_widget_name("karin-mini-repeat");
-        repeat.set_size_request(38, 38);
+        repeat.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
         repeat.set_valign(gtk::Align::Center);
         repeat.add_css_class("flat");
         transport.append(&shuffle);
@@ -180,18 +183,19 @@ impl MiniPlayer {
         transport.append(&play);
         transport.append(&next);
         transport.append(&repeat);
-        content.append(&transport);
-
-        let extra = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         reactions_slot.set_widget_name("karin-mini-reactions");
+        reactions_slot.set_valign(gtk::Align::Center);
         reactions_slot.set_visible(false);
-        extra.append(&reactions_slot);
+        transport.append(&reactions_slot);
         let volume_control = super::volume_readout::control("karin-mini-volume", 0.0);
+        volume_control
+            .menu
+            .set_size_request(CONTROL_SIDE, CONTROL_SIDE);
+        volume_control.widget.set_valign(gtk::Align::Center);
         let volume = volume_control.scale;
-        extra.set_halign(gtk::Align::Center);
-        extra.append(&volume_control.widget);
-        content.append(&extra);
+        transport.append(&volume_control.widget);
+        content.append(&transport);
         toolbar.set_content(Some(&content));
 
         for (button, command) in [
@@ -407,7 +411,7 @@ fn describe(widget: &impl IsA<gtk::Widget>, label: &str) {
 fn transport_button(name: &str, icon: &str, label: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.set_widget_name(name);
-    button.set_size_request(38, 38);
+    button.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
     button.set_valign(gtk::Align::Center);
     button.add_css_class("flat");
     describe(&button, label);

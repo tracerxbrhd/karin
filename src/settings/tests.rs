@@ -58,7 +58,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
             player_bar_layout: PlayerBarLayout::Compact,
             interface_density: InterfaceDensity::Compact,
             now_playing_background: NowPlayingBackground::Atmosphere,
-            now_playing_layout: NowPlayingLayout::Horizontal,
+            now_playing_layout: NowPlayingLayout::Vertical,
         },
         appearance: Appearance::Dark,
         remember_login: false,
@@ -938,7 +938,7 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
         "interface_density": null,
         "info_panel_position": "left",
         "now_playing_background": {"name": "bad format"},
-        "now_playing_layout": "vertical",
+        "now_playing_layout": "horizontal",
         "future_field": "ignored"
     });
     fixture.replace(&serde_json::to_vec(&wire).unwrap());
@@ -947,6 +947,12 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
     assert_eq!(loaded.preferences, expected);
     store.save(&loaded.preferences).unwrap();
     assert_eq!(store.load().unwrap().preferences, expected);
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    assert_eq!(
+        migrated["preferences"]["personalization"]["now_playing_layout"],
+        "vertical"
+    );
 
     wire["preferences"]["personalization"] = serde_json::json!(42);
     fixture.replace(&serde_json::to_vec(&wire).unwrap());

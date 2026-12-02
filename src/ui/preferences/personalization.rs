@@ -27,9 +27,9 @@ pub(super) struct PersonalizationPage {
     pub(super) page: adw::PreferencesPage,
     pub(super) scheme: PreviewChoice,
     pub(super) accent: PreviewChoice,
-    pub(super) color_row: adw::ActionRow,
+    pub(super) color_row: gtk::Box,
     pub(super) color: gtk::ColorDialogButton,
-    pub(super) presets: adw::ComboRow,
+    preset_buttons: Vec<gtk::ToggleButton>,
     pub(super) navigation: PreviewChoice,
     pub(super) labels: PreviewChoice,
     info: PreviewChoice,
@@ -84,10 +84,14 @@ impl PersonalizationPage {
             Preview::Accent,
             |values, selected| values.personalization.accent_mode = selected,
         );
-        let color_row = adw::ActionRow::builder()
-            .title("Свой акцент")
-            .use_markup(false)
+        let color_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        color_row.add_css_class("karin-preference-choice");
+        let custom_title = gtk::Label::builder()
+            .label("Свой акцент")
+            .xalign(0.0)
+            .css_classes(["heading"])
             .build();
+        color_row.append(&custom_title);
         color_row.set_widget_name("preferences-custom-accent-row");
         let color = gtk::ColorDialogButton::new(Some(
             gtk::ColorDialog::builder()
@@ -112,17 +116,36 @@ impl PersonalizationPage {
                 state.change(|values| values.personalization.custom_accent = value);
             }
         });
-        color_row.add_suffix(&color);
-        appearance.add(&color_row);
-        let presets = choice(
-            state,
-            &appearance,
-            "accent-preset",
-            "Готовые цвета",
-            &PRESETS.map(|(name, _)| name),
-            |values, selected| values.personalization.custom_accent = PRESETS[selected].1,
+        let mut preset_buttons = Vec::new();
+        for (index, (name, value)) in PRESETS.into_iter().enumerate() {
+            let button = accent_preset(state, index, name, value);
+            button.set_group(preset_buttons.first());
+            preset_buttons.push(button);
+        }
+        // Let the row wrap the direct color choices on smaller settings surfaces.
+        let colors = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(PRESETS.len() as u32 + 1)
+            .halign(gtk::Align::Start)
+            .column_spacing(3)
+            .row_spacing(3)
+            .build();
+        for button in &preset_buttons {
+            colors.append(
+                &gtk::FlowBoxChild::builder()
+                    .focusable(false)
+                    .child(button)
+                    .build(),
+            );
+        }
+        colors.append(
+            &gtk::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&color)
+                .build(),
         );
-        presets.set_factory(Some(&accent_preset_factory()));
+        color_row.append(&colors);
+        appearance.add(&color_row);
         page.add(styles);
 
         let layout = group(&page, "Компоновка");
@@ -208,11 +231,10 @@ impl PersonalizationPage {
             state,
             &preview_context,
             &player,
-            ("now-playing-layout", "Компоновка"),
+            ("now-playing-layout", "Размещение разделов"),
             &[
                 ("Автоматически", NowPlayingLayout::Auto),
-                ("Вертикальная", NowPlayingLayout::Vertical),
-                ("Горизонтальная", NowPlayingLayout::Horizontal),
+                ("Один раздел", NowPlayingLayout::Vertical),
             ],
             Preview::NowPlaying,
             |values, selected| values.personalization.now_playing_layout = selected,
@@ -228,37 +250,13 @@ impl PersonalizationPage {
         });
         restore.add(&reset);
 
-        let expanded_row = Rc::new(gtk::glib::WeakRef::<adw::ExpanderRow>::new());
-        for choice in [
-            &scheme,
-            &accent,
-            &navigation,
-            &labels,
-            &info,
-            &footer,
-            &density,
-            &background,
-            &now_playing,
-        ] {
-            let expanded_row = Rc::clone(&expanded_row);
-            choice.row.connect_expanded_notify(move |row| {
-                if row.is_expanded() {
-                    let previous = expanded_row.upgrade();
-                    expanded_row.set(Some(row));
-                    if let Some(previous) = previous.filter(|previous| previous != row) {
-                        previous.set_expanded(false);
-                    }
-                }
-            });
-        }
-
         Self {
             page,
             scheme,
             accent,
             color_row,
             color,
-            presets,
+            preset_buttons,
             navigation,
             labels,
             info,
@@ -296,14 +294,9 @@ impl PersonalizationPage {
         let custom = design.accent_mode == AccentMode::Custom;
         self.color_row.set_visible(custom);
         self.color_row.set_sensitive(ready);
-        self.presets.set_visible(custom);
-        self.presets.set_sensitive(ready);
-        self.presets.set_selected(
-            PRESETS
-                .iter()
-                .position(|&(_, color)| color == design.custom_accent)
-                .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32),
-        );
+        for (button, (_, color)) in self.preset_buttons.iter().zip(PRESETS) {
+            button.set_active(color == design.custom_accent);
+        }
         let [red, green, blue] = design
             .custom_accent
             .channels()
@@ -314,6 +307,10 @@ impl PersonalizationPage {
         reset.reset_appearance();
         self.reset.set_sensitive(ready && reset != *values);
     }
+    #[cfg(test)]
+    pub(super) fn preset(&self, index: usize) -> &gtk::ToggleButton {
+        &self.preset_buttons[index]
+    }
 }
 
 fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
@@ -323,21 +320,18 @@ fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
 }
 
 pub(super) struct PreviewChoice {
-    pub(super) row: adw::ExpanderRow,
+    pub(super) row: gtk::Box,
     options: Vec<PreviewOption>,
 }
 
 struct PreviewOption {
     button: gtk::ToggleButton,
     artwork: gtk::DrawingArea,
-    label: &'static str,
 }
 
 impl PreviewChoice {
     pub(super) fn set_selected(&self, selected: u32) {
-        let option = &self.options[selected as usize];
-        option.button.set_active(true);
-        self.row.set_subtitle(option.label);
+        self.options[selected as usize].button.set_active(true);
     }
 
     #[cfg(test)]
@@ -363,35 +357,25 @@ fn preview_choice<T: Copy + 'static>(
     preview: fn(T) -> Preview,
     changed: fn(&mut Preferences, T),
 ) -> PreviewChoice {
-    let row = adw::ExpanderRow::builder()
-        .title(title)
-        .use_markup(false)
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    row.add_css_class("karin-preference-choice");
+    let title_label = gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["heading"])
         .build();
+    row.append(&title_label);
     let name = format!("preferences-{name}");
     row.set_widget_name(&name);
-    let columns = if choices.len() == 4 {
-        2
-    } else {
-        choices.len() as u32
-    };
     let cards = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .homogeneous(true)
-        .max_children_per_line(columns)
-        .column_spacing(8)
-        .row_spacing(8)
-        .margin_top(8)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
+        .max_children_per_line(choices.len() as u32)
+        .column_spacing(6)
+        .row_spacing(6)
         .build();
-    let container = gtk::ListBoxRow::builder()
-        .activatable(false)
-        .selectable(false)
-        .focusable(false)
-        .child(&cards)
-        .build();
-    row.add_row(&container);
+    row.append(&cards);
 
     let mut options = Vec::<PreviewOption>::with_capacity(choices.len());
     for (index, &(label, value)) in choices.iter().enumerate() {
@@ -409,26 +393,21 @@ fn preview_choice<T: Copy + 'static>(
             .label(label)
             .wrap(true)
             .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(14)
+            .max_width_chars(if choices.len() == 4 { 11 } else { 14 })
+            .height_request(if choices.len() == 4 { 32 } else { -1 })
             .justify(gtk::Justification::Center)
             .build();
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
         content.append(&artwork);
         content.append(&caption);
         let hint = match example {
             Preview::NavigationPresentation(NavigationPresentation::Auto) => Some("По ширине окна"),
-            Preview::NowPlaying(NowPlayingLayout::Auto) => Some("По размеру окна"),
+            Preview::NowPlaying(NowPlayingLayout::Auto) => Some("Боковая панель в широком окне"),
+            Preview::NowPlaying(NowPlayingLayout::Vertical) => Some("Текущий раздел на всю ширину"),
             _ => None,
         };
         if let Some(hint) = hint {
-            let detail = gtk::Label::builder()
-                .label(hint)
-                .wrap(true)
-                .max_width_chars(16)
-                .justify(gtk::Justification::Center)
-                .css_classes(["karin-preference-hint"])
-                .build();
-            content.append(&detail);
+            button.set_tooltip_text(Some(hint));
             button.update_property(&[gtk::accessible::Property::Description(hint)]);
         }
         let mark = gtk::Image::builder()
@@ -446,14 +425,10 @@ fn preview_choice<T: Copy + 'static>(
         button.set_child(Some(&content));
         button.connect_toggled({
             let state = Rc::clone(state);
-            let row = row.downgrade();
             move |button| {
                 let active = button.is_active();
                 mark.set_visible(active);
                 if active {
-                    if let Some(row) = row.upgrade() {
-                        row.set_subtitle(label);
-                    }
                     state.change(|values| changed(values, value));
                 }
             }
@@ -463,71 +438,51 @@ fn preview_choice<T: Copy + 'static>(
             .child(&button)
             .build();
         cards.append(&card);
-        options.push(PreviewOption {
-            button,
-            artwork,
-            label,
-        });
+        options.push(PreviewOption { button, artwork });
     }
     group.add(&row);
     PreviewChoice { row, options }
 }
 
-fn choice(
+fn accent_preset(
     state: &Rc<State>,
-    group: &adw::PreferencesGroup,
-    name: &str,
-    title: &str,
-    labels: &[&str],
-    changed: fn(&mut Preferences, usize),
-) -> adw::ComboRow {
-    let row = adw::ComboRow::builder()
-        .title(title)
-        .model(&gtk::StringList::new(labels))
-        .use_markup(false)
+    index: usize,
+    name: &'static str,
+    color: AccentColor,
+) -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::new();
+    button.set_widget_name(&format!("preferences-accent-preset-{index}"));
+    button.add_css_class("karin-preference-swatch");
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+    let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / 255.0);
+    let swatch = gtk::DrawingArea::builder()
+        .content_width(18)
+        .content_height(18)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .can_target(false)
         .build();
-    row.set_widget_name(&format!("preferences-{name}"));
-    let state = Rc::clone(state);
-    let count = labels.len();
-    row.connect_selected_notify(move |row| {
-        let selected = row.selected() as usize;
-        if selected < count {
-            state.change(|values| changed(values, selected));
+    swatch.set_draw_func(move |_, cr, width, height| {
+        cr.set_source_rgb(red, green, blue);
+        cr.arc(
+            f64::from(width) / 2.0,
+            f64::from(height) / 2.0,
+            7.5,
+            0.0,
+            std::f64::consts::TAU,
+        );
+        let _ = cr.fill();
+    });
+    button.set_child(Some(&swatch));
+    button.connect_toggled({
+        let state = Rc::clone(state);
+        move |button| {
+            if button.is_active() {
+                state.change(|values| values.personalization.custom_accent = color);
+            }
         }
     });
-    group.add(&row);
-    row
-}
-
-fn accent_preset_factory() -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_bind(|_, object| {
-        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
-        let Some((name, color)) = PRESETS.get(item.position() as usize).copied() else {
-            item.set_child(None::<&gtk::Widget>);
-            return;
-        };
-        let [red, green, blue] = color.channels().map(|channel| f64::from(channel) / 255.0);
-        let swatch = gtk::DrawingArea::builder()
-            .content_width(14)
-            .content_height(14)
-            .valign(gtk::Align::Center)
-            .build();
-        swatch.set_draw_func(move |_, cr, width, height| {
-            cr.set_source_rgb(red, green, blue);
-            cr.arc(
-                f64::from(width) / 2.0,
-                f64::from(height) / 2.0,
-                6.5,
-                0.0,
-                std::f64::consts::TAU,
-            );
-            let _ = cr.fill();
-        });
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        content.append(&swatch);
-        content.append(&gtk::Label::new(Some(name)));
-        item.set_child(Some(&content));
-    });
-    factory
+    button
 }

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A paint-only backdrop for the expanded player.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    f32::consts::TAU,
+    time::Duration,
+};
 
 use adw::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
@@ -12,6 +16,8 @@ use crate::{
 };
 
 const TRANSITION_MS: u32 = 420;
+const DRIFT_INTERVAL: Duration = Duration::from_millis(50);
+const DRIFT_FRAMES: u16 = 360;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tint {
@@ -21,16 +27,12 @@ struct Tint {
 
 impl Tint {
     fn new(color: AccentColor, opacity: f32, dark: bool) -> Self {
-        let color = color.channels().map(|channel| {
-            let channel = f32::from(channel) / 255.0;
-            // Keep highlights close to a dark surface and dark artwork close
-            // to a light surface so labels can keep the same native colors.
-            if dark {
-                0.065 + channel * 0.34
-            } else {
-                0.73 + channel * 0.27
-            }
-        });
+        // A single affine transform per theme preserves hue. The opacity of
+        // each gradient keeps these colors away from the text contrast limit.
+        let (base, strength) = if dark { (0.07, 0.63) } else { (0.67, 0.33) };
+        let color = color
+            .channels()
+            .map(|channel| base + f32::from(channel) / 255.0 * strength);
         Self { color, opacity }
     }
 
@@ -123,6 +125,10 @@ mod imp {
         pub(super) target: Cell<Paint>,
         pub(super) animation: RefCell<Option<adw::TimedAnimation>>,
         pub(super) signals: RefCell<Option<AppearanceSignals>>,
+        pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
+        pub(super) playing: Cell<bool>,
+        pub(super) drift: RefCell<Option<glib::SourceId>>,
+        pub(super) phase: Cell<u16>,
     }
 
     #[glib::object_subclass]
@@ -134,7 +140,8 @@ mod imp {
 
     impl ObjectImpl for Backdrop {
         fn dispose(&self) {
-            self.obj().stop();
+            self.obj().stop_transition();
+            self.obj().unwatch_window();
             if let Some(signals) = self.signals.take() {
                 signals.disconnect();
             }
@@ -148,7 +155,8 @@ mod imp {
         }
 
         fn unroot(&self) {
-            self.obj().stop();
+            self.obj().stop_transition();
+            self.obj().unwatch_window();
             if let Some(signals) = self.signals.take() {
                 signals.disconnect();
             }
@@ -157,11 +165,13 @@ mod imp {
 
         fn map(&self) {
             self.parent_map();
+            self.obj().watch_window();
             self.obj().refresh(false);
         }
 
         fn unmap(&self) {
-            self.obj().stop();
+            self.obj().stop_transition();
+            self.obj().unwatch_window();
             self.parent_unmap();
         }
 
@@ -181,7 +191,7 @@ mod imp {
                                 (bounds.y() + bounds.height() * 0.5).clamp(0.0, height),
                             ]
                         });
-                    snapshot_backdrop(snapshot, paint, width, height, cover);
+                    snapshot_backdrop(snapshot, paint, width, height, cover, self.phase.get());
                 }
             }
         }
@@ -216,6 +226,12 @@ impl Backdrop {
     pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
         if self.imp().palette.replace(palette) != palette {
             self.refresh(true);
+        }
+    }
+
+    pub(super) fn set_playing(&self, playing: bool) {
+        if self.imp().playing.replace(playing) != playing {
+            self.sync_drift();
         }
     }
 
@@ -256,10 +272,8 @@ impl Backdrop {
         });
         let motion = settings.connect_gtk_enable_animations_notify({
             let weak = self.downgrade();
-            move |settings| {
-                if !settings.is_gtk_enable_animations()
-                    && let Some(view) = weak.upgrade()
-                {
+            move |_| {
+                if let Some(view) = weak.upgrade() {
                     view.refresh(false);
                 }
             }
@@ -273,7 +287,77 @@ impl Backdrop {
         }));
     }
 
-    fn stop(&self) {
+    fn watch_window(&self) {
+        let Some(window) = self
+            .native()
+            .and_then(|native| native.surface())
+            .and_downcast::<gdk::Toplevel>()
+        else {
+            return;
+        };
+        let was_minimized = Cell::new(window.state().contains(gdk::ToplevelState::MINIMIZED));
+        let weak = self.downgrade();
+        let handler = window.connect_state_notify(move |window| {
+            let minimized = window.state().contains(gdk::ToplevelState::MINIMIZED);
+            if was_minimized.replace(minimized) != minimized
+                && let Some(view) = weak.upgrade()
+            {
+                view.refresh(false);
+            }
+        });
+        self.imp().toplevel.replace(Some((window, handler)));
+    }
+
+    fn unwatch_window(&self) {
+        self.stop_drift();
+        if let Some((window, handler)) = self.imp().toplevel.take() {
+            window.disconnect(handler);
+        }
+    }
+
+    fn can_animate(&self) -> bool {
+        self.is_mapped()
+            && self.settings().is_gtk_enable_animations()
+            && !self.style_manager().is_high_contrast()
+            && !self
+                .imp()
+                .toplevel
+                .borrow()
+                .as_ref()
+                .is_some_and(|(window, _)| window.state().contains(gdk::ToplevelState::MINIMIZED))
+    }
+
+    fn sync_drift(&self) {
+        let state = self.imp();
+        if !state.playing.get()
+            || state.mode.get() == NowPlayingBackground::System
+            || state.paint.get() == Paint::default()
+            || !self.can_animate()
+        {
+            self.stop_drift();
+        } else if state.drift.borrow().is_none() {
+            let weak = self.downgrade();
+            state
+                .drift
+                .replace(Some(glib::timeout_add_local(DRIFT_INTERVAL, move || {
+                    let Some(view) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    let phase = &view.imp().phase;
+                    phase.set((phase.get() + 1) % DRIFT_FRAMES);
+                    view.queue_draw();
+                    glib::ControlFlow::Continue
+                })));
+        }
+    }
+
+    fn stop_drift(&self) {
+        if let Some(source) = self.imp().drift.take() {
+            source.remove();
+        }
+    }
+
+    fn stop_transition(&self) {
         if let Some(animation) = self.imp().animation.take() {
             animation.pause();
         }
@@ -293,17 +377,18 @@ impl Backdrop {
 
         // The next map draws retained colors directly. No frame source is
         // installed for an unmapped background, even if the track changes.
-        if !animate || contrast || !self.is_mapped() || !self.settings().is_gtk_enable_animations()
-        {
+        if !animate || !self.can_animate() {
             state.target.set(next);
-            self.stop();
+            self.stop_transition();
             self.set_paint(next);
+            self.sync_drift();
             return;
         }
+        self.sync_drift();
         if state.target.replace(next) == next {
             return;
         }
-        self.stop();
+        self.stop_transition();
         let previous = state.paint.get();
         if previous == next {
             return;
@@ -333,15 +418,16 @@ impl Backdrop {
             return;
         }
         let has_artwork_colors = paint != Paint::default();
-        if has_artwork_colors != (previous != Paint::default())
-            && let Some(layers) = self.parent()
-        {
-            let class = "music-now-playing-artwork-background";
-            if has_artwork_colors {
-                layers.add_css_class(class);
-            } else {
-                layers.remove_css_class(class);
+        if has_artwork_colors != (previous != Paint::default()) {
+            if let Some(layers) = self.parent() {
+                let class = "music-now-playing-artwork-background";
+                if has_artwork_colors {
+                    layers.add_css_class(class);
+                } else {
+                    layers.remove_css_class(class);
+                }
             }
+            self.sync_drift();
         }
         if self.is_mapped() {
             self.queue_draw();
@@ -355,13 +441,17 @@ fn snapshot_backdrop(
     width: f32,
     height: f32,
     cover: [f32; 2],
+    phase: u16,
 ) {
+    let (vertical, horizontal) = (TAU * f32::from(phase) / f32::from(DRIFT_FRAMES)).sin_cos();
+    let x = width * ((horizontal - 1.0) * 0.10 + vertical * 0.08);
+    let y = height * (vertical * 0.13);
     let bounds = graphene::Rect::new(0.0, 0.0, width, height);
     if paint.wash.opacity > 0.0 {
         snapshot.append_linear_gradient(
             &bounds,
-            &graphene::Point::new(width * 0.27, 0.0),
-            &graphene::Point::new(width * 0.63, height * 0.96),
+            &graphene::Point::new(width * 0.27 + x, y),
+            &graphene::Point::new(width * 0.63 - x * 0.5, height * 0.96 + y),
             &[
                 paint.wash.stop(0.0, 1.0),
                 paint.wash.stop(0.54, 0.43),
@@ -370,9 +460,17 @@ fn snapshot_backdrop(
         );
     }
     for (tint, center, radii) in [
-        (paint.cover, cover, [0.46, 0.57]),
-        (paint.opposite, [width * 0.91, height * 0.27], [0.63, 0.65]),
-        (paint.lower, [width * 0.61, height * 0.96], [0.62, 0.50]),
+        (paint.cover, [cover[0] + x, cover[1] + y], [0.46, 0.57]),
+        (
+            paint.opposite,
+            [width * 0.91 - x, height * 0.27 - y],
+            [0.63, 0.65],
+        ),
+        (
+            paint.lower,
+            [width * 0.61 + x * 0.6, height * 0.96 - y],
+            [0.62, 0.50],
+        ),
     ] {
         if tint.opacity > 0.0 {
             snapshot.append_radial_gradient(
@@ -419,10 +517,10 @@ mod tests {
             atmosphere.opposite,
             atmosphere.lower,
         ] {
-            assert!(tint.color.into_iter().all(|channel| channel <= 0.405));
+            assert!(tint.color.into_iter().all(|channel| channel <= 0.70));
         }
         let light = Paint::from_colors(Atmosphere, COLORS, false);
-        assert!(light.cover.color.into_iter().all(|channel| channel >= 0.73));
+        assert!(light.cover.color.into_iter().all(|channel| channel >= 0.67));
     }
 
     #[test]

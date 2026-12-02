@@ -2,7 +2,9 @@
 //! Service-advertised enum settings for a new personalized Wave session.
 
 use super::{MusicError, MusicService, WaveSource};
-use crate::session::AccessToken;
+use crate::{
+    artwork::CoverArt, music::home_recommendations::discovery_cover, session::AccessToken,
+};
 use serde::Deserialize;
 
 const MAX_OPTIONS: usize = 24;
@@ -114,12 +116,17 @@ impl WaveSettingGroup {
             .iter()
             .map(|choice| (choice.label.as_str(), choice.tag.as_str()))
     }
+
+    pub(super) fn cover(&self, index: usize) -> Option<&CoverArt> {
+        self.choices.get(index)?.cover.as_ref()
+    }
 }
 
 #[derive(Clone)]
 struct Choice {
     label: String,
     tag: String,
+    cover: Option<CoverArt>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +158,7 @@ struct GroupWire {
 struct ChoiceWire {
     name: Option<String>,
     value: Option<serde_json::Value>,
+    image_url: Option<serde_json::Value>,
     serialized_seed: Option<String>,
     #[serde(default)]
     unspecified: bool,
@@ -192,6 +200,11 @@ impl GroupWire {
                 choices.push(Choice {
                     label: label.to_owned(),
                     tag: tag.to_owned(),
+                    cover: value
+                        .image_url
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(discovery_cover),
                 });
             }
         }

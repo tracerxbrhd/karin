@@ -38,7 +38,7 @@ pub fn prepare_typography() -> Result<(), FontError> {
 use crate::{application::ConnectionService, config};
 
 // Four destinations share the native title slot with the window controls.
-const NAV_LABELS_MIN_WIDTH: i32 = 880;
+const NAV_LABELS_MIN_WIDTH: i32 = 960;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,

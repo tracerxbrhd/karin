@@ -6,13 +6,6 @@ use super::*;
 mod responsive_layout;
 pub(super) use responsive_layout::{allow_child_to_shrink, toolbar_frame};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FooterGeometry {
-    Narrow,
-    Desktop,
-    SingleRow,
-}
-
 pub(super) struct PlayerBarParts {
     pub player_bar: gtk::Box,
     pub arrange_for_width: Rc<dyn Fn(i32)>,
@@ -295,21 +288,15 @@ impl PlayerBarParts {
         // Only the attachments of the same grid children change at 720px.
         let weak_columns = columns.downgrade();
         let weak_content = player_bar.downgrade();
-        let grid_state = Cell::new((FooterGeometry::Narrow, false));
+        let grid_state = Cell::new((true, false));
         let layout_player = Rc::new(move |width: i32| {
             let Some(bar) = weak_content.upgrade() else {
                 return;
             };
             let usable = width - bar.margin_start() - bar.margin_end();
             let condensed = bar.has_css_class("music-player-condensed");
-            let geometry = if usable < 720 {
-                FooterGeometry::Narrow
-            } else if condensed && usable >= 840 {
-                FooterGeometry::SingleRow
-            } else {
-                FooterGeometry::Desktop
-            };
-            let target = (geometry, condensed);
+            let narrow = usable < 720;
+            let target = (narrow, condensed);
             if width <= 0 || grid_state.replace(target) == target {
                 return;
             }
@@ -322,40 +309,31 @@ impl PlayerBarParts {
             ) else {
                 return;
             };
-            columns.set_column_homogeneous(geometry == FooterGeometry::Desktop);
-            utilities.set_column(if geometry == FooterGeometry::SingleRow {
-                3
+            columns.set_column_homogeneous(!narrow);
+            if narrow {
+                metadata.set_column_span(2);
+                metadata.set_row_span(1);
+                utilities.set_row_span(1);
+                transport.set_column(0);
+                transport.set_row(1);
+                transport.set_column_span(3);
+                timeline.set_column(0);
+                timeline.set_row(2);
+                timeline.set_column_span(3);
+                columns.set_row_spacing(if condensed { 1 } else { 4 });
+                bar.add_css_class("music-player-compact");
             } else {
-                2
-            });
-            match geometry {
-                FooterGeometry::Narrow => {
-                    metadata.set_column_span(2);
-                    metadata.set_row_span(1);
-                    utilities.set_row_span(1);
-                    transport.set_column(0);
-                    transport.set_row(1);
-                    transport.set_column_span(3);
-                    timeline.set_column(0);
-                    timeline.set_row(2);
-                    timeline.set_column_span(3);
-                    columns.set_row_spacing(if condensed { 1 } else { 4 });
-                    bar.add_css_class("music-player-compact");
-                }
-                FooterGeometry::Desktop | FooterGeometry::SingleRow => {
-                    let single_row = geometry == FooterGeometry::SingleRow;
-                    metadata.set_column_span(1);
-                    metadata.set_row_span(if single_row { 1 } else { 2 });
-                    utilities.set_row_span(if single_row { 1 } else { 2 });
-                    transport.set_column(1);
-                    transport.set_row(0);
-                    transport.set_column_span(1);
-                    timeline.set_column(if single_row { 2 } else { 1 });
-                    timeline.set_row(if single_row { 0 } else { 1 });
-                    timeline.set_column_span(1);
-                    columns.set_row_spacing(if condensed { 0 } else { 2 });
-                    bar.remove_css_class("music-player-compact");
-                }
+                metadata.set_column_span(1);
+                metadata.set_row_span(2);
+                utilities.set_row_span(2);
+                transport.set_column(1);
+                transport.set_row(0);
+                transport.set_column_span(1);
+                timeline.set_column(1);
+                timeline.set_row(1);
+                timeline.set_column_span(1);
+                columns.set_row_spacing(if condensed { 0 } else { 2 });
+                bar.remove_css_class("music-player-compact");
             }
         });
         allow_child_to_shrink(&footer);
@@ -438,8 +416,7 @@ pub(super) fn apply_layout_preference(
     if content.has_css_class("music-player-condensed") == compact {
         return;
     }
-    // Keep the footer's bottom safe inset and the same native controls.
-    // The grid collapses to one row only when those controls have room.
+    // Keep the bottom safe inset and the seek row under transport in both modes.
     content.set_margin_top(if compact { 2 } else { 8 });
     if compact {
         content.add_css_class("music-player-condensed");

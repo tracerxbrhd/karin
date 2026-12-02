@@ -408,13 +408,13 @@ fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_ord
     let settings = serde_json::json!({"result":{
       "settingRestrictions":{"moodEnergy":{"type":"enum","possibleValues":[
         {"name":"Любое","value":"any","serializedSeed":"settingMoodEnergy:any","unspecified":true},
-        {"name":"Спокойное","value":"calm","serializedSeed":"settingMoodEnergy:calm"},
+        {"name":"Спокойное","value":"calm","serializedSeed":"settingMoodEnergy:calm","imageUrl":"https://avatars.mds.yandex.net/get-music-misc/1/calm/orig"},
         {"name":"Wrong group","value":"discover","serializedSeed":"settingDiversity:discover"}
       ]}},
       "blocks":[
         {"type":"unknown","items":[{"id":{"type":"activity","tag":"invented"},"name":"Ignored"}]},
         {"type":"contexts","items":[
-            {"id":{"type":"activity","tag":"working"},"name":"Занятие"},
+            {"id":{"type":"activity","tag":"working"},"name":"Занятие","fullImageUrl":"https://external.test/art/%%"},
             {"id":{"type":"activity","tag":"work/bad"},"name":"Ignored"},
             {"id":{"type":"genre","tag":"bad-name"},"name":"\u{0007}"},
             null
@@ -423,11 +423,15 @@ fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_ord
     let dashboard = serde_json::json!({"result":{"stations":[
         {"station":{"id":{"type":"query-2-vibe","tag":"12"},"name":"Рекомендация"}},
         {"station":{"id":{"type":"query-2-vibe","tag":"not-numeric"},"name":"Ignored"}},
-        {"station":{"id":{"type":"activity","tag":"working"},"name":"Duplicate"}}
+        {"station":{"id":{"type":"activity","tag":"working"},"name":"Duplicate","icon":{"imageUrl":"avatars.yandex.net/get-music-misc/1/activity/%%"}}}
     ]}});
     let directory = serde_json::json!({"result":[
         {"station":{"id":{"type":"micro-genre","tag":"swing-jazz"},"name":"Свинг"}},
-        {"station":{"id":{"type":"genre","tag":"jazz"},"name":"Джаз"}},
+        {"station":{"id":{"type":"genre","tag":"jazz"},"name":"Джаз","fullImageUrl":"avatars.yandex.net/get-music-misc/1/jazz/%%","icon":{"imageUrl":"avatars.yandex.net/get-music-misc/1/genre/%%"}}},
+        {"station":{"id":{"type":"mood","tag":"spring"},"name":"Весеннее"}},
+        {"station":{"id":{"type":"epoch","tag":"1980"},"name":"Восьмидесятые"}},
+        {"station":{"id":{"type":"mix-by-genre","tag":"13"},"name":"Микс"}},
+        {"station":{"id":{"type":"mix-by-genre","tag":"not-numeric"},"name":"Ignored"}},
         {"station":{"id":{"type":"author","tag":"disabled-kind"},"name":"Ignored"}}
     ]});
     let mut reply: serde_json::Value =
@@ -459,6 +463,9 @@ fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_ord
             "activity:working",
             "query-2-vibe:12",
             "genre:jazz",
+            "mood:spring",
+            "epoch:1980",
+            "mix-by-genre:13",
             "micro-genre:swing-jazz"
         ]
     );
@@ -466,9 +473,27 @@ fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_ord
     assert!(discovery.scenarios[0].kind() == WaveScenarioKind::Activity);
     assert!(discovery.scenarios[1].kind() == WaveScenarioKind::Recommendation);
     assert!(discovery.scenarios[2].kind() == WaveScenarioKind::Genre);
+    assert!(discovery.scenarios[3].kind() == WaveScenarioKind::Mood);
+    assert!(discovery.scenarios[4].kind() == WaveScenarioKind::Epoch);
+    assert!(discovery.scenarios[5].kind() == WaveScenarioKind::Genre);
+    let WaveSource::Station(station) = discovery.scenarios[5].source() else {
+        panic!("mix must preserve the advertised station seed");
+    };
+    assert_eq!(station.seed(), ("mix-by-genre", "13".into()));
+    assert_eq!(
+        discovery.scenarios[0].cover().cloned(),
+        crate::artwork::CoverArt::parse("avatars.yandex.net/get-music-misc/1/activity/%%")
+    );
+    assert_eq!(
+        discovery.scenarios[2].cover().cloned(),
+        crate::artwork::CoverArt::parse("avatars.yandex.net/get-music-misc/1/jazz/%%")
+    );
     assert_eq!(discovery.moods.len(), 1);
     assert_eq!(discovery.moods[0].title, "Спокойное");
-    assert_eq!(discovery.moods[0].tag, "calm");
+    assert_eq!(
+        discovery.moods[0].cover,
+        crate::artwork::CoverArt::parse("avatars.yandex.net/get-music-misc/1/calm/%%")
+    );
     let WaveSource::TunedPersonal(tuning) = &discovery.moods[0].source else {
         panic!("advertised mood must use the personal Wave seed");
     };

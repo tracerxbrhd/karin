@@ -151,6 +151,7 @@ struct Widgets {
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
+    primary_segments: gtk::Box,
     nav_labels: [gtk::Label; 4],
     nav_wave: gtk::ToggleButton,
     nav_liked: gtk::ToggleButton,
@@ -465,7 +466,7 @@ impl MusicPane {
         for button in [&nav_liked, &nav_playlists, &nav_discovery] {
             button.set_group(Some(&nav_wave));
         }
-        for button in [&nav_wave, &nav_liked, &nav_playlists, &nav_discovery] {
+        for button in [&nav_wave, &nav_discovery, &nav_liked, &nav_playlists] {
             segments.append(button);
         }
         nav_wave.set_active(true);
@@ -719,7 +720,8 @@ impl MusicPane {
             stack,
             library_mode,
             primary_navigation: navigation,
-            nav_labels: [label_wave, label_liked, label_playlists, label_discovery],
+            primary_segments: segments,
+            nav_labels: [label_wave, label_discovery, label_liked, label_playlists],
             nav_wave,
             nav_liked,
             nav_playlists,

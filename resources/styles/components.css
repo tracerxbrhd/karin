@@ -184,40 +184,26 @@
 .karin-presentation-root .music-discovery-cover-card picture { border-radius: 10px; }
 .karin-presentation-root .music-discovery-scenario-grid > flowboxchild { padding: 0; }
 .karin-presentation-root .music-discovery-scenario-card {
-    border-radius: 10px;
-    padding: 4px;
+    border-radius: 9px;
+    background: alpha(@theme_fg_color, .06);
+    padding: 5px 9px;
 }
-.karin-presentation-root .music-discovery-scenario-art {
-    border-radius: 10px;
-    background: alpha(@accent_bg_color, .13);
-    color: @accent_color;
+.karin-presentation-root .music-discovery-scenario-filter {
+    padding: 0 12px;
+    min-height: 34px;
+    border-radius: 17px;
 }
-.karin-presentation-root .music-discovery-scenario-genre .music-discovery-scenario-art {
-    background: alpha(@success_color, .15);
-    color: @success_color;
-}
-.karin-presentation-root .music-discovery-scenario-activity .music-discovery-scenario-art {
-    background: alpha(@warning_color, .15);
-    color: @warning_color;
-}
-.karin-presentation-root .music-discovery-scenario-mood .music-discovery-scenario-art {
-    background: alpha(@accent_color, .15);
-    color: @accent_color;
-}
+.karin-presentation-root .music-discovery-scenario-cover picture { border-radius: 7px; }
 .karin-presentation-root .music-discovery-scenario-play { opacity: .65; }
 .karin-presentation-root .music-discovery-scenario-card:hover .music-discovery-scenario-play,
 .karin-presentation-root .music-discovery-scenario-card:focus-visible .music-discovery-scenario-play {
     opacity: 1;
 }
+.karin-presentation-root .music-discovery-scenario-card:hover { background: alpha(@theme_fg_color, .11); }
 .karin-presentation-root .music-discovery-scenario-active {
     box-shadow: inset 0 0 0 1px @accent_color;
 }
 .karin-presentation-root.karin-high-contrast .music-discovery-scenario-active {
-    box-shadow: inset 0 0 0 1px @theme_fg_color;
-}
-.karin-presentation-root.karin-high-contrast .music-discovery-scenario-art {
-    background: transparent;
-    color: @theme_fg_color;
     box-shadow: inset 0 0 0 1px @theme_fg_color;
 }
 .karin-presentation-root .music-artist-art { border-radius: 999px; }
@@ -337,10 +323,6 @@ window.karin-mini-popup {
 #preferences-personalization .karin-preference-selection {
     color: @theme_fg_color;
 }
-#preferences-personalization .karin-preference-hint {
-    font-size: .82em;
-    opacity: .8;
-}
 .karin-high-contrast #preferences-personalization button.karin-preference-option {
     border-color: @theme_fg_color;
 }
@@ -350,4 +332,25 @@ window.karin-mini-popup {
 .karin-high-contrast #preferences-personalization button.karin-preference-option:checked {
     background: @view_bg_color;
     box-shadow: inset 0 0 0 1px @theme_fg_color;
+}
+
+#preferences-personalization .karin-preference-choice { margin-bottom: 12px; }
+#preferences-personalization .karin-preference-choice flowboxchild { padding: 0; }
+#preferences-personalization button.karin-preference-swatch {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 999px;
+}
+#preferences-personalization button.karin-preference-swatch:checked {
+    box-shadow: inset 0 0 0 1px @accent_color;
+}
+#preferences-personalization colorbutton { margin-left: 4px; }
+
+.karin-presentation-root .music-now-playing #music-now-playing-controls > button:not(.suggested-action),
+.karin-presentation-root .music-now-playing #music-now-playing-reactions button,
+.karin-presentation-root .music-now-playing #music-now-playing-volume-menu > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
 }

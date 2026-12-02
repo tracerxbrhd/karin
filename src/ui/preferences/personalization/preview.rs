@@ -37,8 +37,8 @@ pub(super) enum Preview {
 
 pub(super) fn artwork(preview: Preview, context: Rc<Cell<Personalization>>) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
-        .content_width(98)
-        .content_height(58)
+        .content_width(68)
+        .content_height(44)
         .accessible_role(gtk::AccessibleRole::Presentation)
         .hexpand(true)
         .can_target(false)
@@ -280,18 +280,19 @@ fn draw_background(cr: &Context, palette: Palette, mode: NowPlayingBackground) {
 
 fn draw_player(cr: &Context, palette: Palette, layout: NowPlayingLayout) {
     stroke(cr, SWATCH, 7.0, palette.outline());
-    let color = palette.marks();
-    match layout {
-        NowPlayingLayout::Auto => responsive_width(cr, color),
-        NowPlayingLayout::Vertical => {
-            fill(cr, [42.0, 13.0, 20.0, 20.0], 4.0, palette.outline());
-            play(cr, 52.0, 42.0, color);
-        }
-        NowPlayingLayout::Horizontal => {
-            fill(cr, [24.0, 17.0, 26.0, 26.0], 4.0, palette.outline());
-            play(cr, 69.0, 30.0, color);
-        }
-    }
+    let center = if layout == NowPlayingLayout::Auto {
+        fill(cr, [61.0, 15.0, 24.0, 30.0], 4.0, palette.marks());
+        38.0
+    } else {
+        52.0
+    };
+    fill(
+        cr,
+        [center - 10.0, 13.0, 20.0, 20.0],
+        4.0,
+        palette.outline(),
+    );
+    play(cr, center, 42.0, palette.foreground);
 }
 
 fn responsive_width(cr: &Context, color: Color) {

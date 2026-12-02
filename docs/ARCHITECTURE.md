@@ -155,10 +155,10 @@ LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
-Expandable appearance and layout controls show only the affected element, and
-opening one row collapses the previous row. Selecting a preview updates the
-saved preference and the row's summary. The Integrations page owns the Discord
-toggle and connection status.
+Appearance and layout choices are visible as soon as their preferences page
+opens. Simplified previews show the affected elements, and a visible selection
+mark follows the saved choice. The Integrations page owns the Discord toggle
+and connection status.
 Navigation, its labels, panel side, footer density, and Now Playing layout
 are independent. The workspace moves the existing navigation and search
 widgets. Width constraints change only the effective layout. The controller,
@@ -168,9 +168,11 @@ Adaptive accent and Now Playing share the decoded current cover. A bounded
 in-memory palette cache keys results to the artwork loader's epoch, and the
 owner admits only results for the current playback occurrence. Scoped CSS
 changes the accent on music controls. Native dialogs and semantic colors keep
-their Libadwaita treatment. Now Playing composes static GSK gradients and
-runs a bounded transition only while visible. High Contrast restores native
-surfaces and accents, and Reduced Motion applies the result immediately.
+their Libadwaita treatment. Now Playing composes GSK gradients and repaints
+just the backdrop at most 20 times per second while cover colors are visible
+and a track is playing. The drift stops on pause, unmap, and window minimization.
+High Contrast restores native surfaces and accents, and Reduced Motion applies
+the palette immediately without drift.
 
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
@@ -204,15 +206,22 @@ without starting a session. Mouse-wheel, primary-button drag, buttons and
 keyboard navigation share the carousel. A drag is claimed after the horizontal
 threshold so it cannot accidentally start playback.
 
-[PR #63](https://github.com/tracerxbrhd/karin/pull/63) adds the primary discovery
-destination «Что послушать». «Для вас» opens personal playlists and the service's
-advertised Wave scenarios. «Тренды» shows releases, editorial playlists and a
-ranked chart preview. Opening a cover reuses the normal catalog detail route.
-Playing a chart track loads the returned chart order into the common queue.
-The landing, scenario and chart sources load only when needed, keep their last
-successful content during refresh, and drop outstanding results on account
-change. Empty shelves are omitted. Pins and local ordering use a separate
-private account-bound record removed through the forget barrier. Track,
+[PR #63](https://github.com/tracerxbrhd/karin/pull/63) adds «Что послушать»
+after Home. «Для вас» shows the account’s playlists, tracks and releases. When
+landing supplies playlists without embedded tracks, a separate request samples
+tracks from the first two playlists and labels their provenance. The two shelves
+for playlists and tracks share a row on wide content and stack at narrow widths.
+Wave scenarios use directly visible category filters, service artwork when
+available, and a width-driven grid. Entries without artwork use a text action.
+«Тренды» shows mixes, releases, an editorial shelf and a ranked chart preview.
+Mix cards route to typed catalog tags or Wave categories. Catalog tags are
+resolved to playlist IDs and native playlist tiles. Opening a cover reuses the
+normal detail route. Playing a chart track loads the returned chart order into
+the common queue. Discovery rails use finite scroll, pointer drag, horizontal
+wheel or Shift+wheel, and native keyboard focus. Vertical wheel scrolls the page.
+Sources keep their last successful content during a refresh and drop outstanding
+results on account change. Empty shelves are omitted. Pins and local ordering
+use a separate private account-bound record removed through the forget barrier. Track,
 artist, album and playlist Wave actions retain their usual source admission.
 The Liked Tracks Wave shortcut uses the existing collection seed.
 
@@ -220,6 +229,7 @@ The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The
 navigation history is bounded and cleared on account teardown. The main header
 keeps its Back icon at compact widths and includes the label when space allows.
+The top navigation adds spacing between its four labeled tabs at wide widths.
 
 The app menu and Ctrl+O accept public track and album links from
 `https://music.yandex.ru` and `https://music.yandex.com`. The explicit
@@ -242,14 +252,19 @@ side panel intent. The heading shows the admitted playback source across tabs,
 including the selected Wave preset. Restored queues recover their typed source
 without storing display titles. Now Playing borrows the existing Info, Lyrics
 and Queue surface in the expanded layout and follows the active synchronized
-lyric line.
+lyric line. The cover always sits above the transport. Automatic layout can show
+a detail panel next to the player in a wide window. Single-section layout gives
+each view the full space. The former horizontal setting loads as single-section
+layout.
 Now Playing, Mini and the footer share the player's transport, queue order,
 volume and verified reaction state. The volume icon reflects the current level,
 shows the percentage and opens the slider on click. Wheel adjustments use the
 same control and display the new level immediately. Karin saves the whole
 percentage in the profile's preferences. Queue controls are available for
 editable playback contexts. Now Playing preserves the saved regular side panel
-preference.
+preference. The compact footer keeps its seek bar below transport at every
+width so the control stays in the same place when the layout changes
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 
 Discord Rich Presence is enabled for new profiles and can be disabled under
 Integrations. Earlier settings files represented an unchecked switch by omitting
@@ -278,9 +293,11 @@ application open so playback and media controls keep using the same controller.
 The tray icon toggles Karin Mini. Middle-click toggles playback and vertical
 scroll adjusts the shared volume. Mini hides when focus leaves it, allowing its
 native popovers to finish first. While mapped, Mini reads the same player's
-state and sends commands to that player. When the tray supplies screen
-coordinates, Mini opens inward from the nearest edge of that output, using
-Wayland Layer Shell where available or placement through an X11 window
+state and sends commands to that player. Mini puts reactions and volume beside
+transport to fit tighter tray layouts
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)). When the tray supplies
+screen coordinates, Mini opens inward from the nearest edge of that output,
+using Wayland Layer Shell where available or placement through an X11 window
 manager. Without a usable position and backend, the window manager places
 Mini as an ordinary window. The tray menu, ordinary application activation
 and Mini's Open Karin button present the main window. Losing the

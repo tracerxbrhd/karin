@@ -58,10 +58,19 @@ impl ArtworkPalette {
                 total += opacity;
             }
         }
+        // JPEG artifacts and gradients can split one shade across several
+        // bins. Score neighboring shades together while retaining actual RGB
+        // means from the source pixels.
+        let candidates = bins
+            .iter()
+            .enumerate()
+            .filter(|(_, bin)| bin.weight > 0)
+            .map(|(index, bin)| cluster(&bins, index, bin.color()))
+            .collect::<Vec<_>>();
         let representative = |separated_from: &[AccentColor]| {
-            bins.iter()
-                .filter(|bin| bin.weight > 0)
-                .map(|bin| (bin.color(), bin.weight))
+            candidates
+                .iter()
+                .copied()
                 .filter(|(color, _)| {
                     separated_from
                         .iter()
@@ -71,10 +80,10 @@ impl ArtworkPalette {
                 .map(|(color, _)| color)
         };
         let dominant = representative(&[])?;
-        let accent = bins
+        let accent = candidates
             .iter()
-            .filter(|bin| bin.weight >= (total / 200).max(1))
-            .map(|bin| (bin.color(), bin.weight))
+            .copied()
+            .filter(|(_, weight)| *weight >= (total / 200).max(1))
             .filter(|(color, _)| chroma(*color) >= 24)
             .max_by_key(|(color, weight)| *weight * (64 + chroma(*color)))
             .map(|(color, _)| color);
@@ -86,6 +95,22 @@ impl ArtworkPalette {
             accent,
         })
     }
+}
+
+fn cluster(bins: &[Bin; COLOR_BINS], index: usize, center: AccentColor) -> (AccentColor, u32) {
+    let edge_range = |bin: usize| bin.saturating_sub(1)..=(bin + 1).min(CHANNEL_BINS - 1);
+    let mut cluster = Bin::default();
+    for red in edge_range(index / (CHANNEL_BINS * CHANNEL_BINS)) {
+        for green in edge_range(index / CHANNEL_BINS % CHANNEL_BINS) {
+            for blue in edge_range(index % CHANNEL_BINS) {
+                let bin = &bins[(red * CHANNEL_BINS + green) * CHANNEL_BINS + blue];
+                if bin.weight > 0 && distance(bin.color(), center) <= 28 * 28 {
+                    cluster.merge(bin);
+                }
+            }
+        }
+    }
+    (cluster.color(), cluster.weight)
 }
 
 fn sample_index(index: usize, samples: usize, extent: usize) -> usize {
@@ -120,8 +145,17 @@ impl Bin {
         }
     }
 
+    fn merge(&mut self, other: &Self) {
+        self.weight += other.weight;
+        for (sum, other) in self.sum.iter_mut().zip(other.sum) {
+            *sum += other;
+        }
+    }
+
     fn color(&self) -> AccentColor {
-        let [red, green, blue] = self.sum.map(|sum| (sum / self.weight) as u8);
+        let [red, green, blue] = self
+            .sum
+            .map(|sum| ((sum + self.weight / 2) / self.weight) as u8);
         AccentColor::new(red, green, blue)
     }
 }
@@ -157,6 +191,27 @@ mod tests {
         assert_eq!(first, ArtworkPalette::extract(&image).unwrap());
         assert_eq!(first.colors(), [red, green, blue]);
         assert_eq!(first.accent(), Some(red));
+    }
+
+    #[test]
+    fn dominant_shade_can_span_adjacent_histogram_bins() {
+        let blue = AccentColor::new(47, 74, 194);
+        let blue_light = AccentColor::new(53, 78, 198);
+        let pink = AccentColor::new(248, 40, 100);
+        let colors = [
+            blue, blue, blue, blue_light, blue_light, blue_light, pink, pink, pink, pink,
+        ];
+        let image = rgba(
+            colors.len() as i32,
+            colors
+                .into_iter()
+                .flat_map(|color| color.channels().into_iter().chain([255]))
+                .collect(),
+        );
+        let palette = ArtworkPalette::extract(&image).unwrap();
+        let combined_blue = AccentColor::new(50, 76, 196);
+        assert_eq!(palette.accent(), Some(combined_blue));
+        assert_eq!(palette.colors(), [combined_blue, pink, pink]);
     }
 
     #[test]

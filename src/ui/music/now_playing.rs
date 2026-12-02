@@ -233,7 +233,7 @@ impl NowPlaying {
         );
         let play = gtk::Button::new();
         play.set_widget_name("music-now-playing-play");
-        play.set_size_request(58, 58);
+        play.set_size_request(56, 56);
         play.set_valign(gtk::Align::Center);
         play.add_css_class("circular");
         play.add_css_class("suggested-action");
@@ -259,18 +259,18 @@ impl NowPlaying {
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_widget_name("music-now-playing-shuffle");
         shuffle.set_icon_name("karin-arrows-shuffle-symbolic");
-        shuffle.set_size_request(44, 44);
+        shuffle.set_size_request(34, 34);
         shuffle.set_valign(gtk::Align::Center);
         shuffle.add_css_class("flat");
         shuffle.add_css_class("circular");
         let repeat = player_bar::repeat_button();
         repeat.set_widget_name("music-now-playing-repeat");
-        repeat.set_size_request(44, 44);
+        repeat.set_size_request(34, 34);
         repeat.set_valign(gtk::Align::Center);
         repeat.add_css_class("flat");
         repeat.add_css_class("circular");
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        controls.set_halign(gtk::Align::Center);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        controls.set_widget_name("music-now-playing-controls");
         controls.add_css_class("music-transport");
         controls.append(&shuffle);
         controls.append(&previous);
@@ -281,28 +281,30 @@ impl NowPlaying {
         let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         reactions_slot.set_widget_name("music-now-playing-reactions");
         let volume_control = crate::ui::volume_readout::control("music-now-playing-volume", 0.0);
+        reactions_slot.set_valign(gtk::Align::Center);
+        volume_control.menu.set_size_request(34, 34);
+        volume_control.widget.set_valign(gtk::Align::Center);
         let volume = volume_control.scale;
-        let additional = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        additional.add_css_class("music-now-playing-additional-controls");
-        additional.set_halign(gtk::Align::Center);
-        additional.append(&reactions_slot);
-        additional.append(&volume_control.widget);
+        let action_row = gtk::CenterBox::new();
+        action_row.set_shrink_center_last(true);
+        action_row.set_start_widget(Some(&reactions_slot));
+        action_row.set_center_widget(Some(&controls));
+        action_row.set_end_widget(Some(&volume_control.widget));
 
         let status = track_label("music-now-playing-status", "dim-label", 2);
         status.add_css_class("caption");
         let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
         column.set_margin_top(10);
         column.set_margin_bottom(14);
-        column.set_margin_start(18);
-        column.set_margin_end(18);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
         column.set_valign(gtk::Align::Center);
         column.set_widget_name("music-now-playing-layout");
         let transport = gtk::Box::new(gtk::Orientation::Vertical, 10);
         transport.set_valign(gtk::Align::Center);
         transport.append(&metadata);
         transport.append(&timeline);
-        transport.append(&controls);
-        transport.append(&additional);
+        transport.append(&action_row);
         transport.append(&status);
         column.append(&cover_frame);
         column.append(&transport);
@@ -332,8 +334,6 @@ impl NowPlaying {
         body.append(&panel_host);
 
         let layout = Rc::new(Layout::new(
-            column,
-            clamp,
             cover_frame,
             player,
             panel_host.clone(),
@@ -473,6 +473,7 @@ impl NowPlaying {
         }
         self.artwork.set_visible(cover.is_some());
 
+        self.backdrop.set_playing(snapshot.playing);
         player_bar::set_play_presentation(&self.play, snapshot.playing, snapshot.loading);
         let label = if snapshot.loading {
             "Загрузка трека"
@@ -533,7 +534,8 @@ impl NowPlaying {
 fn transport_button(name: &str, icon: &str, label: &str) -> gtk::Button {
     let button = icon_button(icon, label);
     button.set_widget_name(name);
-    button.set_size_request(44, 44);
+    button.set_size_request(34, 34);
+    button.set_valign(gtk::Align::Center);
     button.add_css_class("flat");
     button.add_css_class("circular");
     button

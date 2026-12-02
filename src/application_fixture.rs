@@ -404,6 +404,32 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
                 ]}
             ]}})
         }
+        "/landing-blocks/new-releases" => {
+            eprintln!("Karin executable fixture: request=discovery-personal-releases");
+            json!({"newReleases":[{
+                "album":{"id":9,"title":"Second Home recommendation","available":true},
+                "artists":[{"id":11,"name":"Karin original recording"}]
+            }]})
+        }
+        "/landing/block/mixes" => {
+            assert_eq!(url.query(), Some("fullList=true"));
+            eprintln!("Karin executable fixture: request=discovery-mixes");
+            json!({"items":[
+                {"type":"mix","data":{"title":"Original seasonal mixes", "covers":["avatars.yandex.net/get-music-misc/100/fixture-season/%%"],"action":{"weblink":"/tag/spring"}}},
+                {"type":"mix","data":{"title":"Original genre mixes", "covers":["avatars.yandex.net/get-music-misc/100/fixture-genres/%%"],"action":{"weblink":"/landing/music_genres"}}}
+            ]})
+        }
+        "/tags/spring/playlist-ids" => {
+            eprintln!("Karin executable fixture: request=discovery-mix-tag");
+            json!({"result":{"ids":[{"uid":1234,"kind":78}]}})
+        }
+        "/playlists/list" => {
+            assert!(
+                url.query_pairs()
+                    .any(|(key, value)| key == "playlist-ids" && value == "1234:78")
+            );
+            json!({"result":[{"uid":1234,"kind":78,"title":"Home recommendation playlist","trackCount":2}]})
+        }
         "/landing3/chart" => {
             eprintln!("Karin executable fixture: request=discovery-chart");
             json!({"result":{"chart":{
@@ -435,9 +461,18 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             } else {
                 (80, "Original chart")
             };
+            let tracks = if url
+                .query_pairs()
+                .any(|(key, value)| key == "pageSize" && value == "12")
+            {
+                eprintln!("Karin executable fixture: request=discovery-personal-tracks");
+                json!([{"id": 46, "track": track("46")}, {"id": 47, "track": track("47")}])
+            } else {
+                json!([{"id": 46}, {"id": 47}])
+            };
             json!({"result": {
                 "uid": 1234, "kind": kind, "title": title, "trackCount": 2,
-                "tracks": [{"id": 46}, {"id": 47}]
+                "tracks": tracks
             }})
         }
         "/users/1234/playlists/77" => {

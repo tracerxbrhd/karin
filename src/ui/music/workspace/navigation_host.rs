@@ -21,6 +21,7 @@ struct NavigationLayout {
     labels: bool,
     search_label: bool,
     narrow_toggle: bool,
+    roomy_top: bool,
 }
 
 impl NavigationLayout {
@@ -49,6 +50,7 @@ impl NavigationLayout {
             labels,
             search_label,
             narrow_toggle: top && width < 720,
+            roomy_top: top && width >= NAV_LABELS_MIN_WIDTH,
         }
     }
 }
@@ -112,6 +114,7 @@ impl MusicPane {
                     labels: true,
                     search_label: false,
                     narrow_toggle: false,
+                    roomy_top: false,
                 }),
                 scheduled: Cell::new(false),
             }));
@@ -287,6 +290,14 @@ impl Controller {
         }
         rail.set_visible(!top && navigation.get_visible());
         self.widgets.search_header.sync_side_search_visibility();
+        self.widgets
+            .primary_segments
+            .set_spacing(if requested.roomy_top { 8 } else { 2 });
+        if requested.roomy_top {
+            navigation.add_css_class("music-top-navigation-roomy");
+        } else {
+            navigation.remove_css_class("music-top-navigation-roomy");
+        }
         for label in &self.widgets.nav_labels {
             label.set_visible(requested.labels);
         }
@@ -358,6 +369,8 @@ mod tests {
         let normal = NavigationLayout::for_width(NAV_LABELS_MIN_WIDTH, options);
         assert_eq!(normal.position, NavigationPosition::Top);
         assert!(normal.labels && !normal.search_label);
+        assert!(normal.roomy_top);
+        assert!(!NavigationLayout::for_width(NAV_LABELS_MIN_WIDTH - 1, options).roomy_top);
         let icons = Personalization {
             navigation_presentation: NavigationPresentation::Icons,
             ..options

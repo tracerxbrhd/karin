@@ -63,7 +63,12 @@ impl SearchHeader {
             .build();
         slot.set_widget_name("music-navigation-slot");
         slot.set_overflow(gtk::Overflow::Hidden);
-        slot.add_named(tabs, Some("tabs"));
+        // Wide tab spacing belongs to the natural measure. During a resize,
+        // the search entry and the compact header still define the minimum.
+        let measured_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        super::player_bar::allow_child_to_shrink(&measured_tabs);
+        measured_tabs.append(tabs);
+        slot.add_named(&measured_tabs, Some("tabs"));
         slot.add_named(entry, Some("search"));
         slot.set_visible_child_name("tabs");
         entry.set_can_focus(false);

@@ -3645,10 +3645,10 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     apply(
         ColorScheme::Light,
         NowPlayingBackground::Glow,
-        NowPlayingLayout::Horizontal,
+        NowPlayingLayout::Auto,
     );
     pump(|| {
-        layout.orientation() == gtk::Orientation::Horizontal
+        layout.orientation() == gtk::Orientation::Vertical
             && this.music_snapshot().is_some_and(|state| {
                 state.state == PlaybackState::Playing && state.position > starting_position
             })
@@ -3741,20 +3741,37 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     apply(
         ColorScheme::Dark,
         NowPlayingBackground::Atmosphere,
-        NowPlayingLayout::Horizontal,
+        NowPlayingLayout::Auto,
     );
-    pump(|| layout.orientation() == gtk::Orientation::Horizontal);
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
     settle();
     let art_bounds = cover.compute_bounds(&now).unwrap();
     let play_bounds = play.compute_bounds(&now).unwrap();
-    assert!(art_bounds.x() + art_bounds.width() < play_bounds.x());
+    assert!(art_bounds.y() + art_bounds.height() < play_bounds.y());
+    assert!(
+        ((art_bounds.x() + art_bounds.width() / 2.0)
+            - (play_bounds.x() + play_bounds.width() / 2.0))
+            .abs()
+            < 3.0
+    );
     assert!(play_bounds.y() + play_bounds.height() <= now.height() as f32);
     assert_eq!(play, named_widget(&now, "music-now-playing-play"));
-    capture("personalized-now-playing-horizontal");
+    capture("personalized-now-playing-centered");
     let panel = named_widget(&now, "music-now-playing-panel");
     native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
     pump(|| panel.is_mapped() && cover.is_mapped());
-    assert_eq!(layout.orientation(), gtk::Orientation::Horizontal);
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Vertical,
+    );
+    pump(|| panel.is_mapped() && !cover.is_mapped());
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Auto,
+    );
+    pump(|| panel.is_mapped() && cover.is_mapped());
     native_click(&ui, &named_widget(&now, "music-now-playing-player"));
     pump(|| !panel.is_mapped());
 
@@ -3789,17 +3806,25 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
             "the narrow layout must keep {name} within the expanded player: {bounds:?}",
         );
     }
+    let now_reactions = named_widget(&now, "music-now-playing-reactions");
+    let like = named_widget(&now_reactions, "music-current-like");
+    let dislike = named_widget(&now_reactions, "music-current-dislike");
+    for widget in [like, dislike] {
+        let bounds = widget.compute_bounds(&now).unwrap();
+        let play = play.compute_bounds(&now).unwrap();
+        assert!((bounds.y() + bounds.height() / 2.0 - play.y() - play.height() / 2.0).abs() < 2.0);
+    }
     assert_eq!(
         this.persistence
             .borrow()
             .values
             .personalization
             .now_playing_layout,
-        NowPlayingLayout::Horizontal
+        NowPlayingLayout::Auto
     );
     capture("personalized-now-playing-narrow");
     resize_player(1280, 820);
-    pump(|| layout.orientation() == gtk::Orientation::Horizontal);
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
     assert_eq!(serial, this.music_serial());
     assert_eq!(
         occurrence,
@@ -3810,6 +3835,23 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         fixture.media_requests.load(Ordering::Acquire)
     );
 
+    settings.set_gtk_enable_animations(true);
+    let still = background();
+    settle();
+    assert_eq!(background(), still, "the paused backdrop remains static");
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
+    });
+    if !high_contrast {
+        pump(|| background() != still);
+    }
+    settings.set_gtk_enable_animations(false);
+    settle();
+    let reduced_motion = background();
+    settle();
+    assert_eq!(background(), reduced_motion);
     settings.set_gtk_enable_animations(true);
     let previous = background();
     native_click(&ui, &named_widget(&now, "music-now-playing-next"));

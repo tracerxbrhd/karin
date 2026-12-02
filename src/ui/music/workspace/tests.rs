@@ -550,6 +550,19 @@ fn native_personalized_workspace_navigation_and_panel() {
             .iter()
             .all(|label| label.is_mapped())
     );
+    let navigation = &this.widgets.primary_segments;
+    assert!(nav.has_css_class("music-top-navigation-roomy"));
+    let primary_tabs = [
+        &this.widgets.nav_wave,
+        &this.widgets.nav_discovery,
+        &this.widgets.nav_liked,
+        &this.widgets.nav_playlists,
+    ];
+    for tabs in primary_tabs.windows(2) {
+        let first = tabs[0].compute_bounds(navigation).unwrap();
+        let next = tabs[1].compute_bounds(navigation).unwrap();
+        assert!(next.x() - first.x() - first.width() >= 7.0);
+    }
     pump_until(|| reveal.is_child_revealed());
     assert_eq!(reveal.halign(), gtk::Align::End);
     capture_native("personalization-navigation-top");

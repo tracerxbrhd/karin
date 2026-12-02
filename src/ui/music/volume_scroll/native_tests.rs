@@ -3,6 +3,7 @@
 
 use super::super::{
     player::tests::resize_player_window,
+    test_input::wait_for_layout,
     tests::{capture_native, pump_until},
     track_extras::tests::{Fixture, fixture_window, track},
     workspace::PanelMode,
@@ -195,7 +196,7 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let targets = controls.map(|control| control.compute_bounds(&ui.window).unwrap());
     let player_height = ui.music.player_bar.height();
     let worker_position = playing.snapshot().position;
-    this.preferences_changed(compact_preferences);
+    this.preferences_changed(compact_preferences.clone());
     pump_until(|| ui.music.player_bar.height() < player_height);
     for (control, ordinary) in controls.into_iter().zip(targets) {
         let bounds = control.compute_bounds(&ui.window).unwrap();
@@ -510,6 +511,22 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         }
         capture_native(&format!("v08-footer-lyrics-volume-{label}"));
     }
+    this.preferences_changed(compact_preferences);
+    let timeline = this.widgets.progress.parent().unwrap();
+    for (width, height) in [(1440, 900), (600, 720), (420, 720)] {
+        resize_player_window(&ui, width, height);
+        wait_for_layout(&ui.window, &timeline);
+        let track_position = timeline.compute_bounds(&ui.window).unwrap();
+        let seek = this.widgets.progress.compute_bounds(&ui.window).unwrap();
+        let play = this.widgets.play.compute_bounds(&ui.window).unwrap();
+        let center = play.x() + play.width() / 2.0;
+        assert!(
+            track_position.y() >= play.y() + play.height() - 1.0,
+            "compact seek bar remains below transport at width {width}"
+        );
+        assert!((track_position.x() + track_position.width() / 2.0 - center).abs() <= 2.0);
+        assert!(seek.x() < center && center < seek.x() + seek.width());
+    }
     assert_eq!(this.music_serial(), serial);
     assert_eq!(
         this.model.borrow().queue.current_occurrence_id(),
@@ -539,7 +556,7 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let find = |name| {
         let mut pending = vec![mini.clone().upcast::<gtk::Widget>()];
         loop {
-            let widget = pending.pop().expect("Mini volume control exists");
+            let widget = pending.pop().expect("Mini control exists");
             if widget.widget_name() == name {
                 break widget;
             }
@@ -553,6 +570,20 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let mini_menu = find("karin-mini-volume-menu")
         .downcast::<gtk::MenuButton>()
         .unwrap();
+    let mini_controls = find("karin-mini-controls");
+    wait_for_layout(&mini, &mini_controls);
+    let play = find("karin-mini-play").compute_bounds(&mini).unwrap();
+    for control in [
+        find("music-current-like"),
+        find("music-current-dislike"),
+        mini_menu.clone().upcast(),
+    ] {
+        assert!(control.is_mapped());
+        let bounds = control.compute_bounds(&mini).unwrap();
+        assert!((bounds.y() + bounds.height() / 2.0 - play.y() - play.height() / 2.0).abs() <= 1.0);
+        assert!(bounds.width() >= 32.0 && bounds.height() >= 32.0);
+    }
+    assert!(mini.width() < 360 && mini.height() <= 215);
     let mini_feedback = find("karin-mini-volume-wheel-percent")
         .downcast::<gtk::Label>()
         .unwrap();

@@ -933,6 +933,7 @@ impl Controller {
     }
 
     pub(super) fn detail_header(self: &Rc<Self>, title: &str, subtitle: &str) {
+        self.widgets.discovery.clear_detail();
         let restore_back_focus =
             self.widgets.detail.first_child().is_some_and(|child| {
                 child.widget_name() == "music-detail-back" && child.has_focus()

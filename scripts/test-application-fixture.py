@@ -20,7 +20,7 @@ from gi.repository import Gio, GLib
 
 ACCESS = "org.a11y.atspi.Accessible"
 COMPONENT = "org.a11y.atspi.Component"
-NAVIGATION_TABS = ("Главная", "Моя коллекция", "Плейлисты", "Что послушать")
+NAVIGATION_TABS = ("Главная", "Что послушать", "Моя коллекция", "Плейлисты")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("--out", required=True, type=Path)
@@ -508,9 +508,17 @@ def exercise_discovery():
     personal = "Открыть плейлист: Original daily mix"
     widget("Для вас", "toggle button")
     widget("Подборки для вас", "heading")
+    widget("Треки из ваших подборок", "heading")
+    track_row("Original river song", "personal track shelf")
+    widget("Новые релизы для вас", "heading")
+    widget("Открыть альбом: Second Home recommendation", "button")
+    click(widget("Жанры", "toggle button"))
+    widget("Слушать «Джаз»", "button")
+    click(widget("Рекомендации", "toggle button"))
     widget("Больше открытий", "heading")
     widget("Слушать «Новые открытия»", "button")
     assert not log_contains("request=discovery-chart"), "personal view requested the chart"
+    assert not log_contains("request=discovery-mixes"), "personal view requested trending mixes"
     capture("00d-discovery-for-you")
     click(widget(personal, "button"))
     wait(lambda: not find(personal, "button"), "personal mix detail replaced discovery")
@@ -541,7 +549,24 @@ def exercise_discovery():
     rank_two = "2 место: Original lantern song"
     chart_row(rank_one)
     chart_row(rank_two)
+    widget("Миксы", "heading")
+    seasonal = "Открыть миксы: Original seasonal mixes"
+    genre = "Открыть миксы: Original genre mixes"
+    widget(genre, "button")
     capture("00e-discovery-trends")
+    click(widget(seasonal, "button"))
+    wait(lambda: log_contains("request=discovery-mix-tag"), "native mix tag loaded")
+    widget("Original seasonal mixes", "label")
+    click(widget("Открыть плейлист: Home recommendation playlist", "button"))
+    widget("Home recommendation playlist", "label")
+    click(widget("Назад к разделу «Что послушать»", "button"))
+    widget("Original seasonal mixes", "label")
+    click(widget("Назад к разделу «Что послушать»", "button"))
+    click(widget(genre, "button"))
+    widget("Original genre mixes", "label")
+    widget("Слушать «Джаз»", "button")
+    assert media_property("PlaybackStatus") == "Stopped", "opening a mix started playback"
+    click(widget("Назад к разделу «Что послушать»", "button"))
     click(widget(release, "button"))
     wait(lambda: not find(release, "button"), "album detail replaced discovery")
     widget("First Home recommendation", "label")
