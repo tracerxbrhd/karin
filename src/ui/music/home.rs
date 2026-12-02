@@ -277,6 +277,7 @@ impl Controller {
         self.widgets
             .home_wave_presets
             .sync_wave_state(status, source.as_deref());
+        self.widgets.discovery.update_wave(self);
         self.widgets.home_wave.liked.set_sensitive(
             status.authenticated
                 && !matches!(status.phase, RadioPhase::Starting | RadioPhase::Finishing)

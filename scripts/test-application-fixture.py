@@ -20,7 +20,7 @@ from gi.repository import Gio, GLib
 
 ACCESS = "org.a11y.atspi.Accessible"
 COMPONENT = "org.a11y.atspi.Component"
-NAVIGATION_TABS = ("Главная", "Моя коллекция", "Плейлисты")
+NAVIGATION_TABS = ("Главная", "Моя коллекция", "Плейлисты", "Что послушать")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("--out", required=True, type=Path)
@@ -499,6 +499,77 @@ def enter_catalog_link(url):
     typed(url)
 
 
+def exercise_discovery():
+    def chart_row(name):
+        return wait(lambda: find(name, "list item") or find(name, "list box row"), name)
+
+    assert not log_contains("request=discovery-landing"), "Home requested the discovery feed"
+    key("ctrl+4")
+    personal = "Открыть плейлист: Original daily mix"
+    widget("Для вас", "toggle button")
+    widget("Подборки для вас", "heading")
+    widget("Больше открытий", "heading")
+    widget("Слушать «Новые открытия»", "button")
+    assert not log_contains("request=discovery-chart"), "personal view requested the chart"
+    capture("00d-discovery-for-you")
+    click(widget(personal, "button"))
+    wait(lambda: not find(personal, "button"), "personal mix detail replaced discovery")
+    widget("Original daily mix", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "opening a mix started playback"
+    key("alt+Left")
+    widget(personal, "button")
+    click(widget("Слушать «Новые открытия»", "button"))
+    wait(
+        lambda: log_contains("request=discovery-wave-session")
+        and media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original discovery song",
+        "Wave scenario starts from the discovery card",
+    )
+    widget("Слушать «Новые открытия»", "button")
+    click(widget("Сейчас играет: Original discovery song · Karin original recording", "button"))
+    widget("Моя волна · Новые открытия", "label")
+    key("Escape")
+    wait(lambda: not find("Моя волна · Новые открытия", "label"), "closed Now Playing")
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "discovery Wave stopped")
+
+    click(widget("Тренды", "toggle button"))
+    release = "Открыть альбом: First Home recommendation"
+    widget(release, "button")
+    widget("Открыть плейлист: Home recommendation playlist", "button")
+    rank_one = "1 место: Original river song"
+    rank_two = "2 место: Original lantern song"
+    chart_row(rank_one)
+    chart_row(rank_two)
+    capture("00e-discovery-trends")
+    click(widget(release, "button"))
+    wait(lambda: not find(release, "button"), "album detail replaced discovery")
+    widget("First Home recommendation", "label")
+    key("alt+Left")
+    chart_row(rank_one)
+
+    click(widget("Весь чарт", "button"))
+    wait(lambda: not find("Весь чарт", "button"), "full chart replaced discovery")
+    widget("Original chart", "label")
+    key("alt+Left")
+    click(chart_row(rank_one))
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original river song",
+        "charted track uses shared playback",
+    )
+    playerctl("next")
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original lantern song",
+        "next follows chart position rather than response order",
+    )
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "chart playback stopped")
+    click(widget("Главная", "toggle button"))
+    widget("Варианты «Моей волны»", "label")
+
+
 def exercise_catalog_links():
     enter_catalog_link("https://unrelated.invalid/track/47")
     widget("Поддерживаются ссылки на треки и альбомы.", "label")
@@ -624,6 +695,7 @@ try:
     assert not find("Home recommendation playlist", "button")
     assert not find("Продолжить слушать") and not find("Сценарии Волны")
     capture("00-startup")
+    exercise_discovery()
     requests_before_wave = audio_requests()
     click(preset)
     wait(
@@ -976,6 +1048,7 @@ try:
         original_local_audio=True,
         home_wave_preset_seed="settingDiversity:discover",
         home_wave_preset_audio_played_and_stopped=True,
+        discovery_uses_account_feed_and_ranked_chart_playback=True,
         yandex_text_then_explicit_consent_then_lrclib=True,
         search_uses_music_service_fixture=True,
         real_account=False,

@@ -12,6 +12,7 @@ pub(super) struct History {
     sections: RefCell<Vec<Section>>,
     pub(super) details: RefCell<DetailHistory>,
     pub(super) detail_origin_scroll: Cell<f64>,
+    pub(super) discovery_detail_focus: glib::WeakRef<gtk::Widget>,
 }
 
 struct Section {
@@ -25,6 +26,7 @@ fn section_name(page: &str) -> Option<&'static str> {
         "collection" => Some("collection"),
         "library" => Some("library"),
         "playlists" => Some("playlists"),
+        "discovery" => Some("discovery"),
         _ => None,
     }
 }
@@ -167,6 +169,7 @@ impl Controller {
         self.retire_detail_history();
         self.navigation_history.sections.borrow_mut().clear();
         self.navigation_history.detail_origin_scroll.set(0.0);
+        self.navigation_history.discovery_detail_focus.set(None);
         self.sync_music_back();
     }
 

@@ -153,6 +153,97 @@ fn home_recommendations_use_the_validated_account_and_normalize_the_landing_feed
     assert!(requests[0].starts_with("GET /landing3?blocks=personalplaylists%2Cnew-releases%2Cnew-playlists&eitherUserId=1234 HTTP/1.1"));
 }
 
+#[test]
+fn discovery_shelves_keep_categories_and_their_own_preview_capacity() {
+    use crate::music::home_recommendations::HomeRecommendation;
+
+    let editorial: Vec<_> = (1..=25)
+        .map(|kind| json!({"type":"playlist","data":{"uid":99,"kind":kind,"title":format!("Pick {kind}")}}))
+        .collect();
+    let body = json!({"result":{"blocks":[
+        {"type":"new-playlists","entities":editorial},
+        {"type":"new-releases","entities":"unsupported"},
+        {"type":"new-releases","entities":[
+            null,
+            {"type":"playlist","data":{"uid":1234,"kind":5,"title":"Wrong type"}},
+            {"type":"album","data":{"id":42,"title":"New album","artists":[{"id":91,"name":"Album artist"}]}},
+            {"type":"album","data":{"id":42,"title":"Duplicate album"}}
+        ]},
+        {"type":"personal-playlists","entities":[
+            {"type":"personal-playlist","data":{"ready":false,"data":{"uid":1234,"kind":6,"title":"Not ready"}}},
+            {"type":"personal-playlist","data":{"ready":true,"data":{"uid":1234,"kind":8,"title":"Playlist of the day"}}}
+        ]}
+    ]}})
+    .to_string();
+    let (service, server, listener) = search_fixture(vec![(200, body)]);
+    let shelves = service.discovery_recommendations(&token()).unwrap();
+    assert_eq!(shelves.personal.len(), 1);
+    assert_eq!(shelves.personal[0].title(), "Playlist of the day");
+    assert_eq!(shelves.releases.len(), 1);
+    assert_eq!(shelves.releases[0].title(), "New album");
+    assert!(matches!(
+        &shelves.releases[0],
+        HomeRecommendation::Album { artists, .. } if artists == &["Album artist"]
+    ));
+    assert_eq!(shelves.editorial.len(), 24);
+    assert_eq!(shelves.editorial[0].title(), "Pick 1");
+    assert_eq!(shelves.editorial[23].title(), "Pick 24");
+    let requests = complete(server, listener);
+    assert!(requests[0].starts_with("GET /landing3?blocks=personalplaylists%2Cnew-releases%2Cnew-playlists&eitherUserId=1234 HTTP/1.1"));
+}
+
+#[test]
+fn discovery_chart_uses_the_nested_playlist_and_actual_ranks() {
+    use crate::music::home_recommendations::DiscoveryChartProgress;
+
+    let (unvalidated, server, listener) = fixture(vec![]);
+    assert!(unvalidated.discovery_chart(&token()).is_err());
+    assert!(complete(server, listener).is_empty());
+
+    let item = |position, id, progress| {
+        json!({
+            "id": id,
+            "track":{"id":id,"title":format!("Chart song {id}"),"artists":[{"id":91,"name":"Artist"}],"available":true},
+            "chart":{"position":position,"progress":progress,"shift":1,"listeners":500}
+        })
+    };
+    let mut tracks = vec![
+        item(5, 23, "unsupported"),
+        item(3, 21, "down"),
+        item(1, 21, "up"),
+        item(1, 29, "new"),
+        item(2, 22, "new"),
+        item(0, 27, "new"),
+        json!({"id":99,"track":false,"chart":{"position":3}}),
+    ];
+    tracks.extend((6..=108).map(|position| item(position, 30 + position, "same")));
+    let body = json!({"result":{"type":"chart","title":"Trend page",
+        "chart":{"owner":{"uid":42},"uid":42,"kind":9,"title":"Chart","trackCount":108,
+            "cover":{"uri":"avatars.yandex.net/get-music-content/1/chart/%%"},"tracks":tracks}
+    }})
+    .to_string();
+    let (service, server, listener) = search_fixture(vec![(200, body)]);
+    let chart = service.discovery_chart(&token()).unwrap();
+    assert_eq!(chart.playlist.title, "Chart");
+    assert_eq!(chart.playlist.id.owner, "42");
+    assert_eq!(chart.playlist.id.kind, "9");
+    assert_eq!(chart.playlist.track_count, Some(108));
+    assert!(chart.playlist.cover.is_some());
+    assert_eq!(chart.tracks.len(), 100);
+    assert_eq!(chart.tracks[0].position, 1);
+    assert_eq!(chart.tracks[0].track.id, "21");
+    assert_eq!(chart.tracks[0].track.artists, ["Artist"]);
+    assert!(chart.tracks[0].progress == Some(DiscoveryChartProgress::Up));
+    assert_eq!(chart.tracks[1].position, 2);
+    assert!(chart.tracks[1].progress == Some(DiscoveryChartProgress::New));
+    assert_eq!(chart.tracks[2].position, 5);
+    assert!(chart.tracks[2].progress.is_none());
+    assert_eq!(chart.tracks[3].position, 6);
+    assert!(chart.tracks[3].progress == Some(DiscoveryChartProgress::Same));
+    assert_eq!(chart.tracks.last().unwrap().position, 102);
+    assert!(complete(server, listener)[0].starts_with("GET /landing3/chart HTTP/1.1"));
+}
+
 fn assert_redacted(value: impl fmt::Debug) {
     let visible = format!("{value:?}");
     for private in [

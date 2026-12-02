@@ -28,6 +28,7 @@ WEBKIT = [
 FUNCTIONAL = [
     "native_now_playing_personalization_reuses_transport_and_renders_backdrops",
     "native_personalized_workspace_navigation_and_panel",
+    "native_discovery_filter_and_more_keep_keyboard_focus",
     "native_artwork_personalization_reuses_decoded_current_cover",
     "native_bundled_typography",
     "native_bundled_symbolic_icons_recolor",

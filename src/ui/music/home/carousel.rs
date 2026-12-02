@@ -14,20 +14,42 @@ const WHEEL_STEP: f64 = 112.0;
 const CURRENT_WAVE_CLASS: &str = "music-home-wave-current";
 
 #[derive(Clone)]
-struct Rail {
+pub(in crate::ui::music) struct Rail {
     viewport: gtk::ScrolledWindow,
     wave_clamp: Option<adw::Clamp>,
     copies: [gtk::Box; 3],
-    backwards: gtk::Button,
-    forwards: gtk::Button,
+    pub(in crate::ui::music) backwards: gtk::Button,
+    pub(in crate::ui::music) forwards: gtk::Button,
     period: Rc<Cell<f64>>,
     centered: Rc<Cell<bool>>,
     wrapping: Rc<Cell<bool>>,
     center_wave: Option<Rc<dyn Fn()>>,
+    arrows_when_overflowing: bool,
+}
+
+enum RailMode {
+    Wave,
+    Collection,
+    Discovery,
 }
 
 impl Rail {
     fn new(name: &str, previous: &str, next: &str, wave: bool) -> Self {
+        let mode = if wave {
+            RailMode::Wave
+        } else {
+            RailMode::Collection
+        };
+        Self::build(name, previous, next, mode)
+    }
+
+    pub(in crate::ui::music) fn discovery_shelf(name: &str, previous: &str, next: &str) -> Self {
+        Self::build(name, previous, next, RailMode::Discovery)
+    }
+
+    fn build(name: &str, previous: &str, next: &str, mode: RailMode) -> Self {
+        let wave = matches!(mode, RailMode::Wave);
+        let discovery = matches!(mode, RailMode::Discovery);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -75,6 +97,7 @@ impl Rail {
             centered: Rc::default(),
             wrapping: Rc::default(),
             center_wave: None,
+            arrows_when_overflowing: discovery,
         };
         if wave {
             rail.center_wave = Some(rail.connect_wave_position());
@@ -82,11 +105,11 @@ impl Rail {
         } else {
             rail.connect_leading_position();
         }
-        rail.connect_motion();
+        rail.connect_motion(!discovery);
         rail
     }
 
-    fn widget(&self) -> &gtk::Widget {
+    pub(in crate::ui::music) fn widget(&self) -> &gtk::Widget {
         self.wave_clamp
             .as_ref()
             .map_or(self.viewport.upcast_ref(), |clamp| clamp.upcast_ref())
@@ -166,7 +189,8 @@ impl Rail {
         let period = self.period.clone();
         let centered = self.centered.clone();
         let adjustment = self.viewport.hadjustment();
-        adjustment.connect_changed(move |adjustment| {
+        let arrows_when_overflowing = self.arrows_when_overflowing;
+        let update = move |adjustment: &gtk::Adjustment| {
             let (
                 Some(viewport),
                 [Some(left), Some(center), Some(right)],
@@ -187,6 +211,12 @@ impl Rail {
                 return;
             }
             let looping = content_width > 0 && f64::from(content_width) > page + 1.0;
+            if arrows_when_overflowing {
+                back.set_visible(looping);
+                forward.set_visible(looping);
+                back.set_sensitive(looping);
+                forward.set_sensitive(looping);
+            }
             let changed = left.is_visible() != looping;
             if changed {
                 centered.set(false);
@@ -218,10 +248,15 @@ impl Rail {
             if !centered.replace(true) {
                 adjustment.set_value(span);
             }
-        });
+        };
+        adjustment.connect_changed(update.clone());
+        if arrows_when_overflowing {
+            self.viewport
+                .connect_map(move |scroll| update(&scroll.hadjustment()));
+        }
     }
 
-    fn connect_motion(&self) {
+    fn connect_motion(&self, vertical_wheel: bool) {
         let period = self.period.clone();
         let centered = self.centered.clone();
         let wrapping = self.wrapping.clone();
@@ -260,10 +295,15 @@ impl Rail {
             let Some(adjustment) = adjustment.upgrade().filter(|_| span > 0.0) else {
                 return glib::Propagation::Proceed;
             };
+            let shift = controller
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::SHIFT_MASK);
             let delta = if horizontal.abs() >= vertical.abs() {
                 horizontal
-            } else {
+            } else if vertical_wheel || shift {
                 vertical
+            } else {
+                return glib::Propagation::Proceed;
             };
             if delta == 0.0 {
                 return glib::Propagation::Proceed;
@@ -365,7 +405,11 @@ impl Rail {
         self.viewport.add_controller(gesture);
     }
 
-    fn set_cards(&self, count: usize, render: impl Fn(usize) -> gtk::Button) {
+    pub(in crate::ui::music) fn set_cards(
+        &self,
+        count: usize,
+        render: impl Fn(usize) -> gtk::Button,
+    ) {
         if let Some(clamp) = &self.wave_clamp {
             // Keep the mirrors mounted across allocation changes, and the
             // viewport narrower than a complete lap of the carousel.
@@ -394,8 +438,9 @@ impl Rail {
             }
         }
         self.widget().set_visible(count > 0);
-        self.backwards.set_visible(count > 1);
-        self.forwards.set_visible(count > 1);
+        let show_arrows = !self.arrows_when_overflowing && count > 1;
+        self.backwards.set_visible(show_arrows);
+        self.forwards.set_visible(show_arrows);
         if wave {
             self.backwards.set_sensitive(count > 1);
             self.forwards.set_sensitive(count > 1);

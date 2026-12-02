@@ -187,6 +187,7 @@ fn track(id: &str) -> Value {
     let title = match id {
         "46" => "Original river song",
         "48" => "Original Wave song",
+        "49" => "Original discovery song",
         _ => "Original lantern song",
     };
     json!({
@@ -313,35 +314,61 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
                 ]}
             }}})
         }
+        "/rotor/stations/dashboard" => json!({"result":{"stations":[
+            {"station":{"id":{"type":"query-2-vibe","tag":"123"},"name":"Новые открытия"}}
+        ]}}),
+        "/rotor/stations/list" => json!({"result":[
+            {"station":{"id":{"type":"genre","tag":"jazz"},"name":"Джаз"}},
+            {"station":{"id":{"type":"activity","tag":"workout"},"name":"Тренировка"}}
+        ]}),
         "/rotor/session/new" => {
-            let expected = json!({
-                "seeds": ["user:onyourwave", "settingDiversity:discover"],
-                "includeTracksInResponse": true,
-                "includeWaveModel": true
-            });
-            if method != "POST" || serde_json::from_slice::<Value>(&body).ok() != Some(expected) {
+            let Ok(request) = serde_json::from_slice::<Value>(&body) else {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            };
+            if method != "POST"
+                || request["includeTracksInResponse"] != true
+                || request["includeWaveModel"] != true
+            {
                 return reply(&mut stream, 400, "application/json", b"{}");
             }
-            eprintln!(
-                "Karin executable fixture: request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
-            );
-            json!({"result": {
-                "radioSessionId": "original-home-wave",
-                "batchId": "original-home-wave-initial",
-                "acceptedSeeds": [
-                    {"type":"user","tag":"onyourwave"},
-                    {"type":"settingDiversity","tag":"discover"}
-                ],
-                "sequence": [{"type":"track","track":{"id":48}}]
-            }})
+            if request["seeds"] == json!(["user:onyourwave", "settingDiversity:discover"]) {
+                eprintln!(
+                    "Karin executable fixture: request=home-wave-session seeds=user:onyourwave,settingDiversity:discover"
+                );
+                json!({"result": {
+                    "radioSessionId": "original-home-wave",
+                    "batchId": "original-home-wave-initial",
+                    "acceptedSeeds": [
+                        {"type":"user","tag":"onyourwave"},
+                        {"type":"settingDiversity","tag":"discover"}
+                    ],
+                    "sequence": [{"type":"track","track":{"id":48}}]
+                }})
+            } else if request["seeds"] == json!(["query-2-vibe:123"]) {
+                eprintln!("Karin executable fixture: request=discovery-wave-session");
+                json!({"result": {
+                    "radioSessionId": "original-discovery-wave",
+                    "batchId": "original-discovery-wave-initial",
+                    "acceptedSeeds": [{"type":"query-2-vibe","tag":"123"}],
+                    "sequence": [{"type":"track","track":{"id":49}}]
+                }})
+            } else {
+                return reply(&mut stream, 400, "application/json", b"{}");
+            }
         }
-        "/rotor/session/original-home-wave/tracks" if method == "POST" => {
+        "/rotor/session/original-home-wave/tracks"
+        | "/rotor/session/original-discovery-wave/tracks"
+            if method == "POST" =>
+        {
             json!({"result": {
                 "batchId": "original-home-wave-next",
                 "sequence": [{"type":"track","track":{"id":47}}]
             }})
         }
-        "/rotor/session/original-home-wave/feedback" if method == "POST" => {
+        "/rotor/session/original-home-wave/feedback"
+        | "/rotor/session/original-discovery-wave/feedback"
+            if method == "POST" =>
+        {
             let Some(request) = serde_json::from_slice::<Value>(&body).ok() else {
                 return reply(&mut stream, 400, "application/json", b"{}");
             };
@@ -360,15 +387,31 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
                 url.query_pairs()
                     .any(|(key, value)| key == "eitherUserId" && value == "1234")
             );
+            eprintln!("Karin executable fixture: request=discovery-landing");
             json!({"result":{"blocks":[
+                {"type":"personal-playlists","entities":[
+                    {"type":"personal-playlist","data":{"ready":true,"data":{
+                        "uid":1234,"kind":79,"title":"Original daily mix","trackCount":2
+                    }}}
+                ]},
                 {"type":"new-releases","entities":[
-                    {"type":"album","data":{"id":8,"title":"First Home recommendation","available":true}},
+                    {"type":"album","data":{"id":8,"title":"First Home recommendation","available":true,
+                        "artists":[{"id":11,"name":"Karin original recording"}]}},
                     {"type":"album","data":{"id":9,"title":"Second Home recommendation","available":true}}
                 ]},
                 {"type":"new-playlists","entities":[
                     {"type":"playlist","data":{"uid":1234,"kind":78,"title":"Home recommendation playlist","trackCount":2}}
                 ]}
             ]}})
+        }
+        "/landing3/chart" => {
+            eprintln!("Karin executable fixture: request=discovery-chart");
+            json!({"result":{"chart":{
+                "uid":1234,"kind":80,"title":"Original chart","trackCount":2,"tracks":[
+                    {"track":track("47"),"chart":{"position":2,"progress":"down"}},
+                    {"track":track("46"),"chart":{"position":1,"progress":"up"}}
+                ]
+            }}})
         }
         "/albums/8/with-tracks" | "/albums/9/with-tracks" => {
             let (id, title) = if url.path().starts_with("/albums/8/") {
@@ -383,6 +426,17 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
         "/users/1234/playlists/78" => {
             json!({"result": {
                 "uid": 1234, "kind": 78, "title": "Home recommendation playlist", "trackCount": 2,
+                "tracks": [{"id": 46}, {"id": 47}]
+            }})
+        }
+        "/users/1234/playlists/79" | "/users/1234/playlists/80" => {
+            let (kind, title) = if parts[4] == "79" {
+                (79, "Original daily mix")
+            } else {
+                (80, "Original chart")
+            };
+            json!({"result": {
+                "uid": 1234, "kind": kind, "title": title, "trackCount": 2,
                 "tracks": [{"id": 46}, {"id": 47}]
             }})
         }

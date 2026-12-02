@@ -24,6 +24,7 @@ mod continuous_loading;
 mod design_tests;
 #[cfg(test)]
 mod diagnostic_tests;
+mod discovery;
 mod home;
 mod interactions;
 mod login;
@@ -146,13 +147,15 @@ struct Widgets {
     home_recommendations: home::carousel::Carousel,
     home_wave: home::WaveParts,
     home_library: home::library::Library,
+    discovery: Rc<discovery::Discovery>,
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
-    nav_labels: [gtk::Label; 3],
+    nav_labels: [gtk::Label; 4],
     nav_wave: gtk::ToggleButton,
     nav_liked: gtk::ToggleButton,
     nav_playlists: gtk::ToggleButton,
+    nav_discovery: gtk::ToggleButton,
     nav_search: gtk::Button,
     search_header: search_header::SearchHeader,
     library_feedback: gtk::Box,
@@ -453,9 +456,16 @@ impl MusicPane {
             "Плейлисты",
             "win.music-playlists",
         );
-        nav_liked.set_group(Some(&nav_wave));
-        nav_playlists.set_group(Some(&nav_wave));
-        for button in [&nav_wave, &nav_liked, &nav_playlists] {
+        let (nav_discovery, label_discovery) = search_header::section_button(
+            "music-tab-discovery",
+            "karin-discover-symbolic",
+            "Что послушать",
+            "win.music-discovery",
+        );
+        for button in [&nav_liked, &nav_playlists, &nav_discovery] {
+            button.set_group(Some(&nav_wave));
+        }
+        for button in [&nav_wave, &nav_liked, &nav_playlists, &nav_discovery] {
             segments.append(button);
         }
         nav_wave.set_active(true);
@@ -489,9 +499,11 @@ impl MusicPane {
             home_library,
         } = home::HomeParts::new();
         stack.add_titled(&home, Some("home"), "Главная");
-        // These retained discovery views are loaded only when shown.
+        // These retained views are loaded only when shown.
         stack.add_named(&wave_tools, Some("wave-tools"));
         stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
+        let discovery = Rc::new(discovery::Discovery::new());
+        stack.add_titled(&discovery.widget, Some("discovery"), "Что послушать");
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -703,13 +715,15 @@ impl MusicPane {
             home_recommendations,
             home_wave,
             home_library,
+            discovery,
             stack,
             library_mode,
             primary_navigation: navigation,
-            nav_labels: [label_wave, label_liked, label_playlists],
+            nav_labels: [label_wave, label_liked, label_playlists, label_discovery],
             nav_wave,
             nav_liked,
             nav_playlists,
+            nav_discovery,
             nav_search,
             search_header,
             library_feedback,
@@ -882,6 +896,7 @@ impl MusicPane {
                 self.controller.widgets.nav_liked.clone().upcast()
             }
             "music-playlists" => self.controller.widgets.nav_playlists.clone().upcast(),
+            "music-discovery" => self.controller.widgets.nav_discovery.clone().upcast(),
             "music-home" => self.controller.widgets.nav_wave.clone().upcast(),
             "music-queue" => self.controller.widgets.queue_rows.clone().upcast(),
             _ => self.controller.widgets.login.clone().upcast(),
@@ -1086,6 +1101,7 @@ impl Controller {
         self.connect_account_menu();
         self.connect_home_player();
         self.connect_home_carousels();
+        self.widgets.discovery.bind(self);
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1175,6 +1191,9 @@ impl Controller {
                     this.widgets
                         .nav_playlists
                         .set_active(route.as_deref() == Some("playlists"));
+                    this.widgets
+                        .nav_discovery
+                        .set_active(route.as_deref() == Some("discovery"));
                     this.model.borrow_mut().view_generation += 1;
                     this.interrupt_feed_reads(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Detail);
@@ -1250,6 +1269,7 @@ impl Controller {
                 "playlists",
                 &["<Primary>3", "<Primary>p"][..],
             ),
+            ("music-discovery", "discovery", &["<Primary>4"][..]),
             ("music-search", "search", &["<Primary>f"][..]),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -1312,12 +1332,14 @@ impl Controller {
             self.widgets.home_player.render(None, self.artwork.as_ref());
             self.widgets.home_wave_presets.clear();
             self.widgets.home_recommendations.clear();
+            self.widgets.discovery.clear();
         }
         self.widgets.player_surface.set_visible(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
         self.widgets.nav_liked.set_sensitive(ready);
         self.widgets.nav_playlists.set_sensitive(ready);
+        self.widgets.nav_discovery.set_sensitive(ready);
         self.widgets.nav_search.set_sensitive(ready);
         self.widgets.library_refresh.set_sensitive(ready);
         // Independent lanes accept actions during unrelated work. Repeated
@@ -1334,6 +1356,7 @@ impl Controller {
                 "music-collection",
                 "music-library",
                 "music-playlists",
+                "music-discovery",
                 "music-search",
             ] {
                 if let Some(action) = window
@@ -2367,6 +2390,7 @@ mod tests {
             "music-collection",
             "music-library",
             "music-playlists",
+            "music-discovery",
             "music-search",
             "music-queue",
         ] {

@@ -405,7 +405,13 @@ fn personal_tuning_uses_only_advertised_seeds_and_requires_their_confirmation() 
 
 #[test]
 fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_order() {
-    let settings = serde_json::json!({"result":{"blocks":[
+    let settings = serde_json::json!({"result":{
+      "settingRestrictions":{"moodEnergy":{"type":"enum","possibleValues":[
+        {"name":"Любое","value":"any","serializedSeed":"settingMoodEnergy:any","unspecified":true},
+        {"name":"Спокойное","value":"calm","serializedSeed":"settingMoodEnergy:calm"},
+        {"name":"Wrong group","value":"discover","serializedSeed":"settingDiversity:discover"}
+      ]}},
+      "blocks":[
         {"type":"unknown","items":[{"id":{"type":"activity","tag":"invented"},"name":"Ignored"}]},
         {"type":"contexts","items":[
             {"id":{"type":"activity","tag":"working"},"name":"Занятие"},
@@ -460,6 +466,16 @@ fn discovery_merges_advertised_activity_recommendation_and_genre_in_provider_ord
     assert!(discovery.scenarios[0].kind() == WaveScenarioKind::Activity);
     assert!(discovery.scenarios[1].kind() == WaveScenarioKind::Recommendation);
     assert!(discovery.scenarios[2].kind() == WaveScenarioKind::Genre);
+    assert_eq!(discovery.moods.len(), 1);
+    assert_eq!(discovery.moods[0].title, "Спокойное");
+    assert_eq!(discovery.moods[0].tag, "calm");
+    let WaveSource::TunedPersonal(tuning) = &discovery.moods[0].source else {
+        panic!("advertised mood must use the personal Wave seed");
+    };
+    assert_eq!(
+        tuning.seed_pairs().collect::<Vec<_>>(),
+        [("settingMoodEnergy", "calm")]
+    );
     assert_eq!(
         service
             .begin_wave_from(

@@ -1206,7 +1206,8 @@ impl Controller {
 
 fn wave_display_name(source: &WaveSource) -> Option<Arc<str>> {
     let label = match source {
-        WaveSource::Personal | WaveSource::Station(_) => return None,
+        WaveSource::Personal => return None,
+        WaveSource::Station(station) => station.title(),
         WaveSource::Track(_) => "По треку",
         WaveSource::Album(_) => "По альбому",
         WaveSource::Artist(_) => "По исполнителю",

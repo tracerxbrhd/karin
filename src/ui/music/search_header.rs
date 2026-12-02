@@ -4,6 +4,8 @@ use adw::prelude::*;
 use gtk::{glib, subclass::prelude::*};
 use std::cell::{Cell, OnceCell};
 
+const TOP_SEARCH_GAP: i32 = 2;
+
 #[derive(Debug)]
 struct Children {
     slot: gtk::Stack,
@@ -45,7 +47,7 @@ impl SearchHeader {
     pub(super) fn new(tabs: &gtk::Box, entry: &gtk::SearchEntry, toggle: &gtk::Button) -> Self {
         let header: Self = glib::Object::new();
         header.set_orientation(gtk::Orientation::Horizontal);
-        header.set_spacing(4);
+        header.set_spacing(TOP_SEARCH_GAP);
         // GtkStack measures both pages, so the entry occupies the same title
         // slot as the tabs. The trailing toggle stays next to either page.
         // Leave room for a compact field at the window minimum, while the
@@ -128,6 +130,7 @@ impl SearchHeader {
             gtk::Orientation::Horizontal
         };
         self.set_orientation(orientation);
+        self.set_spacing(if vertical { 4 } else { TOP_SEARCH_GAP });
         c.tabs.set_orientation(orientation);
         c.tabs.set_spacing(if vertical { 4 } else { 2 });
         c.toggle.set_width_request(if vertical { 40 } else { 26 });

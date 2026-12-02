@@ -17,6 +17,11 @@
     padding: 0 8px;
 }
 
+/* Keep the four destinations within the shared search slot at minimum width. */
+.karin-presentation-root .music-header .music-header-tab {
+    padding: 0;
+}
+
 .karin-presentation-root .music-workspace-search {
     padding: 8px 14px 4px;
 }

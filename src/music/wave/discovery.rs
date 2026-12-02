@@ -3,11 +3,15 @@
 
 use super::{
     MusicError, MusicService, SearchBinding, SeedWire, WaveSource, catalog_id, read_body_bounded,
+    settings::{SettingsWire, WaveSettingCategory, WaveTuning},
 };
 use crate::{music::Envelope, session::AccessToken};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    hash::{Hash, Hasher},
+};
 
 const MAX_DIRECTORY_BODY: usize = 4 * 1024 * 1024;
 const MAX_SCENARIOS: usize = 600;
@@ -42,15 +46,35 @@ impl StationKind {
 }
 
 /// An advertised selector. Its private fields prevent callers from inventing seeds.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct WaveStation {
     kind: StationKind,
     tag: String,
+    title: String,
 }
 
 impl WaveStation {
     pub(super) fn seed(&self) -> (&'static str, String) {
         (self.kind.seed(), self.tag.clone())
+    }
+
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+impl PartialEq for WaveStation {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.tag == other.tag
+    }
+}
+
+impl Eq for WaveStation {}
+
+impl Hash for WaveStation {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.tag.hash(state);
     }
 }
 
@@ -64,7 +88,6 @@ pub(crate) enum WaveScenarioKind {
 #[derive(Clone)]
 pub(crate) struct WaveScenario {
     station: WaveStation,
-    title: String,
 }
 
 impl WaveScenario {
@@ -73,7 +96,7 @@ impl WaveScenario {
     }
 
     pub(crate) fn title(&self) -> &str {
-        &self.title
+        self.station.title()
     }
 
     pub(crate) fn kind(&self) -> WaveScenarioKind {
@@ -91,7 +114,14 @@ impl WaveScenario {
 
 pub(crate) struct WaveDiscovery {
     pub(crate) scenarios: Vec<WaveScenario>,
+    pub(crate) moods: Vec<WaveMood>,
     pub(crate) catalogue_partial: bool,
+}
+
+pub(crate) struct WaveMood {
+    pub(crate) title: String,
+    pub(crate) tag: String,
+    pub(crate) source: WaveSource,
 }
 
 #[derive(Deserialize)]
@@ -136,8 +166,11 @@ impl StationWire {
             return None;
         }
         Some(WaveScenario {
-            station: WaveStation { kind, tag },
-            title: title.to_owned(),
+            station: WaveStation {
+                kind,
+                tag,
+                title: title.to_owned(),
+            },
         })
     }
 }
@@ -154,7 +187,7 @@ impl MusicService {
         token: &AccessToken,
     ) -> Result<WaveDiscovery, MusicError> {
         let binding = self.search_binding(token)?;
-        let settings = self.read_personal_wave_settings(token);
+        let mut settings = self.read_personal_wave_settings(token);
         self.check_search_binding(token, &binding)?;
         let dashboard = self.get::<DashboardWire>(token, &["rotor", "stations", "dashboard"], &[]);
         self.check_search_binding(token, &binding)?;
@@ -165,6 +198,27 @@ impl MusicService {
         if let (Err(settings), Err(_), Err(_)) = (&settings, &dashboard, &directory) {
             return Err(*settings);
         }
+        let mood_group = settings
+            .as_mut()
+            .map(SettingsWire::take_groups)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|group| matches!(group.category(), WaveSettingCategory::Mood));
+        let moods = mood_group.map_or_else(Vec::new, |group| {
+            group
+                .choices()
+                .enumerate()
+                .map(|(index, (title, tag))| {
+                    let mut tuning = WaveTuning::default();
+                    tuning.choose(&group, index + 1);
+                    WaveMood {
+                        title: title.to_owned(),
+                        tag: tag.to_owned(),
+                        source: tuning.into_source(),
+                    }
+                })
+                .collect()
+        });
         let contexts = settings
             .into_iter()
             .filter_map(|settings| settings.blocks)
@@ -194,6 +248,7 @@ impl MusicService {
             .collect();
         Ok(WaveDiscovery {
             scenarios,
+            moods,
             catalogue_partial,
         })
     }

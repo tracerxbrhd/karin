@@ -203,6 +203,19 @@ impl GroupWire {
     }
 }
 
+impl SettingsWire {
+    pub(super) fn take_groups(&mut self) -> Vec<WaveSettingGroup> {
+        let Some(groups) = self.setting_restrictions.take() else {
+            return Vec::new();
+        };
+        WaveSettingCategory::ALL
+            .into_iter()
+            .zip([groups.diversity, groups.mood_energy, groups.language])
+            .filter_map(|(category, group)| group?.normalize(category))
+            .collect()
+    }
+}
+
 impl MusicService {
     pub(super) fn read_personal_wave_settings(
         &self,
@@ -220,15 +233,8 @@ impl MusicService {
         token: &AccessToken,
     ) -> Result<Vec<WaveSettingGroup>, MusicError> {
         let binding = self.search_binding(token)?;
-        let response = self.read_personal_wave_settings(token)?;
+        let mut response = self.read_personal_wave_settings(token)?;
         self.check_search_binding(token, &binding)?;
-        let Some(groups) = response.setting_restrictions else {
-            return Ok(Vec::new());
-        };
-        Ok(WaveSettingCategory::ALL
-            .into_iter()
-            .zip([groups.diversity, groups.mood_energy, groups.language])
-            .filter_map(|(category, group)| group?.normalize(category))
-            .collect())
+        Ok(response.take_groups())
     }
 }

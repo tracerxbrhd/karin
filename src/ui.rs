@@ -37,7 +37,8 @@ pub fn prepare_typography() -> Result<(), FontError> {
 
 use crate::{application::ConnectionService, config};
 
-const NAV_LABELS_MIN_WIDTH: i32 = 760;
+// Four destinations share the native title slot with the window controls.
+const NAV_LABELS_MIN_WIDTH: i32 = 880;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -108,7 +109,7 @@ impl MainWindow {
     pub fn show_page(&self, name: &str) {
         match name {
             "music-home" | "music-search" | "music-queue" | "music-collection"
-            | "music-library" | "music-playlists" => {
+            | "music-library" | "music-playlists" | "music-discovery" => {
                 self.stack.set_visible_child_name("home");
                 let _ = gtk::prelude::WidgetExt::activate_action(
                     &self.window,
@@ -153,6 +154,7 @@ impl MainWindow {
             "music-collection",
             "music-library",
             "music-playlists",
+            "music-discovery",
             "music-search",
             "music-queue",
         ] {
@@ -754,6 +756,7 @@ fn build_shell(
         "music-collection",
         "music-library",
         "music-playlists",
+        "music-discovery",
         "music-search",
         "music-queue",
         "overview",
@@ -805,6 +808,7 @@ fn build_shell(
                         "music-collection" => Some("collection"),
                         "music-library" => Some("library"),
                         "music-playlists" => Some("playlists"),
+                        "music-discovery" => Some("discovery"),
                         "music-queue" => None,
                         _ => None,
                     };

@@ -299,6 +299,7 @@ impl Controller {
             &self.widgets.nav_wave,
             &self.widgets.nav_liked,
             &self.widgets.nav_playlists,
+            &self.widgets.nav_discovery,
         ] {
             if let Some(content) = button.child() {
                 content.set_halign(align);
@@ -353,8 +354,8 @@ mod tests {
     #[test]
     fn presentation_preferences_respect_the_native_header_capacity() {
         let options = Personalization::default();
-        assert!(!NavigationLayout::for_width(759, options).labels);
-        let normal = NavigationLayout::for_width(760, options);
+        assert!(!NavigationLayout::for_width(NAV_LABELS_MIN_WIDTH - 1, options).labels);
+        let normal = NavigationLayout::for_width(NAV_LABELS_MIN_WIDTH, options);
         assert_eq!(normal.position, NavigationPosition::Top);
         assert!(normal.labels && !normal.search_label);
         let icons = Personalization {

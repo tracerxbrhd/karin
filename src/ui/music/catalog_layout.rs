@@ -150,15 +150,23 @@ fn song_list(list: &gtk::ListBox) {
     list.add_css_class("music-track-list");
 }
 
+pub(super) enum CatalogTileStyle {
+    Cover,
+    Artist,
+    Discovery,
+}
+
 pub(super) fn catalog_tile(
     loader: Option<&ArtworkLoader>,
     cover: Option<&CoverArt>,
     title: &str,
     subtitle: &str,
-    artist: bool,
+    style: CatalogTileStyle,
 ) -> gtk::Button {
+    const COVER_SIDE: i32 = 160;
+    let discovery = matches!(style, CatalogTileStyle::Discovery);
     let button = gtk::Button::new();
-    button.set_width_request(176);
+    button.set_width_request(COVER_SIDE + if discovery { 8 } else { 16 });
     button.set_hexpand(false);
     button.set_halign(gtk::Align::Start);
     button.set_valign(gtk::Align::Start);
@@ -166,9 +174,9 @@ pub(super) fn catalog_tile(
     button.add_css_class("music-catalog-tile");
     button.set_tooltip_text(Some(title));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let art = cover_widget(loader, cover, 160);
+    let art = cover_widget(loader, cover, COVER_SIDE);
     art.set_halign(gtk::Align::Center);
-    if artist {
+    if matches!(style, CatalogTileStyle::Artist) {
         art.add_css_class("music-artist-art");
     }
     content.append(&art);
@@ -176,15 +184,27 @@ pub(super) fn catalog_tile(
     heading.set_wrap(true);
     heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     heading.set_lines(2);
-    heading.set_max_width_chars(22);
+    heading.set_max_width_chars(if discovery { 13 } else { 22 });
     heading.add_css_class("heading");
     content.append(&heading);
     if !subtitle.is_empty() {
         let subtitle = compact_label(subtitle, "music-catalog-subtitle");
+        if discovery {
+            subtitle.set_max_width_chars(13);
+        }
         subtitle.add_css_class("dim-label");
         content.append(&subtitle);
     }
-    button.set_child(Some(&content));
+    if discovery {
+        let clamp = adw::Clamp::builder()
+            .maximum_size(COVER_SIDE)
+            .tightening_threshold(COVER_SIDE)
+            .child(&content)
+            .build();
+        button.set_child(Some(&clamp));
+    } else {
+        button.set_child(Some(&content));
+    }
     button
 }
 
@@ -886,6 +906,16 @@ impl Controller {
             self.navigation_history
                 .detail_origin_scroll
                 .set(self.music_scroll());
+            if origin == "discovery" {
+                let focus = self
+                    .window
+                    .upgrade()
+                    .and_then(|window| gtk::prelude::GtkWindowExt::focus(&window))
+                    .filter(|widget| widget.is_ancestor(&self.widgets.discovery.widget));
+                self.navigation_history
+                    .discovery_detail_focus
+                    .set(focus.as_ref());
+            }
         }
         if !self.refreshing_detail.get() {
             self.cancel_delivery();
@@ -915,6 +945,7 @@ impl Controller {
             "home" => "На главную",
             "collection" => "Назад в мою коллекцию",
             "playlists" => "Назад к плейлистам",
+            "discovery" => "Назад к разделу «Что послушать»",
             _ => "Назад в библиотеку",
         };
         let back = icon_button("karin-chevron-left-symbolic", label);
@@ -974,6 +1005,18 @@ impl Controller {
             }
             "playlists" => {
                 self.widgets.nav_playlists.grab_focus();
+            }
+            "discovery" => {
+                let restored = self
+                    .navigation_history
+                    .discovery_detail_focus
+                    .upgrade()
+                    .is_some_and(|widget| {
+                        widget.is_ancestor(&self.widgets.discovery.widget) && widget.grab_focus()
+                    });
+                if !restored {
+                    self.widgets.nav_discovery.grab_focus();
+                }
             }
             "queue" => {
                 if let Some(row) = self.widgets.queue_rows.first_child() {

@@ -254,10 +254,15 @@ impl Controller {
     pub(super) fn render_catalog_refresh(&self) {
         let operation = self.refresh_operation();
         let shelf = self.current_carousel();
-        let busy = shelf.map_or_else(
-            || self.catalog_refresh_busy(operation),
-            |shelf| shelf.parts(self).loading(),
-        );
+        let discovery = self.widgets.stack.visible_child_name().as_deref() == Some("discovery");
+        let busy = if discovery {
+            self.widgets.discovery.loading()
+        } else {
+            shelf.map_or_else(
+                || self.catalog_refresh_busy(operation),
+                |shelf| shelf.parts(self).loading(),
+            )
+        };
         let ready = {
             let model = self.model.borrow();
             model.account_valid && !model.closed
@@ -268,7 +273,9 @@ impl Controller {
             .and_then(|window| window.lookup_action("music-refresh"))
             .and_downcast::<gio::SimpleAction>()
         {
-            action.set_enabled(ready && (shelf.is_some() || operation.is_some()) && !busy);
+            action.set_enabled(
+                ready && (discovery || shelf.is_some() || operation.is_some()) && !busy,
+            );
             action.set_state(&(ready && busy).to_variant());
         }
     }
@@ -278,6 +285,10 @@ impl Controller {
             let model = self.model.borrow();
             model.account_valid && !model.closed
         };
+        if ready && self.widgets.stack.visible_child_name().as_deref() == Some("discovery") {
+            self.widgets.discovery.load(self, true);
+            return;
+        }
         if ready && let Some(shelf) = self.current_carousel() {
             self.load_home_carousel(shelf, true);
             return;

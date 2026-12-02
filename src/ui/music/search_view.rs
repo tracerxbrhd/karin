@@ -651,7 +651,7 @@ impl Controller {
                 album.cover.as_ref(),
                 &album.title,
                 &album.artists.join(", "),
-                false,
+                catalog_layout::CatalogTileStyle::Cover,
             );
             tile.set_widget_name("music-search-album-tile");
             tile.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -678,7 +678,7 @@ impl Controller {
                 artist.cover.as_ref(),
                 &artist.name,
                 "Исполнитель",
-                true,
+                catalog_layout::CatalogTileStyle::Artist,
             );
             tile.set_widget_name("music-search-artist-tile");
             tile.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -709,7 +709,7 @@ impl Controller {
                 playlist.cover.as_ref(),
                 &playlist.title,
                 &subtitle,
-                false,
+                catalog_layout::CatalogTileStyle::Cover,
             );
             tile.set_widget_name("music-search-playlist-tile");
             tile.update_property(&[gtk::accessible::Property::Label(&format!(

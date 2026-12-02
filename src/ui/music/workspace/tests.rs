@@ -586,6 +586,16 @@ fn native_personalized_workspace_navigation_and_panel() {
     assert!(this.widgets.nav_liked.is_active());
     layout(&ui);
     capture_native("personalization-navigation-left");
+    click(&ui.window, id, &this.widgets.nav_discovery);
+    pump_until(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("discovery")
+            && this.widgets.nav_discovery.has_focus()
+    });
+    assert!(this.widgets.nav_discovery.is_active());
+    assert!(!this.widgets.nav_liked.is_active());
+    input(&["key", "--clearmodifiers", "alt+Left"]);
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
+    assert!(this.widgets.nav_liked.is_active());
     values.personalization.navigation_position = NavigationPosition::Right;
     values.personalization.navigation_presentation = NavigationPresentation::Icons;
     values.personalization.info_panel_position = InfoPanelPosition::Right;
@@ -611,6 +621,17 @@ fn native_personalized_workspace_navigation_and_panel() {
     assert!(this.track_info_preference());
     layout(&ui);
     capture_native("personalization-navigation-right-compact");
+    input(&["key", "--clearmodifiers", "ctrl+4"]);
+    pump_until(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("discovery")
+            && this.widgets.nav_discovery.has_focus()
+    });
+    assert_eq!(
+        this.widgets.nav_discovery.tooltip_text().as_deref(),
+        Some("Что послушать")
+    );
+    input(&["key", "--clearmodifiers", "alt+Left"]);
+    pump_until(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
 
     resize(&ui, 560, 650);
     pump_until(nav_in_header);

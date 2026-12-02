@@ -202,10 +202,16 @@ initial anchor when no active preset matches. The looping copies stay mounted
 through resizing, and the viewport settles after GTK allocates it. Refresh updates the choices
 without starting a session. Mouse-wheel, primary-button drag, buttons and
 keyboard navigation share the carousel. A drag is claimed after the horizontal
-threshold so it cannot accidentally start playback. Album and playlist
-recommendations retain their account-bound landing feed and catalog routes in
-an internal collection discovery page. Expanded Wave scenarios, pins and recent
-catalog state retain their existing services. Pins and local ordering use a separate
+threshold so it cannot accidentally start playback.
+
+[PR #63](https://github.com/tracerxbrhd/karin/pull/63) adds the primary discovery
+destination «Что послушать». «Для вас» opens personal playlists and the service's
+advertised Wave scenarios. «Тренды» shows releases, editorial playlists and a
+ranked chart preview. Opening a cover reuses the normal catalog detail route.
+Playing a chart track loads the returned chart order into the common queue.
+The landing, scenario and chart sources load only when needed, keep their last
+successful content during refresh, and drop outstanding results on account
+change. Empty shelves are omitted. Pins and local ordering use a separate
 private account-bound record removed through the forget barrier. Track,
 artist, album and playlist Wave actions retain their usual source admission.
 The Liked Tracks Wave shortcut uses the existing collection seed.

@@ -1056,6 +1056,7 @@ impl Controller {
         self.widgets.home_player.render(None, self.artwork.as_ref());
         self.widgets.home_wave_presets.clear();
         self.widgets.home_recommendations.clear();
+        self.widgets.discovery.clear();
         self.retire_catalog_rows();
         self.retire_playlist_management();
         let dialog = self.playlist_dialog.borrow_mut().take();
