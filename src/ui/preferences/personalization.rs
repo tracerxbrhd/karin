@@ -6,7 +6,7 @@ use adw::prelude::*;
 
 use crate::settings::{
     AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, NowPlayingVisualization,
-    Personalization, Preferences,
+    NowPlayingWaveSync, Personalization, Preferences,
 };
 
 use super::{Page, State};
@@ -36,7 +36,8 @@ pub(super) struct PersonalizationPage {
     info: PreviewChoice,
     footer: PreviewChoice,
     density: PreviewChoice,
-    visualization_choices: [(gtk::ToggleButton, NowPlayingVisualization); 3],
+    visualization: TextChoice<NowPlayingVisualization, 3>,
+    wave_sync: TextChoice<NowPlayingWaveSync, 4>,
     mini_visualization: adw::SwitchRow,
     pub(super) background: PreviewChoice,
     now_playing: PreviewChoice,
@@ -58,7 +59,6 @@ impl PersonalizationPage {
         let scheme = preview_choice(
             state,
             &preview_context,
-            &appearance,
             ("appearance", "Цветовая схема"),
             &[
                 ("Системная", Appearance::System),
@@ -71,7 +71,6 @@ impl PersonalizationPage {
         let accent = preview_choice(
             state,
             &preview_context,
-            &appearance,
             ("accent-mode", "Акцентный цвет"),
             &[
                 ("Системный", AccentMode::System),
@@ -81,6 +80,8 @@ impl PersonalizationPage {
             Preview::Accent,
             |values, selected| values.personalization.accent_mode = selected,
         );
+        appearance.add(&scheme.row);
+        appearance.add(&accent.row);
         let color_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
         color_row.add_css_class("karin-preference-choice");
         let custom_title = gtk::Label::builder()
@@ -149,7 +150,6 @@ impl PersonalizationPage {
         let navigation = preview_choice(
             state,
             &preview_context,
-            &layout,
             ("navigation-position", "Где расположить навигацию"),
             &[
                 ("Сверху", NavigationPosition::Top),
@@ -162,7 +162,6 @@ impl PersonalizationPage {
         let labels = preview_choice(
             state,
             &preview_context,
-            &layout,
             ("navigation-presentation", "Отображение навигации"),
             &[
                 ("Автоматически", NavigationPresentation::Auto),
@@ -175,7 +174,6 @@ impl PersonalizationPage {
         let info = preview_choice(
             state,
             &preview_context,
-            &layout,
             ("info-panel-position", "Информационная панель"),
             &[
                 ("Справа", InfoPanelPosition::Right),
@@ -187,7 +185,6 @@ impl PersonalizationPage {
         let footer = preview_choice(
             state,
             &preview_context,
-            &layout,
             ("player-bar-layout", "Нижний плеер"),
             &[
                 ("Стандартный", PlayerBarLayout::Standard),
@@ -199,7 +196,6 @@ impl PersonalizationPage {
         let density = preview_choice(
             state,
             &preview_context,
-            &layout,
             ("interface-density", "Плотность интерфейса"),
             &[
                 ("Стандартная", InterfaceDensity::Standard),
@@ -209,11 +205,19 @@ impl PersonalizationPage {
             |values, selected| values.personalization.interface_density = selected,
         );
 
+        for choice in [&navigation, &labels, &info, &footer, &density] {
+            layout.add(&choice.row);
+        }
+
         let player = group(&mut page, "now-playing", "Сейчас играет");
+        let player_controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        player_controls.set_widget_name("preferences-now-playing-controls");
+        // PreferencesGroup puts PreferencesRows in a separate list above
+        // ordinary children. Keep this section in one ordered container.
+        player.add(&player_controls);
         let background = preview_choice(
             state,
             &preview_context,
-            &player,
             ("now-playing-background", "Фон"),
             &[
                 ("Системный", NowPlayingBackground::System),
@@ -224,51 +228,34 @@ impl PersonalizationPage {
             Preview::Background,
             |values, selected| values.personalization.now_playing_background = selected,
         );
-        let visualization = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        visualization.set_widget_name("preferences-now-playing-visualization");
-        visualization.add_css_class("karin-preference-choice");
-        let title = gtk::Label::builder()
-            .label("Визуализация звука")
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["heading"])
-            .build();
-        visualization.append(&title);
-        let modes = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(true)
-            .min_children_per_line(1)
-            .max_children_per_line(3)
-            .column_spacing(6)
-            .row_spacing(6)
-            .build();
-        let visualization_choices = [
-            ("off", "Выключена", NowPlayingVisualization::Off),
-            ("wave", "Световая волна", NowPlayingVisualization::Wave),
-            ("spectrum", "Спектр", NowPlayingVisualization::Spectrum),
-        ]
-        .map(|(name, label, value)| {
-            let button = gtk::ToggleButton::with_label(label);
-            button.set_widget_name(&format!("preferences-visualization-{name}"));
-            button.add_css_class("karin-preference-option");
-            let state = Rc::clone(state);
-            button.connect_toggled(move |button| {
-                if button.is_active() {
-                    state.change(|values| values.personalization.now_playing_visualization = value);
-                }
-            });
-            let item = gtk::FlowBoxChild::builder()
-                .focusable(false)
-                .child(&button)
-                .build();
-            modes.append(&item);
-            (button, value)
-        });
-        for (button, _) in &visualization_choices[1..] {
-            button.set_group(Some(&visualization_choices[0].0));
-        }
-        visualization.append(&modes);
-        player.add(&visualization);
+        player_controls.append(&background.row);
+        let visualization = TextChoice::new(
+            state,
+            (
+                "now-playing-visualization",
+                "visualization",
+                "Визуализация звука",
+            ),
+            [
+                ("off", "Выключена", NowPlayingVisualization::Off),
+                ("wave", "Световая волна", NowPlayingVisualization::Wave),
+                ("spectrum", "Спектр", NowPlayingVisualization::Spectrum),
+            ],
+            |values, selected| values.personalization.now_playing_visualization = selected,
+        );
+        player_controls.append(&visualization.row);
+        let wave_sync = TextChoice::new(
+            state,
+            ("now-playing-wave-sync", "wave-sync", "Акценты волны"),
+            [
+                ("all", "Все частоты", NowPlayingWaveSync::All),
+                ("bass", "Низкие", NowPlayingWaveSync::Bass),
+                ("mid", "Средние", NowPlayingWaveSync::Mid),
+                ("treble", "Высокие", NowPlayingWaveSync::Treble),
+            ],
+            |values, selected| values.personalization.now_playing_wave_sync = selected,
+        );
+        player_controls.append(&wave_sync.row);
         let mini_visualization = adw::SwitchRow::builder()
             .title("Также использовать в Karin Mini")
             .title_lines(0)
@@ -283,11 +270,15 @@ impl PersonalizationPage {
                 });
             }
         });
-        player.add(&mini_visualization);
+        let mini_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        mini_list.append(&mini_visualization);
+        player_controls.append(&mini_list);
         let now_playing = preview_choice(
             state,
             &preview_context,
-            &player,
             ("now-playing-layout", "Размещение разделов"),
             &[
                 ("Автоматически", NowPlayingLayout::Auto),
@@ -296,6 +287,8 @@ impl PersonalizationPage {
             Preview::NowPlaying,
             |values, selected| values.personalization.now_playing_layout = selected,
         );
+
+        player_controls.append(&now_playing.row);
 
         let restore = group(&mut page, "restore", "Восстановление");
         let reset = gtk::Button::with_label("Восстановить стандартное оформление");
@@ -319,7 +312,8 @@ impl PersonalizationPage {
             info,
             footer,
             density,
-            visualization_choices,
+            visualization,
+            wave_sync,
             mini_visualization,
             background,
             now_playing,
@@ -331,17 +325,18 @@ impl PersonalizationPage {
     pub(super) fn render(&self, values: &Preferences, ready: bool) {
         let design = values.personalization;
         let preview_changed = self.preview_context.replace(design) != design;
-        for (button, mode) in &self.visualization_choices {
-            button.set_sensitive(ready);
-            if design.now_playing_visualization == *mode {
-                button.set_active(true);
-            }
+        let mode = design.now_playing_visualization;
+        self.visualization.render(mode, ready);
+        self.wave_sync.render(design.now_playing_wave_sync, ready);
+        let wave_active = mode == NowPlayingVisualization::Wave;
+        if !wave_active && crate::ui::disclosure::contains_focus(self.wave_sync.row.upcast_ref()) {
+            self.visualization.button(mode).grab_focus();
         }
+        self.wave_sync.row.set_visible(wave_active);
         self.mini_visualization
             .set_active(design.mini_player_visualization);
-        self.mini_visualization.set_sensitive(
-            ready && design.now_playing_visualization != NowPlayingVisualization::Off,
-        );
+        self.mini_visualization
+            .set_sensitive(ready && mode != NowPlayingVisualization::Off);
         for (row, selected) in [
             (&self.scheme, values.appearance as u32),
             (&self.accent, design.accent_mode as u32),
@@ -389,6 +384,78 @@ fn group(page: &mut Page, name: &'static str, title: &str) -> adw::PreferencesGr
     group
 }
 
+struct TextChoice<T, const N: usize> {
+    row: gtk::Box,
+    options: [(gtk::ToggleButton, T); N],
+}
+
+impl<T: Copy + PartialEq + 'static, const N: usize> TextChoice<T, N> {
+    fn new(
+        state: &Rc<State>,
+        (name, option_prefix, title): (&str, &str, &str),
+        choices: [(&str, &str, T); N],
+        changed: fn(&mut Preferences, T),
+    ) -> Self {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        row.set_widget_name(&format!("preferences-{name}"));
+        row.add_css_class("karin-preference-choice");
+        row.append(
+            &gtk::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["heading"])
+                .build(),
+        );
+        let buttons = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .max_children_per_line(N as u32)
+            .column_spacing(6)
+            .row_spacing(6)
+            .build();
+        let options = choices.map(|(name, label, value)| {
+            let button = gtk::ToggleButton::with_label(label);
+            button.set_widget_name(&format!("preferences-{option_prefix}-{name}"));
+            button.add_css_class("karin-preference-option");
+            let state = Rc::clone(state);
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    state.change(|values| changed(values, value));
+                }
+            });
+            buttons.append(
+                &gtk::FlowBoxChild::builder()
+                    .focusable(false)
+                    .child(&button)
+                    .build(),
+            );
+            (button, value)
+        });
+        if let Some((first, rest)) = options.split_first() {
+            for (button, _) in rest {
+                button.set_group(Some(&first.0));
+            }
+        }
+        row.append(&buttons);
+        Self { row, options }
+    }
+
+    fn render(&self, selected: T, ready: bool) {
+        self.row.set_sensitive(ready);
+        self.button(selected).set_active(true);
+    }
+
+    fn button(&self, value: T) -> &gtk::ToggleButton {
+        &self
+            .options
+            .iter()
+            .find(|(_, option)| *option == value)
+            .expect("every supported value has a settings choice")
+            .0
+    }
+}
+
 pub(super) struct PreviewChoice {
     pub(super) row: gtk::Box,
     options: Vec<PreviewOption>,
@@ -421,7 +488,6 @@ impl PreviewChoice {
 fn preview_choice<T: Copy + 'static>(
     state: &Rc<State>,
     context: &Rc<Cell<Personalization>>,
-    group: &adw::PreferencesGroup,
     (name, title): (&str, &str),
     choices: &[(&'static str, T)],
     preview: fn(T) -> Preview,
@@ -510,7 +576,6 @@ fn preview_choice<T: Copy + 'static>(
         cards.append(&card);
         options.push(PreviewOption { button, artwork });
     }
-    group.add(&row);
     PreviewChoice { row, options }
 }
 

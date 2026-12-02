@@ -77,6 +77,16 @@ pub enum NowPlayingVisualization {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum NowPlayingWaveSync {
+    #[default]
+    All,
+    Bass,
+    Mid,
+    Treble,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NowPlayingLayout {
     #[default]
     Auto,
@@ -149,6 +159,8 @@ pub struct Personalization {
         deserialize_with = "preference_or_default"
     )]
     pub now_playing_visualization: NowPlayingVisualization,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub now_playing_wave_sync: NowPlayingWaveSync,
     #[serde(deserialize_with = "preference_or_default")]
     pub mini_player_visualization: bool,
     #[serde(deserialize_with = "preference_or_default")]

@@ -34,7 +34,9 @@ mod remote;
 mod remote_tests;
 mod visualization;
 
-pub(crate) use visualization::{AudioVisualization, AudioVisualizationSample};
+#[cfg(test)]
+pub(crate) use visualization::AudioVisualizationSample;
+pub(crate) use visualization::{AudioVisualization, PresentedAudioSample};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);

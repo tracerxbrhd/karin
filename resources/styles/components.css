@@ -335,6 +335,7 @@ window.karin-mini-popup {
 }
 
 #preferences-personalization .karin-preference-choice { margin-bottom: 12px; }
+#preferences-now-playing-controls > .karin-preference-choice { margin-bottom: 0; }
 #preferences-personalization .karin-preference-choice flowboxchild { padding: 0; }
 #preferences-personalization button.karin-preference-swatch {
     min-width: 28px;

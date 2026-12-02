@@ -490,6 +490,28 @@ fn section(view: &PreferencesView, name: &str) -> gtk::ToggleButton {
         .unwrap()
 }
 
+fn assert_now_playing_order(container: &gtk::Widget, rows: &[gtk::Widget]) {
+    let mut previous_bottom = None;
+    for row in rows.iter().filter(|row| row.is_visible()) {
+        let bounds = row.compute_bounds(container).unwrap();
+        assert!(
+            bounds.height() > 0.0
+                && bounds.x() >= -1.0
+                && bounds.x() + bounds.width() <= container.width() as f32 + 1.0,
+            "{} must fit the settings column: {bounds:?}",
+            row.widget_name()
+        );
+        if let Some(bottom) = previous_bottom {
+            assert!(
+                bounds.y() >= bottom + 7.0,
+                "{} needs space below the previous control: {bounds:?}, previous bottom {bottom}",
+                row.widget_name()
+            );
+        }
+        previous_bottom = Some(bounds.y() + bounds.height());
+    }
+}
+
 fn reveal_discord_group(view: &PreferencesView) {
     section(view, "integrations").set_active(true);
     pump_until(|| view.discord.is_mapped());
@@ -1186,28 +1208,63 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| window.width() >= 1160 && window.height() >= 920);
     left_of_content(&view.personalization.page.widget);
     let wave_button = preferences_named(&view, "preferences-visualization-wave");
+    let spectrum_button = preferences_named(&view, "preferences-visualization-spectrum");
+    let off = preferences_named(&view, "preferences-visualization-off");
     let player_jump = preferences_named(&view, "preferences-category-now-playing");
-    view.personalization
-        .page
-        .widget
-        .vadjustment()
-        .set_value(0.0);
+    let player_group = preferences_named(&view, "preferences-group-now-playing");
+    let player_controls = preferences_named(&view, "preferences-now-playing-controls");
+    let wave_sync = preferences_named(&view, "preferences-now-playing-wave-sync");
+    let mini_visualization = preferences_named(&view, "preferences-mini-visualization")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    let player_rows = [
+        preferences_named(&view, "preferences-now-playing-background"),
+        preferences_named(&view, "preferences-now-playing-visualization"),
+        wave_sync.clone(),
+        mini_visualization.clone().upcast(),
+        preferences_named(&view, "preferences-now-playing-layout"),
+    ];
+    let scroll = view.personalization.page.widget.vadjustment();
+    scroll.set_value(0.0);
+    let sampled_frames = Rc::new(Cell::new(0));
+    let scroll_watch = scroll.connect_value_changed({
+        let control = player_controls.clone();
+        let rows = player_rows.clone();
+        let sampled_frames = sampled_frames.clone();
+        move |_| {
+            if rows
+                .iter()
+                .filter(|widget| widget.is_visible())
+                .all(|widget| widget.height() > 0)
+            {
+                assert_now_playing_order(&control, &rows);
+                sampled_frames.set(sampled_frames.get() + 1);
+            }
+        }
+    });
+    let animations = window.settings().is_gtk_enable_animations();
+    window.settings().set_gtk_enable_animations(true);
     click(&window, id, &player_jump);
-    pump_until(|| coordinates(&window, &wave_button).is_some());
-    assert!(wave_button.is_mapped());
-    use crate::settings::NowPlayingVisualization::{Off, Spectrum, Wave};
+    pump_until(|| {
+        player_group.has_css_class(highlight) && coordinates(&window, &wave_button).is_some()
+    });
+    scroll.disconnect(scroll_watch);
+    window.settings().set_gtk_enable_animations(animations);
+    assert!(
+        sampled_frames.get() > 1,
+        "check order across the animated scroll"
+    );
+    assert_now_playing_order(&player_controls, &player_rows);
+    use crate::settings::{
+        NowPlayingVisualization::{Off, Spectrum, Wave},
+        NowPlayingWaveSync::{All, Bass, Mid, Treble},
+    };
     let before_choice = changes.borrow().len();
     let prior = snapshot.borrow().values.personalization;
     for (index, (choice, widget)) in [
-        (
-            Off,
-            preferences_named(&view, "preferences-visualization-off"),
-        ),
-        (Wave, wave_button),
-        (
-            Spectrum,
-            preferences_named(&view, "preferences-visualization-spectrum"),
-        ),
+        (Off, &off),
+        (Wave, &wave_button),
+        (Spectrum, &spectrum_button),
     ]
     .iter()
     .cycle()
@@ -1215,25 +1272,66 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     .take(3)
     .enumerate()
     {
-        click(&window, id, widget);
+        click(&window, id, *widget);
         pump_until(|| changes.borrow().len() == before_choice + index + 1);
         let value = changes.borrow().last().unwrap().personalization;
         assert_eq!(value.now_playing_visualization, *choice);
         assert_eq!(value.now_playing_background, prior.now_playing_background);
+        assert_eq!(value.now_playing_wave_sync, prior.now_playing_wave_sync);
+        assert_eq!(wave_sync.is_visible(), *choice == Wave);
     }
-    let mini_visualization = preferences_named(&view, "preferences-mini-visualization")
-        .downcast::<adw::SwitchRow>()
-        .unwrap();
     assert!(!mini_visualization.is_active());
     assert_eq!(
         mini_visualization.is_sensitive(),
         prior.now_playing_visualization != Off,
     );
-    if prior.now_playing_visualization == Off {
-        let wave = preferences_named(&view, "preferences-visualization-wave");
-        click(&window, id, &wave);
-        pump_until(|| mini_visualization.is_sensitive());
+    if prior.now_playing_visualization != Wave {
+        click(&window, id, &wave_button);
     }
+    pump_until(|| wave_sync.is_mapped() && mini_visualization.is_sensitive());
+    assert_now_playing_order(&player_controls, &player_rows);
+    let band_button = |band| {
+        preferences_named(&view, &format!("preferences-wave-sync-{band}"))
+            .downcast::<gtk::ToggleButton>()
+            .unwrap()
+    };
+    assert!(band_button("all").is_active());
+    for (name, selection) in [
+        ("bass", Bass),
+        ("mid", Mid),
+        ("all", All),
+        ("treble", Treble),
+    ] {
+        let control = band_button(name);
+        if selection == Mid {
+            assert!(control.grab_focus());
+            input(&["key", "space"]);
+        } else {
+            click(&window, id, &control);
+        }
+        pump_until(|| {
+            snapshot
+                .borrow()
+                .values
+                .personalization
+                .now_playing_wave_sync
+                == selection
+        });
+        assert!(control.is_active());
+    }
+    click(&window, id, &spectrum_button);
+    assert!(!wave_sync.is_visible());
+    assert_eq!(
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .now_playing_wave_sync,
+        Treble
+    );
+    click(&window, id, &wave_button);
+    assert!(wave_sync.is_mapped());
+    assert!(band_button("treble").is_active());
     click(
         &window,
         id,
@@ -1246,10 +1344,35 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
             .personalization
             .mini_player_visualization
     });
-    let off = preferences_named(&view, "preferences-visualization-off");
+    assert!(mini_visualization.grab_focus());
+    input(&["key", "space"]);
+    pump_until(|| {
+        !snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    input(&["key", "space"]);
+    pump_until(|| {
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
     click(&window, id, &off);
     pump_until(|| !mini_visualization.is_sensitive());
     assert!(mini_visualization.is_active());
+    assert!(!wave_sync.is_visible());
+    assert_eq!(
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .now_playing_wave_sync,
+        Treble
+    );
     let design_changes = changes.borrow().len();
     capture(id, "preferences-personalization");
     let appearance_jump = preferences_named(&view, "preferences-category-appearance");
@@ -1388,6 +1511,11 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
             .is_some()
     });
     assert_eq!(changes.borrow().len(), before_navigation + 2);
+    assert_now_playing_order(&player_controls, &player_rows);
+    click(&window, id, &wave_button);
+    pump_until(|| wave_sync.is_mapped() && wave_sync.height() > 0);
+    assert_now_playing_order(&player_controls, &player_rows);
+    assert!(band_button("all").is_active());
 
     click(&window, id, &section(&view, "general"));
     pump_until(|| view.page.widget.is_mapped());

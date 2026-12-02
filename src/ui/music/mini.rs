@@ -10,8 +10,10 @@ use gtk::gdk;
 
 use super::{Controller, ReactionSlots};
 use crate::{
-    artwork::ArtworkPalette, playback::AudioVisualization, queue::RepeatMode,
-    settings::NowPlayingVisualization,
+    artwork::ArtworkPalette,
+    playback::AudioVisualization,
+    queue::RepeatMode,
+    settings::{NowPlayingVisualization, NowPlayingWaveSync},
 };
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,7 @@ pub(in crate::ui) struct MiniSnapshot {
 #[derive(Clone, Default)]
 pub(in crate::ui) struct MiniVisualization {
     pub mode: NowPlayingVisualization,
+    pub wave_sync: NowPlayingWaveSync,
     pub audio: Option<AudioVisualization>,
     pub palette: Option<ArtworkPalette>,
 }
@@ -80,6 +83,7 @@ impl MiniPlayback {
             {
                 snapshot.visualization = MiniVisualization {
                     mode: design.now_playing_visualization,
+                    wave_sync: design.now_playing_wave_sync,
                     audio: controller.music_audio_visualization(),
                     palette: controller.mini_visualization_palette(),
                 };

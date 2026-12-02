@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A paint-only backdrop for the expanded player.
 
-use std::{
-    cell::{Cell, RefCell},
-    time::Duration,
-};
+use std::cell::{Cell, RefCell};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
@@ -12,18 +9,17 @@ use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
 use crate::{
     artwork::ArtworkPalette,
     playback::AudioVisualization,
-    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization},
+    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization, NowPlayingWaveSync},
 };
 
 mod gradient;
+mod motion;
 mod panel_blur;
 mod visualization;
 
 use gradient::Field;
+use motion::{Animator, Motion};
 use panel_blur::PanelBlur;
-use visualization::Motion;
-
-const MOTION_INTERVAL: Duration = Duration::from_millis(32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tint {
@@ -104,6 +100,7 @@ mod imp {
         pub(super) compact: Cell<bool>,
         pub(super) mode: Cell<NowPlayingBackground>,
         pub(super) visualization: Cell<NowPlayingVisualization>,
+        pub(super) wave_sync: Cell<NowPlayingWaveSync>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
         pub(super) player: glib::WeakRef<gtk::Widget>,
@@ -118,7 +115,7 @@ mod imp {
         pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
         pub(super) playing: Cell<bool>,
         pub(super) audio: RefCell<Option<AudioVisualization>>,
-        pub(super) audio_timer: RefCell<Option<glib::SourceId>>,
+        pub(super) audio_tick: RefCell<Option<gtk::TickCallbackId>>,
         pub(super) audio_motion: Cell<Motion>,
     }
 
@@ -233,10 +230,12 @@ impl Backdrop {
         &self,
         mode: NowPlayingBackground,
         visualization: NowPlayingVisualization,
+        wave_sync: NowPlayingWaveSync,
     ) {
         let state = self.imp();
         let changed_mode = state.mode.replace(mode) != mode;
         let changed_visualization = state.visualization.replace(visualization) != visualization;
+        state.wave_sync.set(wave_sync);
         if changed_mode || changed_visualization {
             self.refresh();
         }
@@ -265,7 +264,7 @@ impl Backdrop {
 
     #[cfg(test)]
     pub(in crate::ui::music) fn wave_pulse_for_test(&self) -> f32 {
-        self.imp().audio_motion.get().wave_pulse_for_test()
+        self.imp().audio_motion.get().pulse
     }
 
     #[cfg(test)]
@@ -393,27 +392,32 @@ impl Backdrop {
             self.stop_audio_motion();
             return;
         }
-        if state.audio_timer.borrow().is_some() {
+        if state.audio_tick.borrow().is_some() {
             return;
         }
         let Some(audio) = state.audio.borrow().clone() else {
             return;
         };
         let subscription = audio.subscribe();
-        let weak = self.downgrade();
-        let timer = glib::timeout_add_local(MOTION_INTERVAL, move || {
-            let Some(view) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            view.set_audio_motion(view.imp().audio_motion.get().follow(subscription.sample()));
+        let animator = RefCell::new(Animator::default());
+        let tick = self.add_tick_callback(move |view, clock| {
+            let state = view.imp();
+            let wave_sync = (state.visualization.get() == NowPlayingVisualization::Wave)
+                .then(|| state.wave_sync.get());
+            let motion = animator.borrow_mut().frame(
+                clock.frame_time(),
+                subscription.presented_sample(),
+                wave_sync,
+            );
+            view.set_audio_motion(motion);
             glib::ControlFlow::Continue
         });
-        state.audio_timer.replace(Some(timer));
+        state.audio_tick.replace(Some(tick));
     }
 
     fn stop_audio_motion(&self) {
         let state = self.imp();
-        if let Some(source) = state.audio_timer.take() {
+        if let Some(source) = state.audio_tick.take() {
             source.remove();
         }
         self.set_audio_motion(Motion::default());

@@ -140,6 +140,7 @@ impl Controller {
         self.now_playing.view.apply_preferences(
             values.personalization.now_playing_background,
             values.personalization.now_playing_visualization,
+            values.personalization.now_playing_wave_sync,
             values.personalization.now_playing_layout,
         );
         self.sync_now_playing_panel();

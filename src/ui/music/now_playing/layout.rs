@@ -9,8 +9,12 @@ use crate::settings::{NowPlayingLayout, NowPlayingVisualization};
 
 use super::{Section, background::Backdrop};
 
+mod artwork;
+pub(super) use artwork::ArtworkLayout;
+
 pub(super) struct Layout {
     cover: gtk::AspectFrame,
+    artwork: ArtworkLayout,
     player: gtk::ScrolledWindow,
     panel: gtk::Box,
     backdrop: Backdrop,
@@ -49,18 +53,8 @@ impl Layout {
     }
 
     pub(super) fn set_visualization(&self, visualization: NowPlayingVisualization) {
-        if let Some(cover) = self.cover.child() {
-            // Reserve room for the strokes inside the existing cover frame.
-            // Playback changes then leave the metadata and controls in place.
-            let padding = if visualization == NowPlayingVisualization::Wave {
-                8
-            } else {
-                0
-            };
-            if cover.margin_top() != padding {
-                crate::ui::margins(&cover, padding);
-            }
-        }
+        self.artwork
+            .set_round(visualization == NowPlayingVisualization::Wave);
     }
 
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {
@@ -110,6 +104,7 @@ impl Layout {
 
     pub(super) fn new(
         cover: gtk::AspectFrame,
+        artwork: ArtworkLayout,
         player: gtk::ScrolledWindow,
         panel: gtk::Box,
         backdrop: Backdrop,
@@ -117,6 +112,7 @@ impl Layout {
     ) -> Self {
         Self {
             cover,
+            artwork,
             player,
             panel,
             backdrop,

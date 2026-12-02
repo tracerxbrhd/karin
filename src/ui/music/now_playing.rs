@@ -9,7 +9,9 @@ use gtk::glib;
 use crate::{
     artwork::ArtworkPalette,
     playback::AudioVisualization,
-    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
+    settings::{
+        NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization, NowPlayingWaveSync,
+    },
 };
 
 mod background;
@@ -19,7 +21,7 @@ use background::Backdrop;
 pub(in crate::ui) use background::Backdrop as MiniBackdrop;
 #[cfg(test)]
 pub(super) use background::Backdrop as TestBackdrop;
-use layout::Layout;
+use layout::{ArtworkLayout, Layout};
 
 use super::{
     icon_button,
@@ -204,7 +206,8 @@ impl NowPlaying {
         cover.set_measure_overlay(&artwork, false);
         let cover_frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, false);
         cover_frame.set_height_request(376);
-        cover_frame.set_child(Some(&cover));
+        let (cover_slot, artwork_layout) = ArtworkLayout::mount(&cover);
+        cover_frame.set_child(Some(&cover_slot));
         cover_frame.set_widget_name("music-now-playing-cover");
         backdrop.set_artwork(&cover);
 
@@ -335,6 +338,7 @@ impl NowPlaying {
 
         let layout = Rc::new(Layout::new(
             cover_frame,
+            artwork_layout,
             player,
             panel_host.clone(),
             backdrop.clone(),
@@ -411,10 +415,11 @@ impl NowPlaying {
         &self,
         background: NowPlayingBackground,
         visualization: NowPlayingVisualization,
+        wave_sync: NowPlayingWaveSync,
         layout: NowPlayingLayout,
     ) {
         self.layout.set_visualization(visualization);
-        self.backdrop.set_mode(background, visualization);
+        self.backdrop.set_mode(background, visualization, wave_sync);
         self.layout.set_preference(layout);
     }
 

@@ -287,8 +287,11 @@ impl MiniPlayer {
 
     pub(super) fn render(&self, snapshot: &MiniSnapshot) {
         let visualization = &snapshot.visualization;
-        self.backdrop
-            .set_mode(NowPlayingBackground::System, visualization.mode);
+        self.backdrop.set_mode(
+            NowPlayingBackground::System,
+            visualization.mode,
+            visualization.wave_sync,
+        );
         self.backdrop.set_palette(visualization.palette);
         self.backdrop.sync_audio(
             visualization.audio.clone(),

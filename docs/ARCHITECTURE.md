@@ -177,13 +177,18 @@ the GTK thread and dithers color before 8-bit quantization to reduce banding.
 A cached GSK node keeps the texture across audio frames. While the latest
 texture is prepared, smooth GTK gradients cover the view. The independent
 visualizer is off by default. Wave and Spectrum use the decoded track's energy
-and three frequency envelopes from the existing playback worker. Each analysis
-window is timestamped against the playback clock. Wave pulses on increases in
-bass or overall energy and settles when the signal stays steady. Migration
+and three overlapping frequency envelopes from the existing playback worker.
+Each analysis window is timestamped against the playback clock. Wave detects
+rises independently across the low, middle, and high bands. Preferences can
+choose a single band or combine them, with a broadband contribution in the
+combined mode. The animator evaluates attacks only on new audio measurements.
+GTK's frame clock interpolates levels, pulse, and circular contours between
+measurements, holding the previous target briefly across a missed read. Migration
 maps the former audio-reactive background selection to Wave. The effects can
 run over the system background or a cover-derived background. The visualizer
 fits the visible player area. Spectrum uses a compact arrangement where there
-is insufficient space for two side columns. In a split layout, the details pane
+is insufficient space for two side columns. Wave renders concentric rings,
+fitting the cover inside their circular clearance. In a split layout, the details pane
 blurs a bounded portion of the cached static backdrop behind its controls and
 text. High Contrast restores the untreated panel. Karin Mini can use the same
 visualizer through an opt-in preference. Both presentations subscribe to the

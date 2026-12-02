@@ -3,68 +3,11 @@
 
 use gtk::{gdk, graphene, gsk, prelude::*};
 
-use crate::{playback::AudioVisualizationSample, settings::NowPlayingVisualization};
+use crate::settings::NowPlayingVisualization;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Motion {
-    bands: [f32; 3],
-    energy: f32,
-    previous_level: f32,
-    background_level: f32,
-    pulse: f32,
-    phase: f32,
-}
+use super::motion::Motion;
 
 impl Motion {
-    pub(super) fn follow(self, sample: Option<AudioVisualizationSample>) -> Self {
-        let target = sample.map_or([0.0; 4], |sample| {
-            [sample.bass, sample.mid, sample.treble, sample.energy]
-                .map(|level| level.clamp(0.0, 1.0))
-        });
-        let bands =
-            std::array::from_fn(|band| approach(self.bands[band], target[band], 0.59, 0.20));
-        let energy = approach(self.energy, target[3], 0.59, 0.20);
-        let (previous_level, background_level, attack) = if sample.is_some() {
-            let level = target[0] * 0.68 + target[3] * 0.32;
-            let rise = level - self.previous_level;
-            let above_background = level - self.background_level;
-            let attack = if rise >= 0.025 && above_background >= 0.035 {
-                (rise * 3.2 + above_background * 1.6).min(1.0)
-            } else {
-                0.0
-            };
-            let background_level = approach(self.background_level, level, 0.12, 0.44);
-            (level, background_level, attack)
-        } else {
-            // A temporarily missing measurement must not turn a sustained
-            // note into another attack when the same level is read again.
-            (self.previous_level, self.background_level, 0.0)
-        };
-        let decayed = self.pulse * 0.76;
-        let pulse = attack.max(if decayed < 0.003 { 0.0 } else { decayed });
-        if energy == 0.0 && bands == [0.0; 3] && pulse == 0.0 {
-            return Self::default();
-        }
-        let phase = if attack > 0.08 && attack > self.pulse * 0.8 {
-            (self.phase + 0.23 + attack * 0.58) % std::f32::consts::TAU
-        } else {
-            self.phase
-        };
-        Self {
-            bands,
-            energy,
-            previous_level,
-            background_level,
-            pulse,
-            phase,
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn wave_pulse_for_test(self) -> f32 {
-        self.pulse
-    }
-
     pub(super) fn snapshot(
         self,
         snapshot: &gtk::Snapshot,
@@ -108,12 +51,7 @@ impl Motion {
         match mode {
             NowPlayingVisualization::Off => {}
             NowPlayingVisualization::Wave => {
-                let ring_anchor = graphene::Rect::new(
-                    bounds.x() + bounds.width() * 0.20,
-                    bounds.y() + bounds.height() * 0.22,
-                    bounds.width() * 0.60,
-                    bounds.height() * 0.52,
-                );
+                let ring_anchor = compact_wave_anchor(bounds);
                 self.wave(snapshot, bounds, &ring_anchor, colors);
             }
             NowPlayingVisualization::Spectrum => {
@@ -138,21 +76,21 @@ impl Motion {
         artwork: &graphene::Rect,
         colors: [gdk::RGBA; 3],
     ) {
+        let Some(fit) = WaveFit::new(bounds, artwork) else {
+            return;
+        };
         for (index, color) in colors.into_iter().enumerate() {
-            let band = self.bands[index].sqrt();
-            if band == 0.0 {
+            if self.bands[index] == 0.0 {
                 continue;
             }
-            let Some(curve) = wave_curve(bounds, artwork, self, index) else {
-                continue;
-            };
-            let path = curve.path();
-            let halo = gsk::Stroke::new(curve.halo_width);
-            let outline = gsk::Stroke::new(curve.outline_width);
-            halo.set_line_join(gsk::LineJoin::Round);
-            outline.set_line_join(gsk::LineJoin::Round);
-            snapshot.append_stroke(&path, &halo, &with_alpha(color, curve.halo_opacity));
-            snapshot.append_stroke(&path, &outline, &with_alpha(color, curve.outline_opacity));
+            let ring = fit.ring(self, index);
+            let path = gsk::PathBuilder::new();
+            path.add_circle(&fit.center, ring.radius);
+            let path = path.to_path();
+            let halo = gsk::Stroke::new(ring.halo_width);
+            let outline = gsk::Stroke::new(ring.outline_width);
+            snapshot.append_stroke(&path, &halo, &with_alpha(color, ring.halo_opacity));
+            snapshot.append_stroke(&path, &outline, &with_alpha(color, ring.outline_opacity));
         }
     }
 
@@ -272,106 +210,79 @@ fn spectrum_layout(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<
     )))
 }
 
-struct Curve {
-    start: [f32; 2],
-    segments: [[[f32; 2]; 3]; 8],
+fn compact_wave_anchor(bounds: &graphene::Rect) -> graphene::Rect {
+    let side = bounds.height().min(bounds.width()) * 0.43;
+    graphene::Rect::new(
+        bounds.x() + (bounds.width() - side) / 2.0,
+        bounds.y() + (bounds.height() - side) / 2.0,
+        side,
+        side,
+    )
+}
+
+struct WaveRing {
+    radius: f32,
     halo_width: f32,
     halo_opacity: f32,
     outline_width: f32,
     outline_opacity: f32,
 }
 
-impl Curve {
-    fn path(&self) -> gsk::Path {
-        let builder = gsk::PathBuilder::new();
-        builder.move_to(self.start[0], self.start[1]);
-        for [[x1, y1], [x2, y2], [x, y]] in self.segments {
-            builder.cubic_to(x1, y1, x2, y2, x, y);
+struct WaveFit {
+    center: graphene::Point,
+    first_radius: f32,
+    radius_room: f32,
+}
+
+impl WaveFit {
+    fn new(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<Self> {
+        // Keep the entire halo inside the player, including the loudest pulse.
+        // The fit stays fixed while the radius and brightness respond to audio.
+        let margin = 13.0;
+        let cover_radius = artwork.width().hypot(artwork.height()) / 2.0;
+        let limit = (bounds.width().min(bounds.height()) / 2.0 - margin).min(cover_radius + 44.0);
+        if limit < 6.0 {
+            return None;
         }
-        builder.close();
-        builder.to_path()
-    }
-}
-
-fn wave_curve(
-    bounds: &graphene::Rect,
-    artwork: &graphene::Rect,
-    motion: Motion,
-    index: usize,
-) -> Option<Curve> {
-    let band = motion.bands[index].sqrt();
-    let gain = motion.energy.sqrt();
-    let index = index as f32;
-    let center = [
-        artwork.x() + artwork.width() / 2.0,
-        artwork.y() + artwork.height() / 2.0,
-    ];
-    let pulse = motion.pulse;
-    let halo_width = 5.0 + 8.0 * band + 7.0 * pulse;
-    let margin = 3.0 + halo_width * 0.5;
-    let available = [
-        (center[0] - bounds.x()).min(bounds.x() + bounds.width() - center[0]) - margin,
-        (center[1] - bounds.y()).min(bounds.y() + bounds.height() - center[1]) - margin,
-    ];
-    if available[0] < 6.0 || available[1] < 6.0 {
-        return None;
-    }
-    let spread = 8.0 + index * 6.0;
-    let target = [
-        artwork.width() / 2.0 + spread + 23.0 * gain + 18.0 * pulse,
-        artwork.height() / 2.0 + spread + 19.0 * gain + 13.0 * pulse,
-    ];
-    let phase = motion.phase * (1.0 + index * 0.09) + index * 1.4;
-    let points = std::array::from_fn::<_, 8, _>(|point| {
-        let angle = point as f32 * std::f32::consts::TAU / 8.0;
-        let drift = (angle * 2.0 + phase).sin() * (0.05 + 0.13 * band + 0.08 * pulse);
-        let detail = (angle * 3.0 - phase).cos() * gain * 0.04;
-        let radius = 1.0 + drift + detail;
-        let rounded_square = |coordinate: f32| coordinate.signum() * coordinate.abs().powf(0.62);
-        [
-            rounded_square(angle.cos()) * radius,
-            rounded_square(angle.sin()) * radius,
-        ]
-    });
-    let segments = std::array::from_fn(|index: usize| {
-        let from = points[index];
-        let to = points[(index + 1) % points.len()];
-        let previous = points[(index + points.len() - 1) % points.len()];
-        let following = points[(index + 2) % points.len()];
-        [
-            std::array::from_fn(|axis| from[axis] + (to[axis] - previous[axis]) / 6.0),
-            std::array::from_fn(|axis| to[axis] - (following[axis] - from[axis]) / 6.0),
-            to,
-        ]
-    });
-    // A Bézier lies inside its control polygon. Fit that polygon before
-    // drawing the strokes so motion cannot cross an edge at a loud moment.
-    let mut size = [1.0_f32; 2];
-    for point in segments.iter().flatten() {
-        size[0] = size[0].max(point[0].abs());
-        size[1] = size[1].max(point[1].abs());
-    }
-    let fit = |point: [f32; 2]| {
-        std::array::from_fn(|axis| {
-            center[axis] + point[axis] * target[axis].min(available[axis] / size[axis])
+        let edge = (limit + margin).min(bounds.width().min(bounds.height()) / 2.0);
+        let fit_center = |position: f32, origin: f32, length: f32| {
+            let minimum = origin + edge;
+            position.clamp(minimum, (origin + length - edge).max(minimum))
+        };
+        let center = graphene::Point::new(
+            fit_center(
+                artwork.x() + artwork.width() / 2.0,
+                bounds.x(),
+                bounds.width(),
+            ),
+            fit_center(
+                artwork.y() + artwork.height() / 2.0,
+                bounds.y(),
+                bounds.height(),
+            ),
+        );
+        let first_radius = (cover_radius + 1.0).min(limit * 0.93);
+        Some(Self {
+            center,
+            first_radius,
+            radius_room: limit - first_radius,
         })
-    };
-    Some(Curve {
-        start: fit(points[0]),
-        segments: segments.map(|segment| segment.map(fit)),
-        halo_width,
-        halo_opacity: 0.16 * band + 0.28 * pulse,
-        outline_width: 1.7 + 4.0 * band + 3.0 * pulse,
-        outline_opacity: (0.72 * band + 0.30 * pulse).min(0.94),
-    })
-}
+    }
 
-fn approach(current: f32, target: f32, attack: f32, release: f32) -> f32 {
-    let delta = target - current;
-    if delta.abs() < 0.002 {
-        target
-    } else {
-        current + delta * if delta > 0.0 { attack } else { release }
+    fn ring(&self, motion: Motion, index: usize) -> WaveRing {
+        let band = motion.bands[index].sqrt();
+        let gain = motion.energy.sqrt();
+        let pulse = motion.pulse;
+        let index = index as f32;
+        let drift = (motion.phase + index * 1.25).sin() * 0.04 * pulse;
+        let movement = 0.16 + 0.14 * index + 0.12 * gain + 0.31 * pulse + drift;
+        WaveRing {
+            radius: self.first_radius + self.radius_room * movement,
+            halo_width: 5.0 + 8.0 * band + 7.0 * pulse,
+            halo_opacity: 0.16 * band + 0.28 * pulse,
+            outline_width: 1.7 + 4.0 * band + 3.0 * pulse,
+            outline_opacity: (0.72 * band + 0.30 * pulse).min(0.94),
+        }
     }
 }
 
@@ -383,72 +294,6 @@ fn with_alpha(mut color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample(bass: f32, energy: f32) -> AudioVisualizationSample {
-        AudioVisualizationSample {
-            bass,
-            mid: 0.18,
-            treble: 0.11,
-            energy,
-        }
-    }
-
-    #[test]
-    fn bands_move_independently_and_release_to_silence() {
-        let neutral = Motion::default();
-        let bass = neutral.follow(Some(AudioVisualizationSample {
-            bass: 1.0,
-            mid: 0.0,
-            treble: 0.0,
-            energy: 0.5,
-        }));
-        let treble = neutral.follow(Some(AudioVisualizationSample {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 1.0,
-            energy: 0.5,
-        }));
-        assert_eq!(bass.bands, [0.59, 0.0, 0.0]);
-        assert_eq!(treble.bands, [0.0, 0.0, 0.59]);
-        assert_eq!(bass.energy, treble.energy);
-        let released = bass.follow(None);
-        assert!(released.bands[0] < bass.bands[0]);
-        assert_eq!(released.phase, bass.phase);
-        assert_eq!((0..32).fold(bass, |motion, _| motion.follow(None)), neutral);
-    }
-
-    #[test]
-    fn sustained_sound_settles_without_turning_or_false_attacks_from_missing_samples() {
-        let tone = Some(sample(0.52, 0.63));
-        let started = Motion::default().follow(tone);
-        assert!(started.pulse > 0.9);
-        let steady = (0..64).fold(started, |motion, _| motion.follow(tone));
-        assert_eq!(steady.pulse, 0.0);
-        assert_eq!(steady.phase, started.phase);
-        assert_eq!(steady.follow(tone), steady);
-
-        let resumed = steady.follow(None).follow(tone);
-        assert_eq!(resumed.pulse, 0.0);
-        assert_eq!(resumed.phase, steady.phase);
-    }
-
-    #[test]
-    fn new_bass_and_energy_attacks_pulse_immediately_and_decay() {
-        let resting = Some(sample(0.10, 0.20));
-        let loud = Some(sample(0.78, 0.84));
-        let quiet = (0..48).fold(Motion::default(), |motion, _| motion.follow(resting));
-        let beat = quiet.follow(loud);
-        assert!(beat.pulse > 0.9 && beat.phase != quiet.phase);
-        let released = beat.follow(loud);
-        assert!(released.pulse < beat.pulse && released.pulse > 0.7);
-        assert_eq!(released.phase, beat.phase);
-        let after_five = (0..5).fold(beat, |motion, _| motion.follow(loud));
-        assert!((0.2..0.35).contains(&after_five.pulse));
-        let sustained = (0..32).fold(beat, |motion, _| motion.follow(loud));
-        assert_eq!(sustained.pulse, 0.0);
-        let next_beat = sustained.follow(resting).follow(loud);
-        assert!(next_beat.pulse > 0.9 && next_beat.phase != beat.phase);
-    }
 
     #[test]
     fn a_pulse_changes_the_stroke_and_shape_in_narrow_and_mini_layouts() {
@@ -462,29 +307,21 @@ mod tests {
             pulse: 0.9,
             ..steady
         };
+        let mini = graphene::Rect::new(0.0, 0.0, 320.0, 150.0);
         for (area, art) in [
             (
                 graphene::Rect::new(21.0, 112.0, 414.0, 375.0),
-                graphene::Rect::new(41.0, 119.0, 362.0, 362.0),
+                graphene::Rect::new(99.0, 177.0, 246.0, 246.0),
             ),
-            (
-                graphene::Rect::new(0.0, 0.0, 320.0, 150.0),
-                graphene::Rect::new(64.0, 33.0, 192.0, 78.0),
-            ),
+            (mini, compact_wave_anchor(&mini)),
         ] {
-            let idle = wave_curve(&area, &art, steady, 0).unwrap();
-            let active = wave_curve(&area, &art, beat, 0).unwrap();
+            let fit = WaveFit::new(&area, &art).unwrap();
+            let idle = fit.ring(steady, 0);
+            let active = fit.ring(beat, 0);
             assert!(active.outline_width - idle.outline_width > 2.5);
             assert!(active.halo_opacity - idle.halo_opacity > 0.24);
             assert!(active.outline_opacity - idle.outline_opacity > 0.25);
-            assert!(
-                active
-                    .segments
-                    .iter()
-                    .flatten()
-                    .zip(idle.segments.iter().flatten())
-                    .any(|(active, idle)| (active[0] - idle[0]).abs() > 2.0)
-            );
+            assert!(active.radius - idle.radius > 1.0);
         }
     }
 
@@ -520,26 +357,67 @@ mod tests {
     }
 
     #[test]
-    fn loud_wave_keeps_its_curves_and_strokes_inside_the_player() {
+    fn loud_wave_keeps_its_circles_and_strokes_inside_the_player() {
         let player = graphene::Rect::new(21.0, 112.0, 414.0, 375.0);
         let cover = graphene::Rect::new(41.0, 119.0, 362.0, 362.0);
+        let mini = graphene::Rect::new(0.0, 0.0, 320.0, 150.0);
+        let fits = [
+            (player, WaveFit::new(&player, &cover).unwrap()),
+            (
+                mini,
+                WaveFit::new(&mini, &compact_wave_anchor(&mini)).unwrap(),
+            ),
+        ];
         for frame in 0..64 {
             let motion = Motion {
                 bands: [1.0; 3],
                 energy: 1.0,
                 pulse: 1.0,
                 phase: frame as f32 * std::f32::consts::TAU / 64.0,
-                ..Motion::default()
             };
-            for index in 0..3 {
-                let curve = wave_curve(&player, &cover, motion, index).expect("an arc fits");
-                let half = curve.halo_width / 2.0;
-                for &[x, y] in std::iter::once(&curve.start).chain(curve.segments.iter().flatten())
-                {
-                    let stroke = graphene::Rect::new(x - half, y - half, half * 2.0, half * 2.0);
-                    assert!(player.contains_rect(&stroke));
+            for (bounds, fit) in &fits {
+                for index in 0..3 {
+                    let ring = fit.ring(motion, index);
+                    let extent = ring.radius + ring.halo_width / 2.0;
+                    let stroke = graphene::Rect::new(
+                        fit.center.x() - extent,
+                        fit.center.y() - extent,
+                        extent * 2.0,
+                        extent * 2.0,
+                    );
+                    assert!(bounds.contains_rect(&stroke));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_tight_wave_uses_the_same_radius_on_both_axes_and_crosses_phase_wrap() {
+        let wide = graphene::Rect::new(0.0, 0.0, 342.0, 206.0);
+        let tall = graphene::Rect::new(0.0, 0.0, 206.0, 342.0);
+        let wide_art = graphene::Rect::new(84.0, 49.0, 108.0, 108.0);
+        let tall_art = graphene::Rect::new(49.0, 84.0, 108.0, 108.0);
+        let wide = WaveFit::new(&wide, &wide_art).unwrap();
+        let tall = WaveFit::new(&tall, &tall_art).unwrap();
+        assert_eq!(wide.center.x(), tall.center.y());
+        assert_eq!(wide.center.y(), tall.center.x());
+        let motion = Motion {
+            bands: [1.0; 3],
+            energy: 1.0,
+            pulse: 1.0,
+            ..Motion::default()
+        };
+        for index in 0..3 {
+            let radius = wide.ring(motion, index).radius;
+            assert_eq!(radius, tall.ring(motion, index).radius);
+            let wrapped = wide.ring(
+                Motion {
+                    phase: std::f32::consts::TAU,
+                    ..motion
+                },
+                index,
+            );
+            assert!((radius - wrapped.radius).abs() < 0.001);
         }
     }
 }

@@ -25,6 +25,12 @@ pub(crate) struct AudioVisualizationSample {
     pub(crate) treble: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PresentedAudioSample {
+    pub(crate) revision: u64,
+    pub(crate) sample: AudioVisualizationSample,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct AudioVisualization(Arc<Mutex<VisualizationState>>);
 
@@ -35,7 +41,8 @@ pub(crate) struct AudioVisualizationSubscription(AudioVisualization);
 struct VisualizationState {
     subscribers: usize,
     epoch: u64,
-    history: VecDeque<(Instant, AudioVisualizationSample)>,
+    revision: u64,
+    history: VecDeque<(Instant, PresentedAudioSample)>,
 }
 
 impl PartialEq for AudioVisualization {
@@ -64,7 +71,12 @@ impl AudioVisualization {
         self.sample_at(Instant::now())
     }
 
+    #[cfg(test)]
     fn sample_at(&self, now: Instant) -> Option<AudioVisualizationSample> {
+        self.presented_at(now).map(|presented| presented.sample)
+    }
+
+    fn presented_at(&self, now: Instant) -> Option<PresentedAudioSample> {
         let state = self.0.try_lock().ok()?;
         if state.subscribers == 0 {
             return None;
@@ -103,14 +115,24 @@ impl AudioVisualization {
             if state.history.len() == HISTORY_LIMIT {
                 state.history.pop_front();
             }
-            state.history.push_back((due, sample));
+            state.revision = state.revision.wrapping_add(1);
+            let presented = PresentedAudioSample {
+                revision: state.revision,
+                sample,
+            };
+            state.history.push_back((due, presented));
         }
     }
 }
 
 impl AudioVisualizationSubscription {
+    pub(crate) fn presented_sample(&self) -> Option<PresentedAudioSample> {
+        self.0.presented_at(Instant::now())
+    }
+
+    #[cfg(test)]
     pub(crate) fn sample(&self) -> Option<AudioVisualizationSample> {
-        self.0.sample_at(Instant::now())
+        self.presented_sample().map(|presented| presented.sample)
     }
 }
 
@@ -438,6 +460,38 @@ mod tests {
             sample_width: 2,
             decode: |v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32_768.0,
         }
+    }
+
+    #[test]
+    fn presented_revision_changes_only_for_a_newly_presented_window() {
+        let output = AudioVisualization::default();
+        let subscription = output.subscribe();
+        let epoch = output.epoch().unwrap();
+        let now = Instant::now();
+        let future = now + Duration::from_millis(40);
+        let sample = AudioVisualizationSample {
+            energy: 0.4,
+            bass: 0.3,
+            mid: 0.2,
+            treble: 0.1,
+        };
+        output.publish(epoch, now, sample);
+        let first = output.presented_at(now).unwrap();
+        assert_eq!(output.presented_at(now), Some(first));
+        output.publish(epoch, future, sample);
+        assert_eq!(output.presented_at(now), Some(first));
+        let second = output.presented_at(future).unwrap();
+        assert_eq!(second.sample, first.sample);
+        assert_eq!(second.revision, first.revision.wrapping_add(1));
+
+        drop(subscription);
+        let _subscription = output.subscribe();
+        let next_epoch = output.epoch().unwrap();
+        output.publish(next_epoch, future, sample);
+        assert_eq!(
+            output.presented_at(future).unwrap().revision,
+            second.revision.wrapping_add(1)
+        );
     }
 
     #[test]
