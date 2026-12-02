@@ -10,6 +10,7 @@ use std::{
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::ui::disclosure;
 const JUMP_DURATION_MS: u32 = 260;
 const HIGHLIGHT_DURATION: Duration = Duration::from_millis(720);
 const HIGHLIGHT: &str = "karin-preferences-jump-highlight";
@@ -139,11 +140,10 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
         narrow.add_setter(&label, "visible", Some(&false.to_value()));
         narrow.add_setter(&face, "halign", Some(&gtk::Align::Center.to_value()));
 
-        let branch = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        branch.set_visible(false);
+        let categories = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        categories.set_margin_top(3);
         let list = category_list(page, None);
-        narrow.add_setter(&list, "visible", Some(&false.to_value()));
-        branch.append(&list);
+        categories.append(&list);
 
         let popup = gtk::Popover::new();
         popup.set_child(Some(&category_list(page, Some(&popup))));
@@ -160,10 +160,12 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
             "Категории раздела «{}»",
             page.title,
         ))]);
-        narrow.add_setter(&quick, "visible", Some(&true.to_value()));
-        branch.append(&quick);
+        categories.append(&quick);
+        bind_category_width(&narrow, &button, &list, &quick);
 
-        let item = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let branch = disclosure::reveal_below(&categories);
+        branch.set_widget_name(&format!("preferences-branch-{}", page.name));
+        let item = gtk::Box::new(gtk::Orientation::Vertical, 0);
         item.append(&button);
         item.append(&branch);
         nav_content.append(&item);
@@ -180,7 +182,14 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
             let name = page.name;
             move |button| {
                 let active = button.is_active();
-                branch.set_visible(active);
+                if !active {
+                    let return_focus = disclosure::contains_focus(branch.upcast_ref());
+                    quick.popdown();
+                    if return_focus {
+                        button.grab_focus();
+                    }
+                }
+                disclosure::show(&branch, active);
                 button.update_state(&[
                     gtk::accessible::State::Selected(Some(active)),
                     gtk::accessible::State::Expanded(Some(active)),
@@ -206,6 +215,43 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
     frame.set_content(Some(&body));
     dialog.set_child(Some(&frame));
     dialog.add_breakpoint(narrow);
+}
+
+fn bind_category_width(
+    narrow: &adw::Breakpoint,
+    section: &gtk::ToggleButton,
+    list: &gtk::Box,
+    quick: &gtk::MenuButton,
+) {
+    let section = section.downgrade();
+    let list = list.downgrade();
+    let quick = quick.downgrade();
+    let update = move |compact: bool| {
+        let (Some(section), Some(list), Some(quick)) =
+            (section.upgrade(), list.upgrade(), quick.upgrade())
+        else {
+            return;
+        };
+        let hiding = if compact {
+            list.upcast_ref::<gtk::Widget>()
+        } else {
+            quick.upcast_ref::<gtk::Widget>()
+        };
+        let return_focus = disclosure::contains_focus(hiding);
+        if !compact {
+            quick.popdown();
+        }
+        if return_focus {
+            section.grab_focus();
+        }
+        list.set_visible(!compact);
+        quick.set_visible(compact);
+    };
+    narrow.connect_apply({
+        let update = update.clone();
+        move |_| update(true)
+    });
+    narrow.connect_unapply(move |_| update(false));
 }
 
 fn category_list(page: &Page, popup: Option<&gtk::Popover>) -> gtk::Box {

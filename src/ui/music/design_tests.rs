@@ -3604,7 +3604,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     settings.set_gtk_enable_animations(false);
     let _manager = WindowManager::start();
     // Software HiDPI rendering and PNG capture also take time during playback.
-    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(20), true, true);
+    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(30), true, true);
     let this = &ui.music.controller;
     let serial = this.music_serial();
     let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
@@ -3764,12 +3764,23 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     let panel = named_widget(&now, "music-now-playing-panel");
     native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
     pump(|| panel.is_mapped() && cover.is_mapped());
+    if high_contrast {
+        assert!(backdrop.panel_blur_for_test().is_none());
+    } else {
+        pump(|| {
+            backdrop
+                .panel_blur_for_test()
+                .zip(panel.compute_bounds(&backdrop))
+                .is_some_and(|(node, bounds)| node.bounds() == bounds)
+        });
+        capture("personalized-now-playing-panel-blur");
+    }
     apply(
         ColorScheme::Dark,
         NowPlayingBackground::Atmosphere,
         NowPlayingLayout::Vertical,
     );
-    pump(|| panel.is_mapped() && !cover.is_mapped());
+    pump(|| panel.is_mapped() && !cover.is_mapped() && backdrop.panel_blur_for_test().is_none());
     apply(
         ColorScheme::Dark,
         NowPlayingBackground::Atmosphere,
@@ -3935,6 +3946,36 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         NowPlayingBackground::Atmosphere,
         NowPlayingLayout::Auto,
     );
+    if !high_contrast {
+        resize_player(900, 650);
+        native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
+        pump(|| {
+            panel.is_mapped()
+                && cover.is_mapped()
+                && backdrop.panel_blur_for_test().is_some()
+                && static_layer().is_some()
+                && !backdrop.audio_motion_is_neutral()
+        });
+        capture("personalized-now-playing-split-spectrum");
+        let panel_layer = backdrop.panel_blur_for_test().unwrap();
+        settle();
+        assert_eq!(
+            backdrop.panel_blur_for_test().as_ref().map(node_ptr),
+            Some(node_ptr(&panel_layer)),
+            "the details pane reuses its blurred backdrop during audio frames"
+        );
+        resize_player(440, 540);
+        pump(|| {
+            panel.is_mapped() && !cover.is_mapped() && backdrop.panel_blur_for_test().is_none()
+        });
+        native_click(&ui, &named_widget(&now, "music-now-playing-player"));
+        pump(|| !panel.is_mapped() && cover.is_mapped() && !backdrop.audio_motion_is_neutral());
+        capture("personalized-now-playing-narrow-spectrum");
+        set_visualization(NowPlayingVisualization::Wave);
+        settle();
+        capture("personalized-now-playing-narrow-wave");
+        resize_player(1280, 820);
+    }
     settings.set_gtk_enable_animations(false);
     if !high_contrast {
         pump(|| static_layer().is_some());

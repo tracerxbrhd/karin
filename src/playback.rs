@@ -1726,10 +1726,10 @@ mod tests {
             snapshot.state == PlaybackState::Playing
         })
         .unwrap();
-        assert!(visualization.sample().is_none());
-        visualization.set_enabled(true);
+        assert_eq!(visualization.subscriber_count(), 0);
+        let subscriber = visualization.subscribe();
         wait_for(&controller, |_| {
-            visualization
+            subscriber
                 .sample()
                 .is_some_and(|sample| sample.energy > 0.2 && sample.bass > sample.mid)
         })
@@ -1739,29 +1739,29 @@ mod tests {
             snapshot.state == PlaybackState::Paused
         })
         .unwrap();
-        assert!(visualization.sample().is_none());
+        assert!(subscriber.sample().is_none());
         controller.seek(Duration::from_millis(2200)).unwrap();
         controller.resume().unwrap();
         wait_for(&controller, |_| {
-            visualization
+            subscriber
                 .sample()
                 .is_some_and(|sample| sample.energy > 0.2 && sample.treble > sample.mid)
         })
         .unwrap();
         controller.seek(Duration::from_millis(4200)).unwrap();
         wait_for(&controller, |_| {
-            visualization
+            subscriber
                 .sample()
                 .is_some_and(|sample| sample.energy < 0.01 && sample.bass < 0.01)
         })
         .unwrap();
-        visualization.set_enabled(false);
-        assert!(visualization.sample().is_none());
+        drop(subscriber);
+        assert_eq!(visualization.subscriber_count(), 0);
         prepare(&controller, &media);
-        visualization.set_enabled(true);
-        assert!(visualization.sample().is_none());
+        let subscriber = visualization.subscribe();
+        assert!(subscriber.sample().is_none());
         shutdown(&controller);
-        assert!(visualization.sample().is_none());
+        assert!(subscriber.sample().is_none());
     }
 
     #[test]

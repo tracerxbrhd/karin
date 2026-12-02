@@ -5,7 +5,8 @@ use std::{cell::Cell, rc::Rc};
 use adw::prelude::*;
 
 use crate::settings::{
-    AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, Personalization, Preferences,
+    AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, NowPlayingVisualization,
+    Personalization, Preferences,
 };
 
 use super::{Page, State};
@@ -35,7 +36,8 @@ pub(super) struct PersonalizationPage {
     info: PreviewChoice,
     footer: PreviewChoice,
     density: PreviewChoice,
-    visualization_choices: [(gtk::ToggleButton, crate::settings::NowPlayingVisualization); 3],
+    visualization_choices: [(gtk::ToggleButton, NowPlayingVisualization); 3],
+    mini_visualization: adw::SwitchRow,
     pub(super) background: PreviewChoice,
     now_playing: PreviewChoice,
     preview_context: Rc<Cell<Personalization>>,
@@ -46,7 +48,7 @@ impl PersonalizationPage {
     pub(super) fn new(state: &Rc<State>, styles: &adw::PreferencesGroup) -> Self {
         use crate::settings::{
             Appearance, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-            NowPlayingBackground, NowPlayingVisualization, PlayerBarLayout,
+            NowPlayingBackground, PlayerBarLayout,
         };
 
         let mut page = Page::new("personalization", "Персонализация", "karin-sun-symbolic");
@@ -267,6 +269,21 @@ impl PersonalizationPage {
         }
         visualization.append(&modes);
         player.add(&visualization);
+        let mini_visualization = adw::SwitchRow::builder()
+            .title("Также использовать в Karin Mini")
+            .title_lines(0)
+            .use_markup(false)
+            .build();
+        mini_visualization.set_widget_name("preferences-mini-visualization");
+        mini_visualization.connect_active_notify({
+            let state = Rc::clone(state);
+            move |row| {
+                state.change(|values| {
+                    values.personalization.mini_player_visualization = row.is_active()
+                });
+            }
+        });
+        player.add(&mini_visualization);
         let now_playing = preview_choice(
             state,
             &preview_context,
@@ -303,6 +320,7 @@ impl PersonalizationPage {
             footer,
             density,
             visualization_choices,
+            mini_visualization,
             background,
             now_playing,
             preview_context,
@@ -319,6 +337,11 @@ impl PersonalizationPage {
                 button.set_active(true);
             }
         }
+        self.mini_visualization
+            .set_active(design.mini_player_visualization);
+        self.mini_visualization.set_sensitive(
+            ready && design.now_playing_visualization != NowPlayingVisualization::Off,
+        );
         for (row, selected) in [
             (&self.scheme, values.appearance as u32),
             (&self.accent, design.accent_mode as u32),

@@ -27,9 +27,12 @@ pub(crate) struct AudioVisualizationSample {
 #[derive(Clone, Default)]
 pub(crate) struct AudioVisualization(Arc<Mutex<VisualizationState>>);
 
+/// One mapped presentation's request for the shared measurements.
+pub(crate) struct AudioVisualizationSubscription(AudioVisualization);
+
 #[derive(Default)]
 struct VisualizationState {
-    enabled: bool,
+    subscribers: usize,
     epoch: u64,
     history: VecDeque<(Instant, AudioVisualizationSample)>,
 }
@@ -41,21 +44,28 @@ impl PartialEq for AudioVisualization {
 }
 
 impl AudioVisualization {
-    pub(crate) fn set_enabled(&self, enabled: bool) {
+    pub(crate) fn subscribe(&self) -> AudioVisualizationSubscription {
         let mut state = self.state();
-        if state.enabled != enabled {
-            state.enabled = enabled;
+        if state.subscribers == 0 {
             state.clear();
         }
+        state.subscribers += 1;
+        AudioVisualizationSubscription(self.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscriber_count(&self) -> usize {
+        self.state().subscribers
+    }
+
+    #[cfg(test)]
     pub(crate) fn sample(&self) -> Option<AudioVisualizationSample> {
         self.sample_at(Instant::now())
     }
 
     fn sample_at(&self, now: Instant) -> Option<AudioVisualizationSample> {
         let state = self.0.try_lock().ok()?;
-        if !state.enabled {
+        if state.subscribers == 0 {
             return None;
         }
         let &(due, sample) = state
@@ -72,7 +82,7 @@ impl AudioVisualization {
 
     fn epoch(&self) -> Option<u64> {
         let state = self.state();
-        state.enabled.then_some(state.epoch)
+        (state.subscribers != 0).then_some(state.epoch)
     }
 
     fn retire(&self, epoch: u64) {
@@ -86,13 +96,29 @@ impl AudioVisualization {
         // Measurements are best-effort. The streaming thread never waits for UI
         // reads or for the worker to retire a request.
         if let Ok(mut state) = self.0.try_lock()
-            && state.enabled
+            && state.subscribers != 0
             && state.epoch == epoch
         {
             if state.history.len() == HISTORY_LIMIT {
                 state.history.pop_front();
             }
             state.history.push_back((due, sample));
+        }
+    }
+}
+
+impl AudioVisualizationSubscription {
+    pub(crate) fn sample(&self) -> Option<AudioVisualizationSample> {
+        self.0.sample_at(Instant::now())
+    }
+}
+
+impl Drop for AudioVisualizationSubscription {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.subscribers -= 1;
+        if state.subscribers == 0 {
+            state.clear();
         }
     }
 }
@@ -375,15 +401,20 @@ mod tests {
             treble: 0.2,
         };
         assert_eq!(output.epoch(), None);
-        output.set_enabled(true);
+        let subscription = output.subscribe();
         let epoch = output.epoch().unwrap();
         output.publish(epoch, due, sample);
         assert_eq!(output.sample_at(beginning), None);
         assert_eq!(output.sample_at(due), Some(sample));
         assert_eq!(output.sample_at(due + 2 * MAX_AGE), None);
 
-        output.set_enabled(false);
-        output.set_enabled(true);
+        let second = output.subscribe();
+        drop(subscription);
+        assert_eq!(output.epoch(), Some(epoch));
+        assert_eq!(output.sample_at(due), Some(sample));
+        drop(second);
+        assert_eq!(output.epoch(), None);
+        let _subscription = output.subscribe();
         output.publish(epoch, due, sample);
         assert_eq!(output.sample_at(due), None);
         let epoch = output.epoch().unwrap();

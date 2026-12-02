@@ -150,6 +150,8 @@ pub struct Personalization {
     )]
     pub now_playing_visualization: NowPlayingVisualization,
     #[serde(deserialize_with = "preference_or_default")]
+    pub mini_player_visualization: bool,
+    #[serde(deserialize_with = "preference_or_default")]
     pub now_playing_layout: NowPlayingLayout,
 }
 

@@ -11,8 +11,10 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 
 use super::music::{
-    MiniCommand, MiniSnapshot, ReactionSlots, mini_time, repeat_button, set_order_presentation,
+    MiniBackdrop, MiniCommand, MiniSnapshot, ReactionSlots, mini_time, repeat_button,
+    set_order_presentation,
 };
+use crate::settings::NowPlayingBackground;
 
 const CONTROL_SIDE: i32 = 32;
 
@@ -25,6 +27,7 @@ pub(super) struct MiniPlayer {
     pub(super) window: adw::ApplicationWindow,
     pub(super) reactions_slot: Rc<ReactionSlots>,
     pub(super) is_anchored: bool,
+    backdrop: MiniBackdrop,
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
@@ -90,6 +93,7 @@ impl MiniPlayer {
         window.set_content(Some(&toolbar));
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let backdrop = MiniBackdrop::new_compact();
         content.add_css_class("karin-font-primary");
         super::margins(&content, 10);
         let track = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -100,6 +104,7 @@ impl MiniPlayer {
             .overflow(gtk::Overflow::Hidden)
             .build();
         cover.add_css_class("card");
+        backdrop.set_artwork(&cover);
         let fallback = gtk::Image::from_icon_name("karin-music-symbolic");
         fallback.set_pixel_size(24);
         fallback.add_css_class("dim-label");
@@ -194,7 +199,11 @@ impl MiniPlayer {
         action_row.set_widget_name("karin-mini-controls");
         let volume = volume_control.scale;
         content.append(&action_row);
-        toolbar.set_content(Some(&content));
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&backdrop));
+        layers.add_overlay(&content);
+        layers.set_measure_overlay(&content, true);
+        toolbar.set_content(Some(&layers));
 
         for (button, command) in [
             (&previous, MiniCommand::Previous),
@@ -253,6 +262,7 @@ impl MiniPlayer {
             window,
             reactions_slot,
             is_anchored,
+            backdrop,
             artwork,
             title,
             artist,
@@ -271,7 +281,19 @@ impl MiniPlayer {
         view
     }
 
+    pub(super) fn can_animate(&self) -> bool {
+        self.backdrop.can_animate()
+    }
+
     pub(super) fn render(&self, snapshot: &MiniSnapshot) {
+        let visualization = &snapshot.visualization;
+        self.backdrop
+            .set_mode(NowPlayingBackground::System, visualization.mode);
+        self.backdrop.set_palette(visualization.palette);
+        self.backdrop.sync_audio(
+            visualization.audio.clone(),
+            snapshot.playing && snapshot.volume > 0.0,
+        );
         let title = snapshot
             .title
             .as_deref()

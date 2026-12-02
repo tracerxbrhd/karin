@@ -80,6 +80,7 @@ pub(super) struct WaveParts {
     message: gtk::Label,
     details: gtk::Label,
     disclosure: gtk::Expander,
+    disclosure_area: gtk::Box,
     spinner: gtk::Spinner,
 }
 
@@ -148,8 +149,8 @@ impl WaveParts {
         details.set_widget_name("music-wave-safe-diagnostic");
         let disclosure = gtk::Expander::new(Some("Подробности"));
         disclosure.set_widget_name("music-wave-error-details");
-        disclosure.set_child(Some(&details));
-        widget.append(&disclosure);
+        let disclosure_area = crate::ui::disclosure::with_native_expander(&disclosure, &details);
+        widget.append(&disclosure_area);
         let parts = Self {
             widget,
             primary,
@@ -161,6 +162,7 @@ impl WaveParts {
             message,
             details,
             disclosure,
+            disclosure_area,
             spinner,
         };
         parts.render(RadioStatus {
@@ -248,7 +250,7 @@ impl WaveParts {
             self.details.set_text("");
             self.disclosure.set_expanded(false);
         }
-        self.disclosure.set_visible(failed);
+        self.disclosure_area.set_visible(failed);
     }
 }
 

@@ -155,9 +155,10 @@ LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
-The left-hand settings navigation expands the current section's categories.
-A category shortcut scrolls to its group and highlights it briefly. Reduced
-Motion makes the scroll immediate ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+The left-hand settings navigation slides the current section's categories into
+view. A category shortcut scrolls to its group and highlights it briefly. Reduced
+Motion makes category disclosure and scrolling immediate
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 Appearance and layout choices are
 visible as soon as their preferences page opens. Simplified previews show the
 affected elements, and a visible selection mark follows the saved choice.
@@ -178,10 +179,14 @@ texture is prepared, smooth GTK gradients cover the view. The independent
 visualizer is off by default. Wave and Spectrum use the decoded track's energy
 and three frequency envelopes from the existing playback worker. Migration
 maps the former audio-reactive background selection to Wave. The effects can
-run over the system background or a cover-derived background. Analysis is
-requested while the visualizer is mapped and audible, and stops on pause,
-mute, unmap, and window minimization. Reduced Motion and High Contrast
-disable the visualizer.
+run over the system background or a cover-derived background. The visualizer
+fits the visible player area. Spectrum uses a compact arrangement where there
+is insufficient space for two side columns. In a split layout, the details pane
+blurs a bounded portion of the cached static backdrop behind its controls and
+text. High Contrast restores the untreated panel. Karin Mini can use the same
+visualizer through an opt-in preference. Both presentations subscribe to the
+same analysis, and each releases its subscription when paused, muted, unmapped
+or minimized. Reduced Motion and High Contrast disable the visualizer.
 
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the

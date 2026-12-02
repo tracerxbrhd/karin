@@ -12,6 +12,7 @@ use gtk::{gio, glib};
 mod artwork;
 mod auth;
 mod diagnostics;
+mod disclosure;
 mod fonts;
 mod icons;
 mod mini_player;

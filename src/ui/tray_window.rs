@@ -309,14 +309,13 @@ impl WindowTray {
     }
 
     fn render_mini(&self) {
-        if let Some(snapshot) = self
-            .playback
-            .borrow()
-            .as_ref()
-            .and_then(MiniPlayback::snapshot)
-            && let Some(mini) = self.mini.borrow().as_ref()
-        {
-            mini.render(&snapshot);
+        if let Some(mini) = self.mini.borrow().as_ref() {
+            let snapshot = self
+                .playback
+                .borrow()
+                .as_ref()
+                .and_then(|playback| playback.snapshot_with_visualization(mini.can_animate()));
+            mini.render(&snapshot.unwrap_or_default());
         }
     }
 

@@ -683,8 +683,8 @@ impl Controller {
             "monospace",
         );
         support.set_selectable(true);
-        details.set_child(Some(&support));
-        self.widgets.search_feedback.append(&details);
+        let diagnostics = crate::ui::disclosure::with_native_expander(&details, &support);
+        self.widgets.search_feedback.append(&diagnostics);
         self.widgets.search_feedback.set_visible(true);
     }
 

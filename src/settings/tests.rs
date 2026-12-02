@@ -45,6 +45,12 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
     assert_eq!(missing, defaults(LoadStatus::Missing));
     assert!(missing.preferences.discord_presence);
     assert!(!missing.preferences.close_to_tray);
+    assert!(
+        !missing
+            .preferences
+            .personalization
+            .mini_player_visualization
+    );
     assert!(!fixture.file().exists());
     assert!(!fixture.file().parent().unwrap().exists());
     let preferences = Preferences {
@@ -59,6 +65,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
             interface_density: InterfaceDensity::Compact,
             now_playing_background: NowPlayingBackground::Atmosphere,
             now_playing_visualization: NowPlayingVisualization::Spectrum,
+            mini_player_visualization: true,
             now_playing_layout: NowPlayingLayout::Vertical,
         },
         appearance: Appearance::Dark,
@@ -940,6 +947,7 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
         "info_panel_position": "left",
         "now_playing_background": {"name": "bad format"},
         "now_playing_motion": "future-motion",
+        "mini_player_visualization": "not-a-boolean",
         "now_playing_layout": "horizontal",
         "future_field": "ignored"
     });
@@ -970,6 +978,7 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
         serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
     let design = &migrated["preferences"]["personalization"];
     assert_eq!(design["now_playing_visualization"], "wave");
+    assert_eq!(design["mini_player_visualization"], false);
     assert!(design.get("now_playing_motion").is_none());
 
     wire["preferences"]["personalization"] = serde_json::json!(42);

@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
 
-use crate::settings::NowPlayingLayout;
+use crate::settings::{NowPlayingLayout, NowPlayingVisualization};
 
 use super::{Section, background::Backdrop};
 
@@ -45,6 +45,21 @@ impl Layout {
             let rule = breakpoint(adw::BreakpointConditionLengthType::MaxHeight, size);
             rule.add_setter(&self.cover, "height-request", Some(&artwork.to_value()));
             height_layout.add_breakpoint(rule);
+        }
+    }
+
+    pub(super) fn set_visualization(&self, visualization: NowPlayingVisualization) {
+        if let Some(cover) = self.cover.child() {
+            // Reserve room for the strokes inside the existing cover frame.
+            // Playback changes then leave the metadata and controls in place.
+            let padding = if visualization == NowPlayingVisualization::Wave {
+                8
+            } else {
+                0
+            };
+            if cover.margin_top() != padding {
+                crate::ui::margins(&cover, padding);
+            }
         }
     }
 

@@ -16,6 +16,7 @@ mod background;
 mod layout;
 
 use background::Backdrop;
+pub(in crate::ui) use background::Backdrop as MiniBackdrop;
 #[cfg(test)]
 pub(super) use background::Backdrop as TestBackdrop;
 use layout::Layout;
@@ -205,7 +206,7 @@ impl NowPlaying {
         cover_frame.set_height_request(376);
         cover_frame.set_child(Some(&cover));
         cover_frame.set_widget_name("music-now-playing-cover");
-        backdrop.set_artwork(&cover_frame);
+        backdrop.set_artwork(&cover);
 
         let title = track_label("music-now-playing-title", "music-now-playing-title", 2);
         let artist = track_label("music-now-playing-artist", "dim-label", 2);
@@ -322,12 +323,14 @@ impl NowPlaying {
             .vexpand(true)
             .build();
         player.set_widget_name("music-now-playing-transport-view");
+        backdrop.set_player(&player, &metadata);
         body.append(&player);
 
         let panel_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel_host.set_widget_name("music-now-playing-panel");
         panel_host.add_css_class("music-now-playing-panel");
         panel_host.set_vexpand(true);
+        backdrop.set_panel(&panel_host);
         body.append(&panel_host);
 
         let layout = Rc::new(Layout::new(
@@ -410,6 +413,7 @@ impl NowPlaying {
         visualization: NowPlayingVisualization,
         layout: NowPlayingLayout,
     ) {
+        self.layout.set_visualization(visualization);
         self.backdrop.set_mode(background, visualization);
         self.layout.set_preference(layout);
     }

@@ -429,6 +429,19 @@ impl Controller {
         media.mini_cover.as_mut().map(MiniCover::texture)
     }
 
+    pub(super) fn mini_visualization_palette(&self) -> Option<ArtworkPalette> {
+        let model = self.model.borrow();
+        let occurrence = model.queue.current_occurrence_id()?;
+        let loader = self.artwork.as_ref()?;
+        let mut media = self.system_media.borrow_mut();
+        let (generation, current) = media.binding.as_ref()?;
+        if *generation != model.generation || current != occurrence {
+            return None;
+        }
+        let serial = media.serial;
+        media.cover_colors.refresh(loader, serial, true)
+    }
+
     pub(super) fn sync_artwork_appearance(&self, preferences: Personalization) {
         self.system_media.borrow_mut().artwork_appearance = preferences;
         self.refresh_artwork_appearance();

@@ -1525,6 +1525,7 @@ impl Controller {
             shuffle: model.queue.shuffle(),
             repeat: model.queue.repeat_mode(),
             can_change_order: selected.is_some() && !self.is_wave_queue(),
+            visualization: Default::default(),
         })
     }
 

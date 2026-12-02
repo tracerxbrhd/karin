@@ -9,7 +9,10 @@ use std::{
 use gtk::gdk;
 
 use super::{Controller, ReactionSlots};
-use crate::queue::RepeatMode;
+use crate::{
+    artwork::ArtworkPalette, playback::AudioVisualization, queue::RepeatMode,
+    settings::NowPlayingVisualization,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum MiniCommand {
@@ -41,6 +44,14 @@ pub(in crate::ui) struct MiniSnapshot {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub can_change_order: bool,
+    pub visualization: MiniVisualization,
+}
+
+#[derive(Clone, Default)]
+pub(in crate::ui) struct MiniVisualization {
+    pub mode: NowPlayingVisualization,
+    pub audio: Option<AudioVisualization>,
+    pub palette: Option<ArtworkPalette>,
 }
 
 #[derive(Clone)]
@@ -51,8 +62,30 @@ impl MiniPlayback {
         Self(Rc::downgrade(controller))
     }
 
+    #[cfg(test)]
     pub(in crate::ui) fn snapshot(&self) -> Option<MiniSnapshot> {
         self.0.upgrade()?.mini_snapshot()
+    }
+
+    pub(in crate::ui) fn snapshot_with_visualization(
+        &self,
+        can_animate: bool,
+    ) -> Option<MiniSnapshot> {
+        let controller = self.0.upgrade()?;
+        let mut snapshot = controller.mini_snapshot()?;
+        if can_animate && snapshot.playing && snapshot.volume > 0.0 {
+            let design = controller.persistence.borrow().values.personalization;
+            if design.mini_player_visualization
+                && design.now_playing_visualization != NowPlayingVisualization::Off
+            {
+                snapshot.visualization = MiniVisualization {
+                    mode: design.now_playing_visualization,
+                    audio: controller.music_audio_visualization(),
+                    palette: controller.mini_visualization_palette(),
+                };
+            }
+        }
+        Some(snapshot)
     }
 
     pub(in crate::ui) fn attach_accent(&self, window: &adw::ApplicationWindow) {

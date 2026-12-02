@@ -687,7 +687,60 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().last().unwrap().close_to_tray);
     click(&window, id, &tray_switch);
     pump_until(|| !changes.borrow().last().unwrap().close_to_tray);
-    click(&window, id, &section(&view, "integrations"));
+    let general_branch = preferences_named(&view, "preferences-branch-general")
+        .downcast::<gtk::Revealer>()
+        .unwrap();
+    let integrations_branch = preferences_named(&view, "preferences-branch-integrations")
+        .downcast::<gtk::Revealer>()
+        .unwrap();
+    let full_general_height = general_branch.height();
+    let heights = Rc::new(RefCell::new(Vec::new()));
+    let record_height = sidebar.add_tick_callback({
+        let general = general_branch.clone();
+        let integrations = integrations_branch.clone();
+        let heights = Rc::clone(&heights);
+        move |_, _| {
+            heights
+                .borrow_mut()
+                .push((general.height(), integrations.height()));
+            glib::ControlFlow::Continue
+        }
+    });
+    let gtk_settings = window.settings();
+    gtk_settings.set_gtk_enable_animations(true);
+    let integrations_tab = section(&view, "integrations");
+    click(&window, id, &integrations_tab);
+    pump_until(|| {
+        integrations_branch.is_child_revealed()
+            && !general_branch.is_child_revealed()
+            && !cache_jump.is_mapped()
+            && discord_jump.is_mapped()
+            && view.discord.is_mapped()
+    });
+    record_height.remove();
+    let full_integrations_height = integrations_branch.height();
+    assert!(
+        heights
+            .borrow()
+            .iter()
+            .any(|(old, _)| *old > 0 && *old < full_general_height),
+        "the outgoing categories collapse through intermediate heights"
+    );
+    assert!(
+        heights
+            .borrow()
+            .iter()
+            .any(|(_, new)| *new > 0 && *new < full_integrations_height),
+        "the incoming categories expand through intermediate heights"
+    );
+
+    gtk_settings.set_gtk_enable_animations(false);
+    section(&view, "general").set_active(true);
+    assert!(general_branch.is_child_revealed());
+    assert!(!integrations_branch.is_child_revealed());
+    integrations_tab.set_active(true);
+    assert!(!general_branch.is_child_revealed());
+    assert!(integrations_branch.is_child_revealed());
     pump_until(|| discord_jump.is_mapped() && view.discord.is_mapped());
     assert!(!cache_jump.is_mapped());
     assert!(!view.close_to_tray.is_mapped());
@@ -1168,8 +1221,42 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         assert_eq!(value.now_playing_visualization, *choice);
         assert_eq!(value.now_playing_background, prior.now_playing_background);
     }
+    let mini_visualization = preferences_named(&view, "preferences-mini-visualization")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    assert!(!mini_visualization.is_active());
+    assert_eq!(
+        mini_visualization.is_sensitive(),
+        prior.now_playing_visualization != Off,
+    );
+    if prior.now_playing_visualization == Off {
+        let wave = preferences_named(&view, "preferences-visualization-wave");
+        click(&window, id, &wave);
+        pump_until(|| mini_visualization.is_sensitive());
+    }
+    click(
+        &window,
+        id,
+        &mini_visualization.activatable_widget().unwrap(),
+    );
+    pump_until(|| {
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    let off = preferences_named(&view, "preferences-visualization-off");
+    click(&window, id, &off);
+    pump_until(|| !mini_visualization.is_sensitive());
+    assert!(mini_visualization.is_active());
     let design_changes = changes.borrow().len();
     capture(id, "preferences-personalization");
+    let appearance_jump = preferences_named(&view, "preferences-category-appearance");
+    click(&window, id, &appearance_jump);
+    pump_until(|| {
+        coordinates(&window, view.personalization.scheme.button(0).upcast_ref()).is_some()
+    });
     assert!(!view.personalization.color_row.is_visible());
     view.personalization.accent.set_selected(2);
     assert!(view.personalization.color_row.is_visible());
@@ -1177,8 +1264,10 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         changes.borrow().last().unwrap().personalization.accent_mode,
         crate::settings::AccentMode::Custom
     );
-    click(&window, id, view.personalization.preset(4));
-    assert!(view.personalization.preset(4).is_active());
+    let pink_preset = view.personalization.preset(4);
+    pump_until(|| coordinates(&window, pink_preset.upcast_ref()).is_some());
+    click(&window, id, pink_preset);
+    assert!(pink_preset.is_active());
     assert_eq!(
         changes
             .borrow()
@@ -1271,8 +1360,12 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert!(rows.iter().all(|row| *row == rows[0]));
     capture(id, "preferences-navigation-labels");
 
+    assert!(player_jump.grab_focus());
+    let personalization_tab = section(&view, "personalization");
     window.set_default_size(420, 720);
-    pump_until(|| window.width() <= 444);
+    pump_until(|| {
+        window.width() <= 444 && !player_jump.is_mapped() && personalization_tab.has_focus()
+    });
     assert!(right.grab_focus());
     pump_until(|| coordinates(&window, right.upcast_ref()).is_some());
     capture(id, "preferences-navigation-previews-compact");

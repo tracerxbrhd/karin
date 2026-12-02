@@ -12,6 +12,7 @@ use super::*;
 use crate::{
     playback::PlaybackState,
     queue::{ContextKind, PlaybackContext},
+    settings::NowPlayingVisualization,
 };
 use std::{collections::BTreeMap, process::Command, thread};
 
@@ -641,6 +642,55 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     input(&["key", "--clearmodifiers", "Escape"]);
     pump_until(|| !mini_popup.is_mapped());
     assert!(mini.is_mapped());
+
+    let visualization = this.music_audio_visualization().unwrap();
+    let backdrop = find("karin-mini-backdrop")
+        .downcast::<crate::ui::music::MiniBackdrop>()
+        .unwrap();
+    let settings = mini.settings();
+    let animations = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let mut values = this.persistence.borrow().values.clone();
+    values.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
+    values.personalization.mini_player_visualization = true;
+    this.preferences_changed(values);
+    pump_until(|| {
+        this.persistence
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    assert_eq!(visualization.subscriber_count(), 0, "paused and muted Mini");
+    this.seek_music(std::time::Duration::ZERO);
+    this.set_music_volume(0.35);
+    this.toggle_music();
+    let high_contrast =
+        adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(&mini)).is_high_contrast();
+    if !high_contrast {
+        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
+        this.open_now_playing();
+        pump_until(|| visualization.subscriber_count() == 2);
+        assert!(this.close_now_playing(false));
+        pump_until(|| visualization.subscriber_count() == 1);
+        assert!(mini.is_mapped());
+        settings.set_gtk_enable_animations(false);
+        pump_until(|| visualization.subscriber_count() == 0 && backdrop.audio_motion_is_neutral());
+        settings.set_gtk_enable_animations(true);
+        pump_until(|| visualization.subscriber_count() == 1);
+        this.open_now_playing();
+        pump_until(|| visualization.subscriber_count() == 2);
+        mini.set_visible(false);
+        pump_until(|| !mini.is_mapped() && visualization.subscriber_count() == 1);
+        this.set_music_volume(0.0);
+        pump_until(|| visualization.subscriber_count() == 0);
+        assert!(this.close_now_playing(false));
+    } else {
+        pump_until(|| playing.snapshot().state == PlaybackState::Playing);
+        assert_eq!(visualization.subscriber_count(), 0);
+        assert!(backdrop.audio_motion_is_neutral());
+    }
+    settings.set_gtk_enable_animations(animations);
     drop(volume_subscription);
     let cleanup = ui.close_for_smoke();
     drop(this);

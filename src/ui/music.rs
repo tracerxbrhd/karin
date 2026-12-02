@@ -66,6 +66,7 @@ mod welcome;
 mod workspace;
 mod wrap_row;
 pub(super) use mini::{MiniCommand, MiniPlayback, MiniSnapshot};
+pub(super) use now_playing::MiniBackdrop;
 pub(super) use player::music_time as mini_time;
 pub(super) use player_bar::{repeat_button, set_order_presentation};
 pub(super) use reactions::ReactionSlots;

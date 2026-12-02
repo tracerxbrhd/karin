@@ -16,9 +16,11 @@ use crate::{
 };
 
 mod gradient;
+mod panel_blur;
 mod visualization;
 
 use gradient::Field;
+use panel_blur::PanelBlur;
 use visualization::Motion;
 
 const MOTION_INTERVAL: Duration = Duration::from_millis(50);
@@ -99,10 +101,15 @@ mod imp {
 
     #[derive(Default)]
     pub struct Backdrop {
+        pub(super) compact: Cell<bool>,
         pub(super) mode: Cell<NowPlayingBackground>,
         pub(super) visualization: Cell<NowPlayingVisualization>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
+        pub(super) player: glib::WeakRef<gtk::Widget>,
+        pub(super) metadata: glib::WeakRef<gtk::Widget>,
+        pub(super) panel: glib::WeakRef<gtk::Widget>,
+        pub(super) panel_blur: PanelBlur,
         pub(super) paint: Cell<Paint>,
         pub(super) field: RefCell<Option<(Field, gsk::RenderNode)>>,
         pub(super) desired_field: Cell<Option<Field>>,
@@ -177,11 +184,52 @@ impl Backdrop {
         backdrop
     }
 
-    pub(super) fn set_artwork(&self, artwork: &impl IsA<gtk::Widget>) {
+    pub(in crate::ui) fn new_compact() -> Self {
+        let backdrop = Self::new();
+        backdrop.imp().compact.set(true);
+        backdrop.set_widget_name("karin-mini-backdrop");
+        backdrop
+    }
+
+    pub(in crate::ui) fn set_artwork(&self, artwork: &impl IsA<gtk::Widget>) {
         self.imp().artwork.set(Some(artwork.as_ref()));
     }
 
-    pub(super) fn set_mode(
+    pub(super) fn set_player(
+        &self,
+        player: &gtk::ScrolledWindow,
+        metadata: &impl IsA<gtk::Widget>,
+    ) {
+        let state = self.imp();
+        state.player.set(Some(player.upcast_ref()));
+        state.metadata.set(Some(metadata.as_ref()));
+        let weak = self.downgrade();
+        player.connect_map(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.position_changed();
+                view.sync_audio_motion();
+            }
+        });
+        let weak = self.downgrade();
+        player.connect_unmap(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.stop_audio_motion();
+                view.position_changed();
+            }
+        });
+        let weak = self.downgrade();
+        player.vadjustment().connect_value_changed(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.position_changed();
+            }
+        });
+    }
+
+    pub(super) fn set_panel(&self, panel: &impl IsA<gtk::Widget>) {
+        self.imp().panel.set(Some(panel.as_ref()));
+    }
+
+    pub(in crate::ui) fn set_mode(
         &self,
         mode: NowPlayingBackground,
         visualization: NowPlayingVisualization,
@@ -194,13 +242,13 @@ impl Backdrop {
         }
     }
 
-    pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
+    pub(in crate::ui) fn set_palette(&self, palette: Option<ArtworkPalette>) {
         if self.imp().palette.replace(palette) != palette {
             self.refresh();
         }
     }
 
-    pub(super) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
+    pub(in crate::ui) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
         let state = self.imp();
         if state.audio.borrow().as_ref() != source.as_ref() {
             self.stop_audio_motion();
@@ -225,12 +273,13 @@ impl Backdrop {
             .and_then(|(key, node)| (state.desired_field.get() == Some(*key)).then(|| node.clone()))
     }
 
+    #[cfg(test)]
+    pub(in crate::ui::music) fn panel_blur_for_test(&self) -> Option<gsk::RenderNode> {
+        self.imp().panel_blur.node()
+    }
+
     pub(super) fn position_changed(&self) {
-        let state = self.imp();
-        if self.is_mapped()
-            && (state.paint.get() != Paint::default()
-                || state.visualization.get() != NowPlayingVisualization::Off)
-        {
+        if self.is_mapped() {
             self.queue_draw();
         }
     }
@@ -306,13 +355,20 @@ impl Backdrop {
     fn unwatch_window(&self) {
         self.stop_audio_motion();
         self.imp().desired_field.set(None);
+        self.imp().panel_blur.clear();
         if let Some((window, handler)) = self.imp().toplevel.take() {
             window.disconnect(handler);
         }
     }
 
-    fn can_animate(&self) -> bool {
+    pub(in crate::ui) fn can_animate(&self) -> bool {
+        let state = self.imp();
         self.is_mapped()
+            && (state.compact.get()
+                || state
+                    .player
+                    .upgrade()
+                    .is_some_and(|player| player.is_mapped()))
             && self.settings().is_gtk_enable_animations()
             && !self.style_manager().is_high_contrast()
             && !self
@@ -338,13 +394,13 @@ impl Backdrop {
         let Some(audio) = state.audio.borrow().clone() else {
             return;
         };
-        audio.set_enabled(true);
+        let subscription = audio.subscribe();
         let weak = self.downgrade();
         let timer = glib::timeout_add_local(MOTION_INTERVAL, move || {
             let Some(view) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            view.set_audio_motion(view.imp().audio_motion.get().follow(audio.sample()));
+            view.set_audio_motion(view.imp().audio_motion.get().follow(subscription.sample()));
             glib::ControlFlow::Continue
         });
         state.audio_timer.replace(Some(timer));
@@ -354,9 +410,6 @@ impl Backdrop {
         let state = self.imp();
         if let Some(source) = state.audio_timer.take() {
             source.remove();
-            if let Some(audio) = state.audio.borrow().as_ref() {
-                audio.set_enabled(false);
-            }
         }
         self.set_audio_motion(Motion::default());
     }
@@ -395,24 +448,25 @@ impl Backdrop {
             return;
         }
         let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
-        let artwork = state
+        let cover = state
             .artwork
             .upgrade()
-            .filter(|artwork| artwork.is_mapped());
-        let artwork = artwork
-            .and_then(|artwork| artwork.compute_bounds(self))
-            .unwrap_or_else(|| {
-                let side = (bounds.width().min(bounds.height()) * 0.49).min(270.0);
-                graphene::Rect::new(
-                    (bounds.width() - side) * 0.5,
-                    bounds.height() * 0.43 - side * 0.5,
-                    side,
-                    side,
-                )
-            });
-        let dark = self.style_manager().is_dark();
+            .filter(|artwork| artwork.is_mapped())
+            .and_then(|artwork| artwork.compute_bounds(self));
+        let artwork = cover.unwrap_or_else(|| {
+            let side = (bounds.width().min(bounds.height()) * 0.49).min(270.0);
+            graphene::Rect::new(
+                (bounds.width() - side) * 0.5,
+                bounds.height() * 0.43 - side * 0.5,
+                side,
+                side,
+            )
+        });
+        let appearance = self.style_manager();
+        let dark = appearance.is_dark();
         let paint = state.paint.get();
         let motion = state.audio_motion.get();
+        let mut panel_source = None;
         if paint != Paint::default() {
             let (base, accent) = self.native_colors(dark);
             let field = Field {
@@ -434,17 +488,45 @@ impl Backdrop {
                 accent,
             };
             state.desired_field.set(Some(field));
-            if let Some((_, node)) = state
+            let prepared = state
                 .field
                 .borrow()
                 .as_ref()
                 .filter(|(key, _)| *key == field)
-            {
-                snapshot.append_node(node);
-            } else {
-                snapshot_gradient(snapshot, field, &bounds);
+                .map(|(_, node)| node.clone());
+            let ready = prepared.is_some();
+            let node = prepared.or_else(|| {
+                let fallback = gtk::Snapshot::new();
+                snapshot_gradient(&fallback, field, &bounds);
                 self.prepare_field();
+                fallback.to_node()
+            });
+            if let Some(node) = node {
+                snapshot.append_node(&node);
+                panel_source = Some(((field, ready), node));
             }
+        }
+        let panel = state
+            .panel
+            .upgrade()
+            .filter(|panel| panel.is_mapped() && !appearance.is_high_contrast())
+            .filter(|_| {
+                state
+                    .player
+                    .upgrade()
+                    .is_some_and(|player| player.is_mapped())
+            })
+            .and_then(|panel| panel.compute_bounds(self));
+        if let Some(panel) = panel {
+            state.panel_blur.snapshot(
+                snapshot,
+                &bounds,
+                panel,
+                panel_source.as_ref().map(|(key, node)| (key, node)),
+                self.native_colors(dark),
+            );
+        } else {
+            state.panel_blur.clear();
         }
         if motion != Motion::default() {
             let colors = state.palette.get().map_or_else(
@@ -460,14 +542,37 @@ impl Backdrop {
                 let [r, g, b] = color.map(|channel| base + contrast * channel);
                 gdk::RGBA::new(r, g, b, 1.0)
             });
-            motion.snapshot(
-                snapshot,
-                state.visualization.get(),
-                &bounds,
-                &artwork,
-                colors,
-            );
+            if state.compact.get() {
+                motion.snapshot_compact(
+                    snapshot,
+                    state.visualization.get(),
+                    &bounds,
+                    &artwork,
+                    colors,
+                );
+                return;
+            }
+            if let (Some(artwork), Some(area)) = (cover, self.visualization_area(&bounds))
+                && artwork.intersection(&area).is_some()
+            {
+                motion.snapshot(snapshot, state.visualization.get(), &area, &artwork, colors);
+            }
         }
+    }
+
+    fn visualization_area(&self, bounds: &graphene::Rect) -> Option<graphene::Rect> {
+        let state = self.imp();
+        let player = state.player.upgrade().filter(|player| player.is_mapped())?;
+        let area = player.compute_bounds(self)?.intersection(bounds)?;
+        let top = area.y();
+        let bottom = area.y() + area.height();
+        let bottom = state
+            .metadata
+            .upgrade()
+            .filter(|metadata| metadata.is_mapped())
+            .and_then(|metadata| metadata.compute_bounds(self))
+            .map_or(bottom, |metadata| bottom.min(metadata.y() - 3.0));
+        (bottom > top).then(|| graphene::Rect::new(area.x(), top, area.width(), bottom - top))
     }
 
     // Named GTK colors mirror the CSS fallback and cover Libadwaita 1.5.
