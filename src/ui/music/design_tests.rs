@@ -3892,6 +3892,24 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     if !high_contrast {
         pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0) && background() != still);
         capture("personalized-now-playing-wave");
+        // Change the decoded signal's amplitude through the existing playback
+        // pipeline. A sustained tone should settle after its leading accent.
+        let volume = this.music_volume();
+        this.apply_music_volume(0.06);
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy < 0.1)
+                && backdrop.wave_pulse_for_test() < 0.015
+        });
+        this.apply_music_volume(1.0);
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.13)
+                && backdrop.wave_pulse_for_test() > 0.025
+        });
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.13)
+                && backdrop.wave_pulse_for_test() < 0.015
+        });
+        this.apply_music_volume(volume);
     }
     let wave = background();
     assert_static_layer_reused();

@@ -177,7 +177,9 @@ the GTK thread and dithers color before 8-bit quantization to reduce banding.
 A cached GSK node keeps the texture across audio frames. While the latest
 texture is prepared, smooth GTK gradients cover the view. The independent
 visualizer is off by default. Wave and Spectrum use the decoded track's energy
-and three frequency envelopes from the existing playback worker. Migration
+and three frequency envelopes from the existing playback worker. Each analysis
+window is timestamped against the playback clock. Wave pulses on increases in
+bass or overall energy and settles when the signal stays steady. Migration
 maps the former audio-reactive background selection to Wave. The effects can
 run over the system background or a cover-derived background. The visualizer
 fits the visible player area. Spectrum uses a compact arrangement where there

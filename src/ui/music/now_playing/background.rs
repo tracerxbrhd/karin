@@ -23,7 +23,7 @@ use gradient::Field;
 use panel_blur::PanelBlur;
 use visualization::Motion;
 
-const MOTION_INTERVAL: Duration = Duration::from_millis(50);
+const MOTION_INTERVAL: Duration = Duration::from_millis(32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tint {
@@ -261,6 +261,11 @@ impl Backdrop {
     #[cfg(test)]
     pub(in crate::ui::music) fn audio_motion_is_neutral(&self) -> bool {
         self.imp().audio_motion.get() == Motion::default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui::music) fn wave_pulse_for_test(&self) -> f32 {
+        self.imp().audio_motion.get().wave_pulse_for_test()
     }
 
     #[cfg(test)]

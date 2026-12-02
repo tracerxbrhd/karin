@@ -4,6 +4,7 @@
 use gst::prelude::*;
 use gstreamer as gst;
 use std::{
+    cell::OnceCell,
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -166,10 +167,14 @@ impl AudioTap {
             .add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
                 if let Some(buffer) = info.buffer()
                     && let Ok(mut stream) = stream.try_lock()
-                    && let Some((sample, offset)) = stream.observe(pad, buffer)
                 {
-                    let lead = presentation_lead(pad, buffer, offset).unwrap_or_default();
-                    destination.publish(epoch, Instant::now() + lead, sample);
+                    let clock = OnceCell::new();
+                    stream.observe(pad, buffer, |sample, center_ns| {
+                        let (observed_at, timeline) = clock
+                            .get_or_init(|| (Instant::now(), StreamClock::for_buffer(pad, buffer)));
+                        let due = presentation_due(*observed_at, timeline.as_ref(), center_ns);
+                        destination.publish(epoch, due, sample);
+                    });
                 }
                 gst::PadProbeReturn::Ok
             })
@@ -184,20 +189,49 @@ impl AudioTap {
     }
 }
 
-fn presentation_lead(
-    pad: &gst::Pad,
-    buffer: &gst::BufferRef,
-    offset: gst::ClockTime,
-) -> Option<Duration> {
-    let timestamp = buffer.pts()?.checked_add(offset)?;
-    let segment = pad.sticky_event::<gst::event::Segment>(0)?;
-    let present_at = segment
-        .segment()
-        .downcast_ref::<gst::ClockTime>()?
-        .to_running_time(timestamp)?;
-    let now = pad.parent_element()?.current_running_time()?;
-    let lead = present_at.nseconds().saturating_sub(now.nseconds());
-    Some(Duration::from_nanos(lead).min(MAX_SINK_LEAD))
+struct StreamClock {
+    pts: gst::ClockTime,
+    segment: gst::FormattedSegment<gst::ClockTime>,
+    running_time: gst::ClockTime,
+}
+
+impl StreamClock {
+    fn for_buffer(pad: &gst::Pad, buffer: &gst::BufferRef) -> Option<Self> {
+        let segment = pad.sticky_event::<gst::event::Segment>(0)?;
+        Some(Self {
+            pts: buffer.pts()?,
+            segment: segment.segment().downcast_ref::<gst::ClockTime>()?.clone(),
+            running_time: pad.parent_element()?.current_running_time()?,
+        })
+    }
+
+    fn delta(&self, center_ns: i64) -> Option<(bool, Duration)> {
+        // A window can finish soon after this buffer starts. Its center then
+        // belongs to the preceding buffer, even though its energy is known now.
+        let offset = gst::ClockTime::from_nseconds(center_ns.unsigned_abs());
+        let timestamp = if center_ns < 0 {
+            self.pts.checked_sub(offset)?
+        } else {
+            self.pts.checked_add(offset)?
+        };
+        let due = self.segment.to_running_time(timestamp)?.nseconds();
+        let now = self.running_time.nseconds();
+        Some((due < now, Duration::from_nanos(due.abs_diff(now))))
+    }
+}
+
+fn presentation_due(observed_at: Instant, clock: Option<&StreamClock>, center_ns: i64) -> Instant {
+    // Missing stream timing uses buffer arrival as a best-effort reference,
+    // preserving the spacing between completed windows in the same buffer.
+    let (in_past, delta) = clock.and_then(|clock| clock.delta(center_ns)).unwrap_or((
+        center_ns < 0,
+        Duration::from_nanos(center_ns.unsigned_abs()),
+    ));
+    if in_past {
+        observed_at.checked_sub(delta).unwrap_or(observed_at)
+    } else {
+        observed_at + delta.min(MAX_SINK_LEAD)
+    }
 }
 
 impl Drop for AudioTap {
@@ -217,24 +251,33 @@ impl StreamAnalysis {
         &mut self,
         pad: &gst::Pad,
         buffer: &gst::BufferRef,
-    ) -> Option<(AudioVisualizationSample, gst::ClockTime)> {
+        mut emit: impl FnMut(AudioVisualizationSample, i64),
+    ) {
         if buffer.size() > MAX_BUFFER_BYTES || buffer.n_memory() != 1 {
-            return None;
+            return;
         }
-        let caps = pad.current_caps()?;
+        let Some(caps) = pad.current_caps() else {
+            return;
+        };
         let discont = buffer.flags().contains(gst::BufferFlags::DISCONT);
         if self.caps.as_ref() != Some(&caps) || discont {
             self.analysis = Pcm::from_caps(&caps).map(Analysis::new);
             self.caps = Some(caps);
         }
-        let analysis = self.analysis.as_mut()?;
-        let bytes = buffer.map_readable().ok()?;
+        let (Some(analysis), Ok(bytes)) = (self.analysis.as_mut(), buffer.map_readable()) else {
+            return;
+        };
         let silence = buffer.flags().contains(gst::BufferFlags::GAP);
-        let (sample, frames) = analysis.observe(bytes.as_slice(), silence)?;
-        let end = (frames as u64 * 1_000_000_000) / u64::from(analysis.pcm.rate);
-        let center = end.saturating_sub(u64::from(WINDOW_MS) * 500_000);
-        Some((sample, gst::ClockTime::from_nseconds(center)))
+        let rate = analysis.pcm.rate;
+        analysis.observe(bytes.as_slice(), silence, |sample, frames| {
+            emit(sample, center_offset_ns(frames, rate));
+        });
     }
+}
+
+fn center_offset_ns(frames: usize, rate: u32) -> i64 {
+    // The buffer byte bound and positive PCM sample width cap frames at 1 MiB.
+    (frames as i64 * 1_000_000_000) / i64::from(rate) - i64::from(WINDOW_MS) * 500_000
 }
 
 #[derive(Clone, Copy)]
@@ -330,8 +373,8 @@ impl Analysis {
         &mut self,
         bytes: &[u8],
         silence: bool,
-    ) -> Option<(AudioVisualizationSample, usize)> {
-        let mut latest = None;
+        mut emit: impl FnMut(AudioVisualizationSample, usize),
+    ) {
         let channels_measured = self.pcm.channels.min(CHANNELS_MEASURED);
         let frame_width = self.pcm.sample_width * self.pcm.channels;
         for (index, frame) in bytes.chunks_exact(frame_width).enumerate() {
@@ -362,10 +405,9 @@ impl Analysis {
             }
             self.frames += 1;
             if self.frames == self.window_frames {
-                latest = Some((self.finish_window(channels_measured), index + 1));
+                emit(self.finish_window(channels_measured), index + 1);
             }
         }
-        latest
     }
 
     fn finish_window(&mut self, channels: usize) -> AudioVisualizationSample {
@@ -388,6 +430,69 @@ impl Analysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_pcm() -> Pcm {
+        Pcm {
+            rate: 8_000,
+            channels: 1,
+            sample_width: 2,
+            decode: |v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32_768.0,
+        }
+    }
+
+    #[test]
+    fn keeps_an_impulse_and_following_silence_from_one_long_buffer() {
+        let pcm = test_pcm();
+        let bytes_per_window = (pcm.rate * WINDOW_MS / 1000) as usize * pcm.sample_width;
+        let mut bytes = vec![0; 3 * bytes_per_window];
+        bytes[..2].copy_from_slice(&i16::MAX.to_le_bytes());
+        let output = AudioVisualization::default();
+        let _subscription = output.subscribe();
+        let epoch = output.epoch().unwrap();
+        let observed_at = Instant::now();
+        Analysis::new(pcm).observe(&bytes, false, |sample, frames| {
+            let center = center_offset_ns(frames, pcm.rate);
+            output.publish(epoch, presentation_due(observed_at, None, center), sample);
+        });
+
+        assert_eq!(output.state().history.len(), 3);
+        let selected = |ms| output.sample_at(observed_at + Duration::from_millis(ms));
+        assert!(selected(19).is_none());
+        assert!(selected(20).unwrap().energy > 0.1);
+        assert!(selected(59).unwrap().energy > 0.1);
+        assert_eq!(selected(60).unwrap().energy, 0.0);
+        assert_eq!(selected(100).unwrap().energy, 0.0);
+    }
+
+    #[test]
+    fn window_center_can_precede_the_buffer_that_completes_it() {
+        let pcm = test_pcm();
+        let mut analysis = Analysis::new(pcm);
+        // 28 ms in the first buffer and 12 ms in the next complete one window.
+        analysis.observe(&[0; 448], false, |_, _| panic!("window incomplete"));
+        let mut center = None;
+        analysis.observe(&[0; 192], false, |_, frames| {
+            center = Some(center_offset_ns(frames, pcm.rate));
+        });
+        let center = center.unwrap();
+        assert_eq!(center, -8_000_000);
+
+        gst::init().unwrap();
+        let observed_at = Instant::now();
+        let clock = StreamClock {
+            pts: gst::ClockTime::from_mseconds(28),
+            segment: gst::FormattedSegment::new(),
+            running_time: gst::ClockTime::from_mseconds(10),
+        };
+        assert_eq!(
+            presentation_due(observed_at, Some(&clock), center),
+            observed_at + Duration::from_millis(10)
+        );
+        assert_eq!(
+            presentation_due(observed_at, None, center),
+            observed_at - Duration::from_millis(8)
+        );
+    }
 
     #[test]
     fn exposes_only_the_current_epoch_and_presented_samples() {

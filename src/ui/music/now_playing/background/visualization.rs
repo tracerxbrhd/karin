@@ -9,6 +9,9 @@ use crate::{playback::AudioVisualizationSample, settings::NowPlayingVisualizatio
 pub(super) struct Motion {
     bands: [f32; 3],
     energy: f32,
+    previous_level: f32,
+    background_level: f32,
+    pulse: f32,
     phase: f32,
 }
 
@@ -18,21 +21,48 @@ impl Motion {
             [sample.bass, sample.mid, sample.treble, sample.energy]
                 .map(|level| level.clamp(0.0, 1.0))
         });
-        let bands = std::array::from_fn(|band| follow(self.bands[band], target[band]));
-        let energy = follow(self.energy, target[3]);
-        if energy == 0.0 && bands == [0.0; 3] {
+        let bands =
+            std::array::from_fn(|band| approach(self.bands[band], target[band], 0.59, 0.20));
+        let energy = approach(self.energy, target[3], 0.59, 0.20);
+        let (previous_level, background_level, attack) = if sample.is_some() {
+            let level = target[0] * 0.68 + target[3] * 0.32;
+            let rise = level - self.previous_level;
+            let above_background = level - self.background_level;
+            let attack = if rise >= 0.025 && above_background >= 0.035 {
+                (rise * 3.2 + above_background * 1.6).min(1.0)
+            } else {
+                0.0
+            };
+            let background_level = approach(self.background_level, level, 0.12, 0.44);
+            (level, background_level, attack)
+        } else {
+            // A temporarily missing measurement must not turn a sustained
+            // note into another attack when the same level is read again.
+            (self.previous_level, self.background_level, 0.0)
+        };
+        let decayed = self.pulse * 0.76;
+        let pulse = attack.max(if decayed < 0.003 { 0.0 } else { decayed });
+        if energy == 0.0 && bands == [0.0; 3] && pulse == 0.0 {
             return Self::default();
         }
-        let phase = if target[3] > 0.002 {
-            (self.phase + 0.055 + target[3].sqrt() * 0.06) % std::f32::consts::TAU
+        let phase = if attack > 0.08 && attack > self.pulse * 0.8 {
+            (self.phase + 0.23 + attack * 0.58) % std::f32::consts::TAU
         } else {
             self.phase
         };
         Self {
             bands,
             energy,
+            previous_level,
+            background_level,
+            pulse,
             phase,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wave_pulse_for_test(self) -> f32 {
+        self.pulse
     }
 
     pub(super) fn snapshot(
@@ -118,11 +148,11 @@ impl Motion {
             };
             let path = curve.path();
             let halo = gsk::Stroke::new(curve.halo_width);
-            let outline = gsk::Stroke::new(1.7 + 4.0 * band);
+            let outline = gsk::Stroke::new(curve.outline_width);
             halo.set_line_join(gsk::LineJoin::Round);
             outline.set_line_join(gsk::LineJoin::Round);
-            snapshot.append_stroke(&path, &halo, &with_alpha(color, 0.16 * band));
-            snapshot.append_stroke(&path, &outline, &with_alpha(color, 0.78 * band));
+            snapshot.append_stroke(&path, &halo, &with_alpha(color, curve.halo_opacity));
+            snapshot.append_stroke(&path, &outline, &with_alpha(color, curve.outline_opacity));
         }
     }
 
@@ -246,6 +276,9 @@ struct Curve {
     start: [f32; 2],
     segments: [[[f32; 2]; 3]; 8],
     halo_width: f32,
+    halo_opacity: f32,
+    outline_width: f32,
+    outline_opacity: f32,
 }
 
 impl Curve {
@@ -273,7 +306,8 @@ fn wave_curve(
         artwork.x() + artwork.width() / 2.0,
         artwork.y() + artwork.height() / 2.0,
     ];
-    let halo_width = 5.0 + 8.0 * band;
+    let pulse = motion.pulse;
+    let halo_width = 5.0 + 8.0 * band + 7.0 * pulse;
     let margin = 3.0 + halo_width * 0.5;
     let available = [
         (center[0] - bounds.x()).min(bounds.x() + bounds.width() - center[0]) - margin,
@@ -284,13 +318,13 @@ fn wave_curve(
     }
     let spread = 8.0 + index * 6.0;
     let target = [
-        artwork.width() / 2.0 + spread + 23.0 * gain,
-        artwork.height() / 2.0 + spread + 19.0 * gain,
+        artwork.width() / 2.0 + spread + 23.0 * gain + 18.0 * pulse,
+        artwork.height() / 2.0 + spread + 19.0 * gain + 13.0 * pulse,
     ];
     let phase = motion.phase * (1.0 + index * 0.09) + index * 1.4;
     let points = std::array::from_fn::<_, 8, _>(|point| {
         let angle = point as f32 * std::f32::consts::TAU / 8.0;
-        let drift = (angle * 2.0 + phase).sin() * (0.05 + 0.13 * band);
+        let drift = (angle * 2.0 + phase).sin() * (0.05 + 0.13 * band + 0.08 * pulse);
         let detail = (angle * 3.0 - phase).cos() * gain * 0.04;
         let radius = 1.0 + drift + detail;
         let rounded_square = |coordinate: f32| coordinate.signum() * coordinate.abs().powf(0.62);
@@ -326,15 +360,18 @@ fn wave_curve(
         start: fit(points[0]),
         segments: segments.map(|segment| segment.map(fit)),
         halo_width,
+        halo_opacity: 0.16 * band + 0.28 * pulse,
+        outline_width: 1.7 + 4.0 * band + 3.0 * pulse,
+        outline_opacity: (0.72 * band + 0.30 * pulse).min(0.94),
     })
 }
 
-fn follow(current: f32, target: f32) -> f32 {
+fn approach(current: f32, target: f32, attack: f32, release: f32) -> f32 {
     let delta = target - current;
     if delta.abs() < 0.002 {
         target
     } else {
-        current + delta * if delta > 0.0 { 0.59 } else { 0.20 }
+        current + delta * if delta > 0.0 { attack } else { release }
     }
 }
 
@@ -346,6 +383,15 @@ fn with_alpha(mut color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(bass: f32, energy: f32) -> AudioVisualizationSample {
+        AudioVisualizationSample {
+            bass,
+            mid: 0.18,
+            treble: 0.11,
+            energy,
+        }
+    }
 
     #[test]
     fn bands_move_independently_and_release_to_silence() {
@@ -369,6 +415,77 @@ mod tests {
         assert!(released.bands[0] < bass.bands[0]);
         assert_eq!(released.phase, bass.phase);
         assert_eq!((0..32).fold(bass, |motion, _| motion.follow(None)), neutral);
+    }
+
+    #[test]
+    fn sustained_sound_settles_without_turning_or_false_attacks_from_missing_samples() {
+        let tone = Some(sample(0.52, 0.63));
+        let started = Motion::default().follow(tone);
+        assert!(started.pulse > 0.9);
+        let steady = (0..64).fold(started, |motion, _| motion.follow(tone));
+        assert_eq!(steady.pulse, 0.0);
+        assert_eq!(steady.phase, started.phase);
+        assert_eq!(steady.follow(tone), steady);
+
+        let resumed = steady.follow(None).follow(tone);
+        assert_eq!(resumed.pulse, 0.0);
+        assert_eq!(resumed.phase, steady.phase);
+    }
+
+    #[test]
+    fn new_bass_and_energy_attacks_pulse_immediately_and_decay() {
+        let resting = Some(sample(0.10, 0.20));
+        let loud = Some(sample(0.78, 0.84));
+        let quiet = (0..48).fold(Motion::default(), |motion, _| motion.follow(resting));
+        let beat = quiet.follow(loud);
+        assert!(beat.pulse > 0.9 && beat.phase != quiet.phase);
+        let released = beat.follow(loud);
+        assert!(released.pulse < beat.pulse && released.pulse > 0.7);
+        assert_eq!(released.phase, beat.phase);
+        let after_five = (0..5).fold(beat, |motion, _| motion.follow(loud));
+        assert!((0.2..0.35).contains(&after_five.pulse));
+        let sustained = (0..32).fold(beat, |motion, _| motion.follow(loud));
+        assert_eq!(sustained.pulse, 0.0);
+        let next_beat = sustained.follow(resting).follow(loud);
+        assert!(next_beat.pulse > 0.9 && next_beat.phase != beat.phase);
+    }
+
+    #[test]
+    fn a_pulse_changes_the_stroke_and_shape_in_narrow_and_mini_layouts() {
+        let steady = Motion {
+            bands: [0.42, 0.38, 0.32],
+            energy: 0.48,
+            phase: 0.9,
+            ..Motion::default()
+        };
+        let beat = Motion {
+            pulse: 0.9,
+            ..steady
+        };
+        for (area, art) in [
+            (
+                graphene::Rect::new(21.0, 112.0, 414.0, 375.0),
+                graphene::Rect::new(41.0, 119.0, 362.0, 362.0),
+            ),
+            (
+                graphene::Rect::new(0.0, 0.0, 320.0, 150.0),
+                graphene::Rect::new(64.0, 33.0, 192.0, 78.0),
+            ),
+        ] {
+            let idle = wave_curve(&area, &art, steady, 0).unwrap();
+            let active = wave_curve(&area, &art, beat, 0).unwrap();
+            assert!(active.outline_width - idle.outline_width > 2.5);
+            assert!(active.halo_opacity - idle.halo_opacity > 0.24);
+            assert!(active.outline_opacity - idle.outline_opacity > 0.25);
+            assert!(
+                active
+                    .segments
+                    .iter()
+                    .flatten()
+                    .zip(idle.segments.iter().flatten())
+                    .any(|(active, idle)| (active[0] - idle[0]).abs() > 2.0)
+            );
+        }
     }
 
     #[test]
@@ -410,7 +527,9 @@ mod tests {
             let motion = Motion {
                 bands: [1.0; 3],
                 energy: 1.0,
+                pulse: 1.0,
                 phase: frame as f32 * std::f32::consts::TAU / 64.0,
+                ..Motion::default()
             };
             for index in 0..3 {
                 let curve = wave_curve(&player, &cover, motion, index).expect("an arc fits");
