@@ -68,6 +68,7 @@ mod wrap_row;
 pub(super) use mini::{MiniCommand, MiniPlayback, MiniSnapshot};
 pub(super) use player::music_time as mini_time;
 pub(super) use player_bar::{repeat_button, set_order_presentation};
+pub(super) use reactions::ReactionSlots;
 use requests::{Operation, Requests};
 pub(super) use search_header::back_button_content;
 type PendingJob = Box<dyn FnOnce(&Rc<Controller>, u64)>;
@@ -187,7 +188,7 @@ struct Widgets {
     current_art: gtk::Box,
     current_art_button: gtk::Button,
     current_info: gtk::Button,
-    current_like_slot: gtk::Box,
+    footer_reactions: ReactionSlots,
     player_main: gtk::Box,
     player_revealer: gtk::Revealer,
     position: gtk::Label,
@@ -248,7 +249,7 @@ struct Controller {
     catalog_rows: RefCell<catalog_layout::CatalogRows>,
     current_art_cover: RefCell<Option<Option<CoverArt>>>,
     current_reactions: RefCell<Option<Rc<reactions::ReactionControls>>>,
-    mini_reactions_host: glib::WeakRef<gtk::Box>,
+    mini_reactions_host: RefCell<std::rc::Weak<ReactionSlots>>,
     detail_like_controls: RefCell<Vec<interactions::DetailLike>>,
     catalog: RefCell<Option<crate::catalog_cache::CachedCatalog>>,
     playlist_dialog: RefCell<Option<adw::Dialog>>,
@@ -664,7 +665,7 @@ impl MusicPane {
             current_art,
             current_art_button,
             current_info,
-            current_like_slot,
+            footer_reactions,
             position,
             player_status,
             play,
@@ -756,7 +757,7 @@ impl MusicPane {
             current_art,
             current_art_button,
             current_info,
-            current_like_slot,
+            footer_reactions,
             player_main,
             player_revealer,
             position,
@@ -836,7 +837,7 @@ impl MusicPane {
             catalog_rows: RefCell::new(catalog_layout::CatalogRows::default()),
             current_art_cover: RefCell::new(None),
             current_reactions: RefCell::new(None),
-            mini_reactions_host: glib::WeakRef::new(),
+            mini_reactions_host: RefCell::default(),
             detail_like_controls: RefCell::new(Vec::new()),
             catalog: RefCell::new(None),
             playlist_dialog: RefCell::new(None),

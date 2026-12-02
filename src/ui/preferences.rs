@@ -15,8 +15,10 @@ use crate::{
     settings::{CacheLimit, Preferences, UiStyle},
 };
 
+mod navigation;
 mod personalization;
 
+use navigation::Page;
 use personalization::PersonalizationPage;
 
 const MIB: u64 = 1024 * 1024;
@@ -82,9 +84,9 @@ impl State {
 }
 
 pub(super) struct PreferencesView {
-    pub dialog: adw::PreferencesDialog,
+    pub dialog: adw::Dialog,
     state: Rc<State>,
-    page: adw::PreferencesPage,
+    page: Page,
     style_system: gtk::CheckButton,
     style_karin: gtk::CheckButton,
     system_style_row: adw::ActionRow,
@@ -123,19 +125,15 @@ impl PreferencesView {
             can_retry_cache: Cell::new(false),
             callbacks: callbacks.clone(),
         });
-        let dialog = adw::PreferencesDialog::builder()
+        let dialog = adw::Dialog::builder()
             .title("Настройки")
-            .search_enabled(false)
             .content_width(1020)
             .content_height(840)
+            .width_request(320)
+            .height_request(240)
             .build();
         dialog.set_widget_name("karin-preferences");
-        let page = adw::PreferencesPage::builder()
-            .name("general")
-            .title("Основные")
-            .icon_name("preferences-system-symbolic")
-            .build();
-        page.add_css_class("karin-font-primary");
+        let mut page = Page::new("general", "Основные", "preferences-system-symbolic");
         let styles = adw::PreferencesGroup::builder()
             .title("Стиль интерфейса")
             .description("Оформление не изменяет музыкальную библиотеку и воспроизведение.")
@@ -209,7 +207,7 @@ impl PreferencesView {
             move |row| state.change(|values| values.close_to_tray = row.is_active())
         });
         window.add(&close_to_tray);
-        page.add(&window);
+        page.add("window", &window);
 
         let lyrics = adw::PreferencesGroup::builder()
             .title("Тексты песен")
@@ -227,15 +225,9 @@ impl PreferencesView {
             move |row| state.change(|values| values.lyrics_external_auto = row.is_active())
         });
         lyrics.add(&external_lyrics);
-        page.add(&lyrics);
+        page.add("lyrics", &lyrics);
 
-        let integrations = adw::PreferencesPage::builder()
-            .name("integrations")
-            .title("Интеграции")
-            .icon_name("karin-speech-symbolic")
-            .build();
-        integrations.set_widget_name("preferences-integrations");
-        integrations.add_css_class("karin-font-primary");
+        let mut integrations = Page::new("integrations", "Интеграции", "karin-speech-symbolic");
         let discord_group = adw::PreferencesGroup::builder()
             .title("Discord")
             .description("Discord получает название, исполнителей, альбом, публичную обложку и время воспроизведения. Название трека открывает его страницу в Яндекс Музыке.")
@@ -262,7 +254,7 @@ impl PreferencesView {
             .build();
         discord_status.set_widget_name("preferences-discord-status");
         discord_group.add(&discord_status);
-        integrations.add(&discord_group);
+        integrations.add("discord", &discord_group);
 
         let authorization = adw::PreferencesGroup::builder()
             .title("Авторизация")
@@ -327,7 +319,7 @@ impl PreferencesView {
         });
         session.add_suffix(&session_retry);
         authorization.add(&session);
-        page.add(&authorization);
+        page.add("authorization", &authorization);
 
         let storage = adw::PreferencesGroup::builder()
             .title("Кеширование")
@@ -473,14 +465,11 @@ impl PreferencesView {
         });
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
-        page.add(&storage);
+        page.add("cache", &storage);
         let personalization = PersonalizationPage::new(&state, &styles);
-        dialog.add(&page);
-        dialog.add(&personalization.page);
-        dialog.add(&integrations);
-        dialog.set_visible_page(&page);
+        navigation::mount(&dialog, [&page, &personalization.page, &integrations]);
         let message_reveal = Rc::new(MessageReveal::default());
-        dialog.connect_map({
+        page.widget.connect_map({
             let status = operation_status.downgrade();
             let reveal = Rc::clone(&message_reveal);
             move |_| {

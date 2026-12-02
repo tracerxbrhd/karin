@@ -26,8 +26,8 @@ mod personalization;
 use personalization::preference_or_default;
 pub use personalization::{
     AccentColor, AccentMode, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, Personalization,
-    PlayerBarLayout,
+    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, NowPlayingMotion,
+    Personalization, PlayerBarLayout,
 };
 
 const FILE_NAME: &str = "preferences.json";

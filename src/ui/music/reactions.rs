@@ -5,6 +5,62 @@ use super::*;
 use crate::music::interactions::{InteractionError, TrackReaction, TrackReactions};
 use interactions::{interaction_diagnostic, interaction_message, like_icon_name};
 
+#[derive(Clone)]
+pub(in crate::ui) struct ReactionSlots {
+    pub(super) like: gtk::Box,
+    pub(super) dislike: gtk::Box,
+    control_side: i32,
+}
+
+impl ReactionSlots {
+    pub(in crate::ui) fn new(control_side: i32) -> Self {
+        let slot = || {
+            let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            slot.set_width_request(control_side);
+            slot.set_valign(gtk::Align::Center);
+            slot
+        };
+        let like = slot();
+        like.set_widget_name("music-current-like-slot");
+        let dislike = slot();
+        dislike.set_widget_name("music-current-dislike-slot");
+        Self {
+            like,
+            dislike,
+            control_side,
+        }
+    }
+
+    pub(in crate::ui) fn surround(
+        &self,
+        transport: &gtk::Box,
+        volume: Option<&gtk::Overlay>,
+    ) -> gtk::CenterBox {
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        buttons.append(&self.dislike);
+        buttons.append(transport);
+        buttons.append(&self.like);
+        if volume.is_none() {
+            // Footer reactions have equal wings so that a hidden Dislike or
+            // visible retry button cannot move Play away from the seek bar.
+            let wings = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+            wings.add_widget(&self.dislike);
+            wings.add_widget(&self.like);
+        }
+        let row = gtk::CenterBox::new();
+        row.add_css_class("music-transport");
+        row.set_shrink_center_last(true);
+        row.set_center_widget(Some(&buttons));
+        row.set_end_widget(volume);
+        row
+    }
+
+    fn clear(&self) {
+        clear_box(&self.like);
+        clear_box(&self.dislike);
+    }
+}
+
 /// A reaction belongs to the playback cycle selected when the user clicked.
 /// The opaque occurrence distinguishes repeated Track IDs and survives queue
 /// reindexing; the serial also fences Stop/restart or leaving and returning to
@@ -299,33 +355,27 @@ impl Controller {
         let group =
             selection.map(|(generation, id)| Rc::new(ReactionControls::new(generation, id)));
         self.current_reactions.replace(group.clone());
-        self.render_current_reactions_host(&self.widgets.current_like_slot, group.as_ref(), 44);
-        self.render_current_reactions_host(self.now_playing.reactions_host(), group.as_ref(), 34);
-        if let Some(host) = self.mini_reactions_host.upgrade() {
-            self.render_current_reactions_host(
-                &host,
-                group.as_ref(),
-                crate::ui::mini_player::CONTROL_SIDE,
-            );
+        self.render_current_reactions_host(&self.widgets.footer_reactions, group.as_ref());
+        self.render_current_reactions_host(self.now_playing.reactions_host(), group.as_ref());
+        let mini = self.mini_reactions_host.borrow().upgrade();
+        if let Some(host) = mini {
+            self.render_current_reactions_host(&host, group.as_ref());
         }
     }
 
-    pub(super) fn set_mini_reactions_host(self: &Rc<Self>, host: Option<&gtk::Box>) {
-        let previous = self.mini_reactions_host.upgrade();
-        if previous.as_ref() == host {
+    pub(super) fn set_mini_reactions_host(self: &Rc<Self>, host: Option<&Rc<ReactionSlots>>) {
+        let previous = self.mini_reactions_host.borrow().upgrade();
+        if previous.as_ref().map(Rc::as_ptr) == host.map(Rc::as_ptr) {
             return;
         }
         if let Some(previous) = previous {
-            clear_box(&previous);
+            previous.clear();
         }
-        self.mini_reactions_host.set(host);
+        self.mini_reactions_host
+            .replace(host.map(Rc::downgrade).unwrap_or_default());
         if let Some(host) = host {
             let group = self.current_reactions.borrow().clone();
-            self.render_current_reactions_host(
-                host,
-                group.as_ref(),
-                crate::ui::mini_player::CONTROL_SIDE,
-            );
+            self.render_current_reactions_host(host, group.as_ref());
         }
     }
 
@@ -343,14 +393,12 @@ impl Controller {
 
     fn render_current_reactions_host(
         self: &Rc<Self>,
-        host: &gtk::Box,
+        host: &ReactionSlots,
         group: Option<&Rc<ReactionControls>>,
-        control_side: i32,
     ) {
-        clear_box(host);
-        host.set_visible(group.is_some());
+        host.clear();
         if let Some(group) = group {
-            host.append(&self.reaction_controls(group, control_side));
+            self.mount_reaction_controls(group, host);
         }
     }
 
@@ -370,11 +418,11 @@ impl Controller {
                 .is_some_and(|current| Rc::ptr_eq(current, group))
     }
 
-    fn reaction_controls(
+    fn mount_reaction_controls(
         self: &Rc<Self>,
         widgets: &Rc<ReactionControls>,
-        control_side: i32,
-    ) -> gtk::Box {
+        host: &ReactionSlots,
+    ) {
         let container = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         container.set_widget_name("music-current-like-controls");
         container.set_valign(gtk::Align::Center);
@@ -387,7 +435,7 @@ impl Controller {
         ] {
             let button = gtk::Button::new();
             button.set_widget_name(name);
-            button.set_size_request(control_side, control_side);
+            button.set_size_request(host.control_side, host.control_side);
             button.set_valign(gtk::Align::Center);
             button.add_css_class("flat");
             let surface = gtk::Overlay::new();
@@ -402,7 +450,6 @@ impl Controller {
             spinner.set_can_target(false);
             surface.add_overlay(&spinner);
             button.set_child(Some(&surface));
-            container.append(&button);
             buttons.push(button);
             icons.push(icon.downgrade());
             spinners.push(spinner.downgrade());
@@ -429,8 +476,26 @@ impl Controller {
         content.append(&message);
         content.append(&refresh);
         popover.set_child(Some(&content));
+        let feedback_button = feedback.downgrade();
+        popover.connect_show(move |popover| {
+            let Some(anchor) = feedback_button.upgrade() else {
+                return;
+            };
+            let Some(window) = anchor.root().and_downcast::<gtk::Window>() else {
+                return;
+            };
+            let Some(bounds) = anchor.compute_bounds(&window) else {
+                return;
+            };
+            // GTK places popovers within the monitor. Also keep this message
+            // inside Karin when the retry button is near a window edge.
+            let half = popover.measure(gtk::Orientation::Horizontal, -1).1 as f32 / 2.0;
+            let center = bounds.x() + bounds.width() / 2.0;
+            let maximum = (window.width() as f32 - half).max(half);
+            let offset = center.clamp(half, maximum) - center;
+            popover.set_offset(offset.round() as i32, 0);
+        });
         feedback.set_popover(Some(&popover));
-        container.append(&feedback);
         let view = ReactionView {
             buttons: [buttons[0].downgrade(), buttons[1].downgrade()],
             icons: icons.try_into().expect("two reaction icons"),
@@ -472,7 +537,7 @@ impl Controller {
             }
         });
         for (button, kind) in buttons
-            .into_iter()
+            .iter()
             .zip([TrackReaction::Like, TrackReaction::Dislike])
         {
             let weak = Rc::downgrade(self);
@@ -483,7 +548,10 @@ impl Controller {
                 }
             });
         }
-        container
+        container.append(&buttons[0]);
+        container.append(&feedback);
+        host.dislike.append(&buttons[1]);
+        host.like.append(&container);
     }
 
     fn read_footer_reactions(self: &Rc<Self>, widgets: Rc<ReactionControls>) {

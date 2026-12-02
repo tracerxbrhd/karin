@@ -155,10 +155,11 @@ LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
-Appearance and layout choices are visible as soon as their preferences page
-opens. Simplified previews show the affected elements, and a visible selection
-mark follows the saved choice. The Integrations page owns the Discord toggle
-and connection status.
+The experimental right-hand settings navigation expands the current section's
+categories as shortcuts to its groups. Appearance and layout choices are
+visible as soon as their preferences page opens. Simplified previews show the
+affected elements, and a visible selection mark follows the saved choice.
+The Integrations page owns the Discord toggle and connection status.
 Navigation, its labels, panel side, footer density, and Now Playing layout
 are independent. The workspace moves the existing navigation and search
 widgets. Width constraints change only the effective layout. The controller,
@@ -168,11 +169,15 @@ Adaptive accent and Now Playing share the decoded current cover. A bounded
 in-memory palette cache keys results to the artwork loader's epoch, and the
 owner admits only results for the current playback occurrence. Scoped CSS
 changes the accent on music controls. Native dialogs and semantic colors keep
-their Libadwaita treatment. Now Playing composes GSK gradients and repaints
-just the backdrop at most 20 times per second while cover colors are visible
-and a track is playing. The drift stops on pause, unmap, and window minimization.
-High Contrast restores native surfaces and accents, and Reduced Motion applies
-the palette immediately without drift.
+their Libadwaita treatment. Background style and motion are separate
+preferences. Static is the default. The opt-in audio mode follows the decoded
+track's energy and frequency balance through the existing playback worker.
+Now Playing reads a bounded numeric sample from that worker and repaints just
+the GSK backdrop up to 20 times per second when its geometry changes. Analysis
+is requested while the animated cover background is visible and playing, and
+stops on pause, unmap, and window minimization. A missing sample settles toward
+the static background. High Contrast restores native surfaces and accents.
+Reduced Motion applies the palette immediately.
 
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
@@ -257,7 +262,8 @@ a detail panel next to the player in a wide window. Single-section layout gives
 each view the full space. The former horizontal setting loads as single-section
 layout.
 Now Playing, Mini and the footer share the player's transport, queue order,
-volume and verified reaction state. The volume icon reflects the current level,
+volume and verified reaction state. Dislike sits before Shuffle, and Like sits
+after Repeat in each transport. The volume icon reflects the current level,
 shows the percentage and opens the slider on click. Wheel adjustments use the
 same control and display the new level immediately. Karin saves the whole
 percentage in the profile's preferences. Queue controls are available for

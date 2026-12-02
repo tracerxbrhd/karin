@@ -3,7 +3,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    f32::consts::TAU,
     time::Duration,
 };
 
@@ -12,12 +11,44 @@ use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
 
 use crate::{
     artwork::ArtworkPalette,
-    settings::{AccentColor, NowPlayingBackground},
+    playback::{AudioVisualization, AudioVisualizationSample},
+    settings::{AccentColor, NowPlayingBackground, NowPlayingMotion},
 };
 
 const TRANSITION_MS: u32 = 420;
-const DRIFT_INTERVAL: Duration = Duration::from_millis(50);
-const DRIFT_FRAMES: u16 = 360;
+const MOTION_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct AudioMotion {
+    bass: f32,
+    air: f32,
+    energy: f32,
+}
+
+impl AudioMotion {
+    fn follow(self, sample: Option<AudioVisualizationSample>) -> Self {
+        let target = sample.map_or(Self::default(), |sample| Self {
+            bass: sample.bass,
+            air: sample.mid * 0.4 + sample.treble * 0.6,
+            energy: sample.energy,
+        });
+        Self {
+            bass: follow_energy(self.bass, target.bass),
+            air: follow_energy(self.air, target.air),
+            energy: follow_energy(self.energy, target.energy),
+        }
+    }
+}
+
+fn follow_energy(current: f32, target: f32) -> f32 {
+    let delta = target - current;
+    if delta.abs() < 0.008 {
+        target
+    } else {
+        // A faster attack follows accents. The gentler release avoids flicker.
+        current + delta * if delta > 0.0 { 0.64 } else { 0.26 }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tint {
@@ -119,6 +150,7 @@ mod imp {
     #[derive(Default)]
     pub struct Backdrop {
         pub(super) mode: Cell<NowPlayingBackground>,
+        pub(super) motion: Cell<NowPlayingMotion>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
         pub(super) paint: Cell<Paint>,
@@ -127,8 +159,9 @@ mod imp {
         pub(super) signals: RefCell<Option<AppearanceSignals>>,
         pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
         pub(super) playing: Cell<bool>,
-        pub(super) drift: RefCell<Option<glib::SourceId>>,
-        pub(super) phase: Cell<u16>,
+        pub(super) audio: RefCell<Option<AudioVisualization>>,
+        pub(super) audio_timer: RefCell<Option<glib::SourceId>>,
+        pub(super) audio_motion: Cell<AudioMotion>,
     }
 
     #[glib::object_subclass]
@@ -191,7 +224,14 @@ mod imp {
                                 (bounds.y() + bounds.height() * 0.5).clamp(0.0, height),
                             ]
                         });
-                    snapshot_backdrop(snapshot, paint, width, height, cover, self.phase.get());
+                    snapshot_backdrop(
+                        snapshot,
+                        paint,
+                        width,
+                        height,
+                        cover,
+                        self.audio_motion.get(),
+                    );
                 }
             }
         }
@@ -217,9 +257,12 @@ impl Backdrop {
         self.imp().artwork.set(Some(artwork.as_ref()));
     }
 
-    pub(super) fn set_mode(&self, mode: NowPlayingBackground) {
-        if self.imp().mode.replace(mode) != mode {
-            self.refresh(true);
+    pub(super) fn set_mode(&self, mode: NowPlayingBackground, motion: NowPlayingMotion) {
+        let state = self.imp();
+        let changed_mode = state.mode.replace(mode) != mode;
+        let changed_motion = state.motion.replace(motion) != motion;
+        if changed_mode || changed_motion {
+            self.refresh(!changed_motion);
         }
     }
 
@@ -229,10 +272,20 @@ impl Backdrop {
         }
     }
 
-    pub(super) fn set_playing(&self, playing: bool) {
-        if self.imp().playing.replace(playing) != playing {
-            self.sync_drift();
+    pub(super) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
+        let state = self.imp();
+        if state.audio.borrow().as_ref() != source.as_ref() {
+            self.stop_audio_motion();
+            state.audio.replace(source);
+            self.set_audio_motion(AudioMotion::default());
         }
+        state.playing.set(playing);
+        self.sync_audio_motion();
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui::music) fn audio_motion_is_neutral(&self) -> bool {
+        self.imp().audio_motion.get() == AudioMotion::default()
     }
 
     pub(super) fn position_changed(&self) {
@@ -309,14 +362,15 @@ impl Backdrop {
     }
 
     fn unwatch_window(&self) {
-        self.stop_drift();
+        self.stop_audio_motion();
         if let Some((window, handler)) = self.imp().toplevel.take() {
             window.disconnect(handler);
         }
     }
 
     fn can_animate(&self) -> bool {
-        self.is_mapped()
+        self.imp().motion.get() == NowPlayingMotion::AudioReactive
+            && self.is_mapped()
             && self.settings().is_gtk_enable_animations()
             && !self.style_manager().is_high_contrast()
             && !self
@@ -327,33 +381,47 @@ impl Backdrop {
                 .is_some_and(|(window, _)| window.state().contains(gdk::ToplevelState::MINIMIZED))
     }
 
-    fn sync_drift(&self) {
+    fn sync_audio_motion(&self) {
         let state = self.imp();
         if !state.playing.get()
             || state.mode.get() == NowPlayingBackground::System
             || state.paint.get() == Paint::default()
             || !self.can_animate()
         {
-            self.stop_drift();
-        } else if state.drift.borrow().is_none() {
-            let weak = self.downgrade();
-            state
-                .drift
-                .replace(Some(glib::timeout_add_local(DRIFT_INTERVAL, move || {
-                    let Some(view) = weak.upgrade() else {
-                        return glib::ControlFlow::Break;
-                    };
-                    let phase = &view.imp().phase;
-                    phase.set((phase.get() + 1) % DRIFT_FRAMES);
-                    view.queue_draw();
-                    glib::ControlFlow::Continue
-                })));
+            self.stop_audio_motion();
+            return;
+        }
+        if state.audio_timer.borrow().is_some() {
+            return;
+        }
+        let Some(audio) = state.audio.borrow().clone() else {
+            return;
+        };
+        audio.set_enabled(true);
+        let weak = self.downgrade();
+        let timer = glib::timeout_add_local(MOTION_INTERVAL, move || {
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            view.set_audio_motion(view.imp().audio_motion.get().follow(audio.sample()));
+            glib::ControlFlow::Continue
+        });
+        state.audio_timer.replace(Some(timer));
+    }
+
+    fn stop_audio_motion(&self) {
+        let state = self.imp();
+        if let Some(source) = state.audio_timer.take() {
+            source.remove();
+            if let Some(audio) = state.audio.borrow().as_ref() {
+                audio.set_enabled(false);
+            }
         }
     }
 
-    fn stop_drift(&self) {
-        if let Some(source) = self.imp().drift.take() {
-            source.remove();
+    fn set_audio_motion(&self, motion: AudioMotion) {
+        if self.imp().audio_motion.replace(motion) != motion && self.is_mapped() {
+            self.queue_draw();
         }
     }
 
@@ -377,14 +445,18 @@ impl Backdrop {
 
         // The next map draws retained colors directly. No frame source is
         // installed for an unmapped background, even if the track changes.
-        if !animate || !self.can_animate() {
+        let permitted = self.can_animate();
+        if !permitted || next == Paint::default() {
+            self.set_audio_motion(AudioMotion::default());
+        }
+        if !animate || !permitted {
             state.target.set(next);
             self.stop_transition();
             self.set_paint(next);
-            self.sync_drift();
+            self.sync_audio_motion();
             return;
         }
-        self.sync_drift();
+        self.sync_audio_motion();
         if state.target.replace(next) == next {
             return;
         }
@@ -427,7 +499,7 @@ impl Backdrop {
                     layers.remove_css_class(class);
                 }
             }
-            self.sync_drift();
+            self.sync_audio_motion();
         }
         if self.is_mapped() {
             self.queue_draw();
@@ -441,11 +513,11 @@ fn snapshot_backdrop(
     width: f32,
     height: f32,
     cover: [f32; 2],
-    phase: u16,
+    motion: AudioMotion,
 ) {
-    let (vertical, horizontal) = (TAU * f32::from(phase) / f32::from(DRIFT_FRAMES)).sin_cos();
-    let x = width * ((horizontal - 1.0) * 0.10 + vertical * 0.08);
-    let y = height * (vertical * 0.13);
+    let x = width * (motion.bass * 0.17 - motion.air * 0.09);
+    let y = height * (motion.air * 0.10 - motion.energy * 0.09);
+    let zoom = 1.0 + motion.energy * 0.12;
     let bounds = graphene::Rect::new(0.0, 0.0, width, height);
     if paint.wash.opacity > 0.0 {
         snapshot.append_linear_gradient(
@@ -476,8 +548,8 @@ fn snapshot_backdrop(
             snapshot.append_radial_gradient(
                 &bounds,
                 &graphene::Point::new(center[0], center[1]),
-                width * radii[0],
-                height * radii[1],
+                width * radii[0] * zoom,
+                height * radii[1] * zoom,
                 0.0,
                 1.0,
                 &[
@@ -499,6 +571,28 @@ mod tests {
         AccentColor::new(21, 96, 210),
         AccentColor::new(251, 171, 29),
     ];
+
+    #[test]
+    fn music_motion_responds_to_bands_and_settles_without_audio() {
+        let neutral = AudioMotion::default();
+        let bass = neutral.follow(Some(AudioVisualizationSample {
+            bass: 1.0,
+            mid: 0.0,
+            treble: 0.0,
+            energy: 0.5,
+        }));
+        let treble = neutral.follow(Some(AudioVisualizationSample {
+            bass: 0.0,
+            mid: 0.0,
+            treble: 1.0,
+            energy: 0.5,
+        }));
+        assert!(bass.bass > 0.6 && bass.air == 0.0);
+        assert!(treble.air > 0.3 && treble.bass == 0.0);
+        assert_eq!(bass.energy, treble.energy);
+        assert!(bass.follow(None).bass < bass.bass);
+        assert_eq!((0..32).fold(bass, |motion, _| motion.follow(None)), neutral);
+    }
 
     #[test]
     fn now_playing_background_modes_have_distinct_bounded_layers() {

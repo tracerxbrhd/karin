@@ -48,7 +48,7 @@ impl Host {
         self.is_active() && self.view.needs_artwork_palette()
     }
 
-    pub(super) fn reactions_host(&self) -> &gtk::Box {
+    pub(super) fn reactions_host(&self) -> &super::ReactionSlots {
         &self.view.reactions_slot
     }
 
@@ -139,6 +139,7 @@ impl Controller {
     pub(super) fn apply_now_playing_preferences(&self, values: &Preferences) {
         self.now_playing.view.apply_preferences(
             values.personalization.now_playing_background,
+            values.personalization.now_playing_motion,
             values.personalization.now_playing_layout,
         );
         self.sync_now_playing_panel();
@@ -245,6 +246,7 @@ impl Controller {
             side.set_surface(Some(self.track_pane.widget.upcast_ref()));
         }
         host.view.widget.set_visible(false);
+        host.view.sync_audio(None, false);
         host.view.render(&Default::default(), None, None);
         self.refresh_artwork_appearance();
         self.sync_track_pane();
@@ -282,6 +284,9 @@ impl Controller {
             self.now_playing_source().as_deref(),
             self.now_playing_status().as_deref(),
         );
+        self.now_playing
+            .view
+            .sync_audio(self.music_audio_visualization(), snapshot.playing);
     }
 
     fn now_playing_source(&self) -> Option<String> {

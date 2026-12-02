@@ -32,6 +32,9 @@ mod cache_tests;
 mod remote;
 #[cfg(test)]
 mod remote_tests;
+mod visualization;
+
+pub(crate) use visualization::{AudioVisualization, AudioVisualizationSample};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -522,6 +525,7 @@ enum Command {
 struct Shared {
     snapshot: Mutex<PlaybackSnapshot>,
     shutdown: AtomicBool,
+    visualization: AudioVisualization,
     #[cfg(test)]
     pipelines: Mutex<Vec<gst::glib::WeakRef<gst::Element>>>,
 }
@@ -585,6 +589,7 @@ impl PlaybackController {
         let shared = Arc::new(Shared {
             snapshot: Mutex::new(PlaybackSnapshot::default()),
             shutdown: AtomicBool::new(false),
+            visualization: AudioVisualization::default(),
             #[cfg(test)]
             pipelines: Mutex::new(Vec::new()),
         });
@@ -601,6 +606,10 @@ impl PlaybackController {
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
         self.handle.shared.snapshot().clone()
+    }
+
+    pub(crate) fn audio_visualization(&self) -> AudioVisualization {
+        self.handle.shared.visualization.clone()
     }
 
     fn send(&self, command: Command) -> Result<(), PlaybackError> {
@@ -661,12 +670,14 @@ struct ActivePipeline {
     element: gst::Element,
     bus: gst::Bus,
     transport_refused: Option<Arc<AtomicBool>>,
+    audio_tap: visualization::AudioTap,
 }
 
 impl Drop for ActivePipeline {
     fn drop(&mut self) {
         // Native calls stay on the playback worker, including stop/replacement,
         // decoder error, EOS and application shutdown.
+        self.audio_tap.set_playing(&self.element, false);
         let _ = self.element.set_state(gst::State::Null);
     }
 }
@@ -1088,6 +1099,7 @@ impl Worker {
             element,
             bus,
             transport_refused,
+            audio_tap: visualization::AudioTap::new(self.shared.visualization.clone()),
         });
         self.shared.snapshot().source_kind = source_kind;
         let target = if result == PlaybackState::Playing {
@@ -1367,6 +1379,9 @@ impl Worker {
     }
 
     fn account_playing(&mut self, playing: bool) {
+        if let Some(pipeline) = &mut self.pipeline {
+            pipeline.audio_tap.set_playing(&pipeline.element, playing);
+        }
         self.playing.observe(playing, Instant::now());
         self.shared.snapshot().playing_time = self.playing.total;
     }
@@ -1459,6 +1474,16 @@ impl fmt::Debug for DiagnosticMedia {
 impl DiagnosticMedia {
     /// Generate a quiet 440 Hz mono PCM WAV; no service content is involved.
     pub fn create(duration: Duration) -> Result<Self, PlaybackError> {
+        Self::create_with_sample(duration, |index, rate| {
+            let wave = (index as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin();
+            (wave * 0.03 * i16::MAX as f64) as i16
+        })
+    }
+
+    fn create_with_sample(
+        duration: Duration,
+        sample: impl Fn(u32, u32) -> i16,
+    ) -> Result<Self, PlaybackError> {
         if duration < Duration::from_millis(50) || duration > Duration::from_secs(30) {
             return Err(PlaybackError::DiagnosticMedia);
         }
@@ -1514,11 +1539,8 @@ impl DiagnosticMedia {
             file.write_all(&16_u16.to_le_bytes())?;
             file.write_all(b"data")?;
             file.write_all(&data_len.to_le_bytes())?;
-            for sample in 0..samples {
-                let wave =
-                    (sample as f64 * 440.0 * std::f64::consts::TAU / sample_rate as f64).sin();
-                let pcm = (wave * 0.03 * i16::MAX as f64) as i16;
-                file.write_all(&pcm.to_le_bytes())?;
+            for index in 0..samples {
+                file.write_all(&sample(index, sample_rate).to_le_bytes())?;
             }
             file.flush()
         })();
@@ -1666,6 +1688,65 @@ mod tests {
             snapshot.state == PlaybackState::Ready && snapshot.seekable
         })
         .expect("real WAV prerolls and supports seek")
+    }
+
+    #[test]
+    fn audio_visualization_follows_decoded_tones_and_retires_samples() {
+        let media = DiagnosticMedia::create_with_sample(Duration::from_secs(5), |index, rate| {
+            let frequency = match index / rate {
+                0 | 1 => 80.0,
+                2 | 3 => 7_000.0,
+                _ => return 0,
+            };
+            let wave = (index as f64 * frequency * std::f64::consts::TAU / rate as f64).sin();
+            (wave * 0.4 * i16::MAX as f64) as i16
+        })
+        .unwrap();
+        let controller = controller();
+        let visualization = controller.audio_visualization();
+        assert!(visualization == controller.audio_visualization());
+        prepare(&controller, &media);
+        controller.play().unwrap();
+        wait_for(&controller, |snapshot| {
+            snapshot.state == PlaybackState::Playing
+        })
+        .unwrap();
+        assert!(visualization.sample().is_none());
+        visualization.set_enabled(true);
+        wait_for(&controller, |_| {
+            visualization
+                .sample()
+                .is_some_and(|sample| sample.energy > 0.2 && sample.bass > sample.mid)
+        })
+        .unwrap();
+        controller.pause().unwrap();
+        wait_for(&controller, |snapshot| {
+            snapshot.state == PlaybackState::Paused
+        })
+        .unwrap();
+        assert!(visualization.sample().is_none());
+        controller.seek(Duration::from_millis(2200)).unwrap();
+        controller.resume().unwrap();
+        wait_for(&controller, |_| {
+            visualization
+                .sample()
+                .is_some_and(|sample| sample.energy > 0.2 && sample.treble > sample.mid)
+        })
+        .unwrap();
+        controller.seek(Duration::from_millis(4200)).unwrap();
+        wait_for(&controller, |_| {
+            visualization
+                .sample()
+                .is_some_and(|sample| sample.energy < 0.01 && sample.bass < 0.01)
+        })
+        .unwrap();
+        visualization.set_enabled(false);
+        assert!(visualization.sample().is_none());
+        prepare(&controller, &media);
+        visualization.set_enabled(true);
+        assert!(visualization.sample().is_none());
+        shutdown(&controller);
+        assert!(visualization.sample().is_none());
     }
 
     #[test]
@@ -2071,6 +2152,7 @@ mod tests {
                 ..PlaybackSnapshot::default()
             }),
             shutdown: AtomicBool::new(false),
+            visualization: AudioVisualization::default(),
             pipelines: Mutex::new(vec![weak.clone()]),
         });
         let mut worker = Worker {
@@ -2086,6 +2168,7 @@ mod tests {
                 element,
                 bus,
                 transport_refused: None,
+                audio_tap: visualization::AudioTap::new(shared.visualization.clone()),
             }),
             // Paused was deliberately never requested: this real playbin stays
             // Ready, allowing the worker's own deadline path to be tested

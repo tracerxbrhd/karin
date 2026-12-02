@@ -58,6 +58,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
             player_bar_layout: PlayerBarLayout::Compact,
             interface_density: InterfaceDensity::Compact,
             now_playing_background: NowPlayingBackground::Atmosphere,
+            now_playing_motion: NowPlayingMotion::AudioReactive,
             now_playing_layout: NowPlayingLayout::Vertical,
         },
         appearance: Appearance::Dark,
@@ -938,6 +939,7 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
         "interface_density": null,
         "info_panel_position": "left",
         "now_playing_background": {"name": "bad format"},
+        "now_playing_motion": "future-motion",
         "now_playing_layout": "horizontal",
         "future_field": "ignored"
     });
@@ -979,6 +981,7 @@ fn restoring_appearance_leaves_nonvisual_preferences_intact() {
     changed.ui_style = UiStyle::Karin;
     changed.personalization.navigation_position = NavigationPosition::Left;
     changed.personalization.now_playing_background = NowPlayingBackground::Glow;
+    changed.personalization.now_playing_motion = NowPlayingMotion::AudioReactive;
     changed.personalization.custom_accent = AccentColor::new(200, 70, 200);
     changed.reset_appearance();
     assert_eq!(changed, nonvisual);

@@ -3,7 +3,7 @@
 
 use super::super::{
     player::tests::resize_player_window,
-    test_input::wait_for_layout,
+    test_input::{assert_inline_order, wait_for_layout},
     tests::{capture_native, pump_until},
     track_extras::tests::{Fixture, fixture_window, track},
     workspace::PanelMode,
@@ -481,12 +481,33 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     click(&ui.window, window, &this.widgets.current_info);
     pump_until(|| this.panel_mode.get() == PanelMode::TrackInfo && reveal.is_child_revealed());
 
+    let dislike = this.widgets.footer_reactions.dislike.first_child().unwrap();
+    let like = this
+        .widgets
+        .footer_reactions
+        .like
+        .first_child()
+        .unwrap()
+        .first_child()
+        .unwrap();
+    let footer_controls = [
+        dislike,
+        this.widgets.shuffle.clone().upcast(),
+        this.widgets.previous.clone().upcast(),
+        this.widgets.play.clone().upcast(),
+        this.widgets.next.clone().upcast(),
+        this.widgets.repeat.clone().upcast(),
+        like,
+    ];
+    let timeline = this.widgets.progress.parent().unwrap();
     for (width, height, label) in [
         (420, 720, "compact"),
         (900, 650, "medium"),
         (1440, 900, "wide"),
     ] {
         resize_player_window(&ui, width, height);
+        wait_for_layout(&ui.window, &timeline);
+        assert_inline_order(&ui.window, &footer_controls);
         pump_until(|| this.widgets.lyrics.is_mapped() && this.widgets.volume_menu.is_mapped());
         let footer = ui.music.player_bar.compute_bounds(&ui.window).unwrap();
         for control in [
@@ -512,10 +533,10 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         capture_native(&format!("v08-footer-lyrics-volume-{label}"));
     }
     this.preferences_changed(compact_preferences);
-    let timeline = this.widgets.progress.parent().unwrap();
     for (width, height) in [(1440, 900), (600, 720), (420, 720)] {
         resize_player_window(&ui, width, height);
         wait_for_layout(&ui.window, &timeline);
+        assert_inline_order(&ui.window, &footer_controls);
         let track_position = timeline.compute_bounds(&ui.window).unwrap();
         let seek = this.widgets.progress.compute_bounds(&ui.window).unwrap();
         let play = this.widgets.play.compute_bounds(&ui.window).unwrap();
@@ -572,6 +593,20 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         .unwrap();
     let mini_controls = find("karin-mini-controls");
     wait_for_layout(&mini, &mini_controls);
+    assert_inline_order(
+        &mini,
+        &[
+            "music-current-dislike",
+            "karin-mini-shuffle",
+            "karin-mini-previous",
+            "karin-mini-play",
+            "karin-mini-next",
+            "karin-mini-repeat",
+            "music-current-like",
+            "karin-mini-volume-menu",
+        ]
+        .map(find),
+    );
     let play = find("karin-mini-play").compute_bounds(&mini).unwrap();
     for control in [
         find("music-current-like"),

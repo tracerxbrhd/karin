@@ -942,6 +942,14 @@ impl Controller {
         self.resume_presentation(snapshot)
     }
 
+    pub(super) fn music_audio_visualization(&self) -> Option<crate::playback::AudioVisualization> {
+        self.player
+            .borrow()
+            .controller
+            .as_ref()
+            .map(PlaybackController::audio_visualization)
+    }
+
     /// Native tests retain the actual worker handle to observe its shutdown;
     /// this exposes no engine accessor in the production application.
     #[cfg(test)]

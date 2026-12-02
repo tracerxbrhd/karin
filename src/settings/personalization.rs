@@ -66,6 +66,14 @@ pub enum NowPlayingBackground {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+pub enum NowPlayingMotion {
+    #[default]
+    Static,
+    AudioReactive,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum NowPlayingLayout {
     #[default]
     Auto,
@@ -133,6 +141,8 @@ pub struct Personalization {
     pub interface_density: InterfaceDensity,
     #[serde(deserialize_with = "preference_or_default")]
     pub now_playing_background: NowPlayingBackground,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub now_playing_motion: NowPlayingMotion,
     #[serde(deserialize_with = "preference_or_default")]
     pub now_playing_layout: NowPlayingLayout,
 }

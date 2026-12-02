@@ -279,21 +279,27 @@ fn drain(this: &Rc<Controller>) {
         // admits both membership reads. Busy=false alone can precede them.
         // Require the mapped, confirmed pair before recording the HTTP baseline.
         !expects_reactions
-            || ["music-current-like", "music-current-dislike"]
-                .iter()
-                .all(|name| {
-                    find_button(this.widgets.current_like_slot.upcast_ref(), name)
-                        .is_some_and(|button| button.is_mapped() && button.is_sensitive())
-                })
+            || [
+                (&this.widgets.footer_reactions.like, "music-current-like"),
+                (
+                    &this.widgets.footer_reactions.dislike,
+                    "music-current-dislike",
+                ),
+            ]
+            .into_iter()
+            .all(|(slot, name)| {
+                find_button(slot.upcast_ref(), name)
+                    .is_some_and(|button| button.is_mapped() && button.is_sensitive())
+            })
     });
 }
 fn request_snapshot(this: &Rc<Controller>, counts: &Counts, phase: &'static str) {
     let like = find_button(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.like.upcast_ref(),
         "music-current-like",
     );
     let dislike = find_button(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.dislike.upcast_ref(),
         "music-current-dislike",
     );
     eprintln!(
@@ -693,18 +699,20 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
             counts.likes.load(Ordering::Acquire),
             counts.dislikes.load(Ordering::Acquire),
         );
-        let mini_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let mini_window = gtk::Window::builder().child(&mini_slot).build();
-        this.set_mini_reactions_host(Some(&mini_slot));
+        let mini_slots = Rc::new(ReactionSlots::new(32));
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let row = mini_slots.surround(&controls, None);
+        let mini_window = gtk::Window::builder().child(&row).build();
+        this.set_mini_reactions_host(Some(&mini_slots));
         this.current_reactions.take();
         this.sync_current_like();
         mini_window.present();
         let footer_like = find_button(
-            this.widgets.current_like_slot.upcast_ref(),
+            this.widgets.footer_reactions.like.upcast_ref(),
             "music-current-like",
         )
         .unwrap();
-        let mini_like = find_button(mini_slot.upcast_ref(), "music-current-like").unwrap();
+        let mini_like = find_button(mini_slots.like.upcast_ref(), "music-current-like").unwrap();
         assert!(!footer_like.is_sensitive());
         assert!(!mini_like.is_sensitive());
         pump_until(|| mini_like.is_mapped() && mini_like.is_sensitive());

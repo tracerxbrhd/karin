@@ -8,7 +8,7 @@ use crate::settings::{
     AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, Personalization, Preferences,
 };
 
-use super::State;
+use super::{Page, State};
 
 mod preview;
 
@@ -24,7 +24,7 @@ const PRESETS: [(&str, AccentColor); 6] = [
 ];
 
 pub(super) struct PersonalizationPage {
-    pub(super) page: adw::PreferencesPage,
+    pub(super) page: Page,
     pub(super) scheme: PreviewChoice,
     pub(super) accent: PreviewChoice,
     pub(super) color_row: gtk::Box,
@@ -35,6 +35,7 @@ pub(super) struct PersonalizationPage {
     info: PreviewChoice,
     footer: PreviewChoice,
     density: PreviewChoice,
+    motion_choices: [(gtk::ToggleButton, crate::settings::NowPlayingMotion); 2],
     pub(super) background: PreviewChoice,
     now_playing: PreviewChoice,
     preview_context: Rc<Cell<Personalization>>,
@@ -45,19 +46,13 @@ impl PersonalizationPage {
     pub(super) fn new(state: &Rc<State>, styles: &adw::PreferencesGroup) -> Self {
         use crate::settings::{
             Appearance, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-            NowPlayingBackground, PlayerBarLayout,
+            NowPlayingBackground, NowPlayingMotion, PlayerBarLayout,
         };
 
-        let page = adw::PreferencesPage::builder()
-            .name("personalization")
-            .title("Персонализация")
-            .icon_name("karin-sun-symbolic")
-            .build();
-        page.set_widget_name("preferences-personalization");
-        page.add_css_class("karin-font-primary");
+        let mut page = Page::new("personalization", "Персонализация", "karin-sun-symbolic");
 
         let preview_context = Rc::new(Cell::new(state.values.borrow().personalization));
-        let appearance = group(&page, "Оформление");
+        let appearance = group(&mut page, "appearance", "Оформление");
         let scheme = preview_choice(
             state,
             &preview_context,
@@ -146,9 +141,9 @@ impl PersonalizationPage {
         );
         color_row.append(&colors);
         appearance.add(&color_row);
-        page.add(styles);
+        page.add("interface-style", styles);
 
-        let layout = group(&page, "Компоновка");
+        let layout = group(&mut page, "layout", "Компоновка");
         let navigation = preview_choice(
             state,
             &preview_context,
@@ -212,7 +207,37 @@ impl PersonalizationPage {
             |values, selected| values.personalization.interface_density = selected,
         );
 
-        let player = group(&page, "Сейчас играет");
+        let player = group(&mut page, "now-playing", "Сейчас играет");
+        let motion = adw::ActionRow::builder()
+            .title("Движение фона")
+            .subtitle("Для фонов по обложке")
+            .build();
+        motion.set_widget_name("preferences-now-playing-motion");
+        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        modes.set_valign(gtk::Align::Center);
+        modes.add_css_class("linked");
+        let motion_choices = [
+            ("Статично", NowPlayingMotion::Static),
+            ("По звуку", NowPlayingMotion::AudioReactive),
+        ]
+        .map(|(label, value)| {
+            let button = gtk::ToggleButton::with_label(label);
+            button.set_widget_name(match value {
+                NowPlayingMotion::Static => "preferences-background-static",
+                NowPlayingMotion::AudioReactive => "preferences-background-reactive",
+            });
+            let state = Rc::clone(state);
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    state.change(|values| values.personalization.now_playing_motion = value);
+                }
+            });
+            modes.append(&button);
+            (button, value)
+        });
+        motion_choices[1].0.set_group(Some(&motion_choices[0].0));
+        motion.add_suffix(&modes);
+        player.add(&motion);
         let background = preview_choice(
             state,
             &preview_context,
@@ -240,7 +265,7 @@ impl PersonalizationPage {
             |values, selected| values.personalization.now_playing_layout = selected,
         );
 
-        let restore = group(&page, "Восстановление");
+        let restore = group(&mut page, "restore", "Восстановление");
         let reset = gtk::Button::with_label("Восстановить стандартное оформление");
         reset.set_widget_name("preferences-reset-appearance");
         reset.set_halign(gtk::Align::Start);
@@ -262,6 +287,7 @@ impl PersonalizationPage {
             info,
             footer,
             density,
+            motion_choices,
             background,
             now_playing,
             preview_context,
@@ -272,6 +298,12 @@ impl PersonalizationPage {
     pub(super) fn render(&self, values: &Preferences, ready: bool) {
         let design = values.personalization;
         let preview_changed = self.preview_context.replace(design) != design;
+        for (button, mode) in &self.motion_choices {
+            button.set_sensitive(ready);
+            if design.now_playing_motion == *mode {
+                button.set_active(true);
+            }
+        }
         for (row, selected) in [
             (&self.scheme, values.appearance as u32),
             (&self.accent, design.accent_mode as u32),
@@ -313,9 +345,9 @@ impl PersonalizationPage {
     }
 }
 
-fn group(page: &adw::PreferencesPage, title: &str) -> adw::PreferencesGroup {
+fn group(page: &mut Page, name: &'static str, title: &str) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title(title).build();
-    page.add(&group);
+    page.add(name, &group);
     group
 }
 

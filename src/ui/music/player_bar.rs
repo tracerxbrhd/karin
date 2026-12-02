@@ -17,7 +17,7 @@ pub(super) struct PlayerBarParts {
     pub current_art: gtk::Box,
     pub current_art_button: gtk::Button,
     pub current_info: gtk::Button,
-    pub current_like_slot: gtk::Box,
+    pub footer_reactions: ReactionSlots,
     pub position: gtk::Label,
     pub player_status: gtk::Label,
     pub play: gtk::Button,
@@ -64,13 +64,7 @@ impl PlayerBarParts {
         let player_main = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         player_main.set_widget_name("music-player-main");
         player_main.add_css_class("music-player-main");
-        // Equal native grid columns keep transport centered even when a long
-        // title's natural width exceeds its wing. GtkCenterBox may shift its
-        // center in that case instead of reducing the side allocation.
         let columns = gtk::Grid::new();
-        // Three utility targets must fit a real 420px footer without shrinking
-        // their hit areas. Desktop alone needs equal wings around transport.
-        columns.set_column_homogeneous(false);
         columns.set_column_spacing(8);
         columns.set_row_spacing(4);
         columns.set_hexpand(true);
@@ -96,7 +90,7 @@ impl PlayerBarParts {
         current_art_button.add_css_class("flat");
         current_art_button.add_css_class("music-current-track-button");
         // One native button owns the whole available metadata wing, including
-        // whitespace after short titles. Reactions remain separate siblings.
+        // whitespace after short titles. Reactions live in the transport row.
         current_art_button.set_halign(gtk::Align::Fill);
         current_art_button.set_hexpand(true);
         current_art_button.set_widget_name("music-now-playing-open");
@@ -143,10 +137,6 @@ impl PlayerBarParts {
         // transport and timeline keep their existing bottom anchoring.
         player_bar.prepend(&player_status);
         current_track.append(&text_and_cache);
-        let current_like_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        current_like_slot.set_widget_name("music-current-like-slot");
-        current_like_slot.set_visible(false);
-        metadata.append(&current_like_slot);
         columns.attach(&metadata, 0, 0, 2, 1);
 
         let transport = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -203,7 +193,10 @@ impl PlayerBarParts {
         transport.append(&play);
         transport.append(&next);
         transport.append(&repeat);
-        columns.attach(&transport, 0, 1, 3, 1);
+        let footer_reactions = ReactionSlots::new(44);
+        let transport_row = footer_reactions.surround(&transport, None);
+        transport_row.set_valign(gtk::Align::Center);
+        columns.attach(&transport_row, 0, 1, 3, 1);
 
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         timeline.add_css_class("music-player-timeline");
@@ -233,6 +226,7 @@ impl PlayerBarParts {
         utilities.set_widget_name("music-player-utilities");
         utilities.set_halign(gtk::Align::End);
         utilities.set_valign(gtk::Align::Center);
+        utilities.set_hexpand(true);
         let current_info = icon_button(
             "karin-info-circle-symbolic",
             "Показать сведения о текущем треке",
@@ -264,6 +258,11 @@ impl PlayerBarParts {
         let volume_menu = volume.menu;
         let volume = volume.scale;
         columns.attach(&utilities, 2, 0, 1, 1);
+        // Equal expanding wings keep the transport and seek bar exactly in
+        // the middle without forcing the larger transport width on both sides.
+        let wings = gtk::SizeGroup::new(gtk::SizeGroupMode::None);
+        wings.add_widget(&metadata);
+        wings.add_widget(&utilities);
         let layout = columns.layout_manager().expect("native player grid layout");
         let grid_cell = |widget: &gtk::Widget| {
             layout
@@ -273,7 +272,7 @@ impl PlayerBarParts {
                 .downgrade()
         };
         let metadata_cell = grid_cell(metadata.upcast_ref());
-        let transport_cell = grid_cell(transport.upcast_ref());
+        let transport_cell = grid_cell(transport_row.upcast_ref());
         let timeline_cell = grid_cell(timeline_clamp.upcast_ref());
         let utility_cell = grid_cell(utilities.upcast_ref());
 
@@ -285,17 +284,25 @@ impl PlayerBarParts {
         stop.set_sensitive(false);
 
         // A focused scale, transport button or utility never changes parents.
-        // Only the attachments of the same grid children change at 720px.
+        // Only the attachments of the same grid children change with width.
         let weak_columns = columns.downgrade();
         let weak_content = player_bar.downgrade();
+        let weak_transport = transport_row.downgrade();
+        let weak_utilities = utilities.downgrade();
         let grid_state = Cell::new((true, false));
         let layout_player = Rc::new(move |width: i32| {
-            let Some(bar) = weak_content.upgrade() else {
+            let (Some(bar), Some(transport_row), Some(utilities_row)) = (
+                weak_content.upgrade(),
+                weak_transport.upgrade(),
+                weak_utilities.upgrade(),
+            ) else {
                 return;
             };
             let usable = width - bar.margin_start() - bar.margin_end();
             let condensed = bar.has_css_class("music-player-condensed");
-            let narrow = usable < 720;
+            let transport_min = transport_row.measure(gtk::Orientation::Horizontal, -1).0;
+            let utilities_min = utilities_row.measure(gtk::Orientation::Horizontal, -1).0;
+            let narrow = usable < 720.max(transport_min + 2 * utilities_min + 16);
             let target = (narrow, condensed);
             if width <= 0 || grid_state.replace(target) == target {
                 return;
@@ -309,7 +316,11 @@ impl PlayerBarParts {
             ) else {
                 return;
             };
-            columns.set_column_homogeneous(!narrow);
+            wings.set_mode(if narrow {
+                gtk::SizeGroupMode::None
+            } else {
+                gtk::SizeGroupMode::Horizontal
+            });
             if narrow {
                 metadata.set_column_span(2);
                 metadata.set_row_span(1);
@@ -386,7 +397,7 @@ impl PlayerBarParts {
             current_art,
             current_art_button,
             current_info,
-            current_like_slot,
+            footer_reactions,
             position,
             player_status,
             play,

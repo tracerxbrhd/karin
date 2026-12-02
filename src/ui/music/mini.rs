@@ -8,7 +8,7 @@ use std::{
 
 use gtk::gdk;
 
-use super::Controller;
+use super::{Controller, ReactionSlots};
 use crate::queue::RepeatMode;
 
 #[derive(Clone, Copy)]
@@ -61,7 +61,7 @@ impl MiniPlayback {
         }
     }
 
-    pub(in crate::ui) fn set_reactions_host(&self, host: Option<&gtk::Box>) {
+    pub(in crate::ui) fn set_reactions_host(&self, host: Option<&Rc<ReactionSlots>>) {
         if let Some(controller) = self.0.upgrade() {
             controller.set_mini_reactions_host(host);
         }

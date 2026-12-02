@@ -8,13 +8,16 @@ use gtk::glib;
 
 use crate::{
     artwork::ArtworkPalette,
-    settings::{NowPlayingBackground, NowPlayingLayout},
+    playback::AudioVisualization,
+    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingMotion},
 };
 
 mod background;
 mod layout;
 
 use background::Backdrop;
+#[cfg(test)]
+pub(super) use background::Backdrop as TestBackdrop;
 use layout::Layout;
 
 use super::{
@@ -54,7 +57,7 @@ pub(super) enum Action {
 pub(super) struct NowPlaying {
     pub(super) widget: gtk::Box,
     pub(super) panel_host: gtk::Box,
-    pub(super) reactions_slot: gtk::Box,
+    pub(super) reactions_slot: super::ReactionSlots,
     back: gtk::Button,
     tabs: [gtk::ToggleButton; 4],
     layout: Rc<Layout>,
@@ -278,18 +281,12 @@ impl NowPlaying {
         controls.append(&next);
         controls.append(&repeat);
 
-        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        reactions_slot.set_widget_name("music-now-playing-reactions");
+        let reactions_slot = super::ReactionSlots::new(34);
         let volume_control = crate::ui::volume_readout::control("music-now-playing-volume", 0.0);
-        reactions_slot.set_valign(gtk::Align::Center);
         volume_control.menu.set_size_request(34, 34);
         volume_control.widget.set_valign(gtk::Align::Center);
+        let action_row = reactions_slot.surround(&controls, Some(&volume_control.widget));
         let volume = volume_control.scale;
-        let action_row = gtk::CenterBox::new();
-        action_row.set_shrink_center_last(true);
-        action_row.set_start_widget(Some(&reactions_slot));
-        action_row.set_center_widget(Some(&controls));
-        action_row.set_end_widget(Some(&volume_control.widget));
 
         let status = track_label("music-now-playing-status", "dim-label", 2);
         status.add_css_class("caption");
@@ -410,10 +407,15 @@ impl NowPlaying {
     pub(super) fn apply_preferences(
         &self,
         background: NowPlayingBackground,
+        motion: NowPlayingMotion,
         layout: NowPlayingLayout,
     ) {
-        self.backdrop.set_mode(background);
+        self.backdrop.set_mode(background, motion);
         self.layout.set_preference(layout);
+    }
+
+    pub(super) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
+        self.backdrop.sync_audio(source, playing);
     }
 
     pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
@@ -473,7 +475,6 @@ impl NowPlaying {
         }
         self.artwork.set_visible(cover.is_some());
 
-        self.backdrop.set_playing(snapshot.playing);
         player_bar::set_play_presentation(&self.play, snapshot.playing, snapshot.loading);
         let label = if snapshot.loading {
             "Загрузка трека"

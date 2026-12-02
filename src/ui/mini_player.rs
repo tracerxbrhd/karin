@@ -10,9 +10,11 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use super::music::{MiniCommand, MiniSnapshot, mini_time, repeat_button, set_order_presentation};
+use super::music::{
+    MiniCommand, MiniSnapshot, ReactionSlots, mini_time, repeat_button, set_order_presentation,
+};
 
-pub(in crate::ui) const CONTROL_SIDE: i32 = 32;
+const CONTROL_SIDE: i32 = 32;
 
 pub(super) enum Action {
     Playback(MiniCommand),
@@ -21,7 +23,7 @@ pub(super) enum Action {
 
 pub(super) struct MiniPlayer {
     pub(super) window: adw::ApplicationWindow,
-    pub(super) reactions_slot: gtk::Box,
+    pub(super) reactions_slot: Rc<ReactionSlots>,
     pub(super) is_anchored: bool,
     artwork: gtk::Picture,
     title: gtk::Label,
@@ -133,7 +135,6 @@ impl MiniPlayer {
         content.append(&timeline);
 
         let transport = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        transport.set_widget_name("karin-mini-controls");
         transport.add_css_class("music-transport");
         transport.set_halign(gtk::Align::Center);
         let shuffle = gtk::ToggleButton::new();
@@ -183,19 +184,16 @@ impl MiniPlayer {
         transport.append(&play);
         transport.append(&next);
         transport.append(&repeat);
-        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        reactions_slot.set_widget_name("karin-mini-reactions");
-        reactions_slot.set_valign(gtk::Align::Center);
-        reactions_slot.set_visible(false);
-        transport.append(&reactions_slot);
+        let reactions_slot = Rc::new(ReactionSlots::new(CONTROL_SIDE));
         let volume_control = super::volume_readout::control("karin-mini-volume", 0.0);
         volume_control
             .menu
             .set_size_request(CONTROL_SIDE, CONTROL_SIDE);
         volume_control.widget.set_valign(gtk::Align::Center);
+        let action_row = reactions_slot.surround(&transport, Some(&volume_control.widget));
+        action_row.set_widget_name("karin-mini-controls");
         let volume = volume_control.scale;
-        transport.append(&volume_control.widget);
-        content.append(&transport);
+        content.append(&action_row);
         toolbar.set_content(Some(&content));
 
         for (button, command) in [

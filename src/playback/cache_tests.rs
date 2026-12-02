@@ -205,6 +205,7 @@ fn local_first_failure_after_actual_playing_preserves_the_listening_ledger() {
     let shared = Arc::new(Shared {
         snapshot: Mutex::new(PlaybackSnapshot::default()),
         shutdown: AtomicBool::new(false),
+        visualization: AudioVisualization::default(),
         pipelines: Mutex::new(Vec::new()),
     });
     let mut worker = Worker {

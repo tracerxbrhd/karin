@@ -731,13 +731,15 @@ fn assert_footer_geometry(ui: &crate::ui::MainWindow) {
             "whole current-track activation must include its visible metadata: {bounds:?}/{metadata:?}"
         );
     }
-    assert!(
-        !this
-            .widgets
-            .current_like_slot
-            .is_ancestor(&this.widgets.current_art_button),
-        "Like/Dislike stay outside the metadata button, preserving independent input/focus"
-    );
+    for reaction in [
+        &this.widgets.footer_reactions.like,
+        &this.widgets.footer_reactions.dislike,
+    ] {
+        assert!(
+            !reaction.is_ancestor(&this.widgets.current_art_button),
+            "Like/Dislike stay outside the metadata button, preserving independent input/focus"
+        );
+    }
     let badge = player_bar::repeat_one_badge(&this.widgets.repeat)
         .expect("stable native literal-one badge");
     assert_eq!(badge.text(), "1");
@@ -823,34 +825,27 @@ fn assert_footer_geometry(ui: &crate::ui::MainWindow) {
             .all(|widget| widget.widget_name() != "music-playback-modes" || !widget.is_mapped()),
         "an obsolete playback-modes menu must not duplicate the visible controls"
     );
-    let metadata = this
-        .widgets
-        .current_art_button
-        .compute_bounds(&ui.window)
-        .unwrap();
-    let like = named_widget(&ui.music.player_bar, "music-current-like")
-        .compute_bounds(&ui.window)
-        .unwrap();
-    assert!(
-        (like.width() - like.height()).abs() <= 1.0,
-        "the confirmed circular Like target must not stretch into a capsule: {like:?}"
-    );
-    let like_gap = like.x() - metadata.x() - metadata.width();
-    assert!(
-        (-1.0..=16.0).contains(&like_gap),
-        "confirmed Like must stay adjacent to the track block: {like:?}/{metadata:?}"
-    );
-    let dislike = named_widget(&ui.music.player_bar, "music-current-dislike")
-        .compute_bounds(&ui.window)
-        .unwrap();
-    assert!(
-        (dislike.width() - dislike.height()).abs() <= 1.0,
-        "the confirmed Dislike target must stay square: {dislike:?}"
-    );
-    let reaction_gap = dislike.x() - like.x() - like.width();
-    assert!(
-        (-1.0..=16.0).contains(&reaction_gap),
-        "independent reactions must stay adjacent: {like:?}/{dislike:?}"
+    let like = named_widget(&ui.music.player_bar, "music-current-like");
+    let dislike = named_widget(&ui.music.player_bar, "music-current-dislike");
+    for reaction in [&like, &dislike] {
+        let bounds = reaction.compute_bounds(&ui.window).unwrap();
+        assert!(
+            (bounds.width() - bounds.height()).abs() <= 1.0,
+            "{} must retain a square hit target: {bounds:?}",
+            reaction.widget_name()
+        );
+    }
+    super::test_input::assert_inline_order(
+        &ui.window,
+        &[
+            dislike,
+            this.widgets.shuffle.clone().upcast(),
+            this.widgets.previous.clone().upcast(),
+            this.widgets.play.clone().upcast(),
+            this.widgets.next.clone().upcast(),
+            this.widgets.repeat.clone().upcast(),
+            like,
+        ],
     );
     if ui.music.player_bar.width() >= 720 {
         let transport = named_widget(&ui.music.player_bar, "music-transport")
@@ -1329,7 +1324,7 @@ fn evidence(ui: &crate::ui::MainWindow, name: &str) {
             .unwrap();
         for theme in ["light", "dark"] {
             let collection = &themed_collection_layouts[theme];
-            writeln!(file,"{}",json!({"capture":format!("{name}-{theme}.png"),"logical_width":ui.window.width(),"logical_height":ui.window.height(),"scale":scale,"maximized":ui.window.is_maximized(),"pane_open":pane_open(&ui.music.controller),"panel_mode":format!("{:?}",ui.music.controller.panel_mode.get()),"renderer":ui.window.renderer().unwrap().type_().name(),"rows":heights,"fully_visible_rows":visible,"collection":collection,"source":"synthetic-loopback-musicservice-http-decoded-artwork","tracks":8,"footer_art_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_track_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_cover_size":[ui.music.controller.widgets.current_art.width(),ui.music.controller.widgets.current_art.height()],"footer_like_mapped":ui.music.controller.widgets.current_like_slot.is_mapped(),"footer_title_width":ui.music.controller.widgets.current.width(),"player_requested_visible":ui.music.controller.widgets.player_revealer.reveals_child(),"player_child_revealed":ui.music.controller.widgets.player_revealer.is_child_revealed(),"player_height":ui.music.player_bar.height(),"footer_safe_geometry":safe_footer_geometry(ui),"player_state":format!("{:?}",ui.music.controller.music_snapshot().map(|snapshot|snapshot.state))})).unwrap();
+            writeln!(file,"{}",json!({"capture":format!("{name}-{theme}.png"),"logical_width":ui.window.width(),"logical_height":ui.window.height(),"scale":scale,"maximized":ui.window.is_maximized(),"pane_open":pane_open(&ui.music.controller),"panel_mode":format!("{:?}",ui.music.controller.panel_mode.get()),"renderer":ui.window.renderer().unwrap().type_().name(),"rows":heights,"fully_visible_rows":visible,"collection":collection,"source":"synthetic-loopback-musicservice-http-decoded-artwork","tracks":8,"footer_art_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_track_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_cover_size":[ui.music.controller.widgets.current_art.width(),ui.music.controller.widgets.current_art.height()],"footer_like_mapped":ui.music.controller.widgets.footer_reactions.like.first_child().is_some_and(|controls| controls.is_mapped()),"footer_title_width":ui.music.controller.widgets.current.width(),"player_requested_visible":ui.music.controller.widgets.player_revealer.reveals_child(),"player_child_revealed":ui.music.controller.widgets.player_revealer.is_child_revealed(),"player_height":ui.music.player_bar.height(),"footer_safe_geometry":safe_footer_geometry(ui),"player_state":format!("{:?}",ui.music.controller.music_snapshot().map(|snapshot|snapshot.state))})).unwrap();
         }
     }
 }
@@ -3243,7 +3238,7 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     );
     pump(|| !volume_popover.is_mapped());
     assert!(now.is_mapped());
-    assert!(part("music-now-playing-reactions").first_child().is_some());
+    assert!(part("music-current-like").is_mapped());
     click("music-now-playing-info");
     pump(|| {
         this.effective_panel_mode() == PanelMode::TrackInfo && this.track_pane.widget.is_mapped()
@@ -3600,7 +3595,7 @@ mod system_visual;
 fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     use crate::{
         playback::PlaybackState,
-        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout},
+        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout, NowPlayingMotion},
     };
 
     gtk::init().unwrap();
@@ -3624,7 +3619,9 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         .downcast::<gtk::Picture>()
         .unwrap();
     let play = named_widget(&now, "music-now-playing-play");
-    let backdrop = named_widget(&now, "music-now-playing-backdrop");
+    let backdrop = named_widget(&now, "music-now-playing-backdrop")
+        .downcast::<super::now_playing::TestBackdrop>()
+        .unwrap();
     pump(|| backdrop.is_mapped() && cover.paintable().is_some());
     assert_eq!(layout.orientation(), gtk::Orientation::Vertical);
 
@@ -3806,14 +3803,20 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
             "the narrow layout must keep {name} within the expanded player: {bounds:?}",
         );
     }
-    let now_reactions = named_widget(&now, "music-now-playing-reactions");
-    let like = named_widget(&now_reactions, "music-current-like");
-    let dislike = named_widget(&now_reactions, "music-current-dislike");
-    for widget in [like, dislike] {
-        let bounds = widget.compute_bounds(&now).unwrap();
-        let play = play.compute_bounds(&now).unwrap();
-        assert!((bounds.y() + bounds.height() / 2.0 - play.y() - play.height() / 2.0).abs() < 2.0);
-    }
+    super::test_input::assert_inline_order(
+        &now,
+        &[
+            "music-current-dislike",
+            "music-now-playing-shuffle",
+            "music-now-playing-previous",
+            "music-now-playing-play",
+            "music-now-playing-next",
+            "music-now-playing-repeat",
+            "music-current-like",
+            "music-now-playing-volume-menu",
+        ]
+        .map(|name| named_widget(&now, name)),
+    );
     assert_eq!(
         this.persistence
             .borrow()
@@ -3836,6 +3839,12 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     );
 
     settings.set_gtk_enable_animations(true);
+    let audio = this.music_audio_visualization().unwrap();
+    let set_motion = |motion| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.personalization.now_playing_motion = motion;
+        this.preferences_changed(values);
+    };
     let still = background();
     settle();
     assert_eq!(background(), still, "the paused backdrop remains static");
@@ -3844,14 +3853,36 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         this.music_snapshot()
             .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
     });
+    settle();
+    assert_eq!(background(), still, "static mode ignores decoded sound");
+    assert!(audio.sample().is_none());
+    set_motion(NowPlayingMotion::AudioReactive);
     if !high_contrast {
-        pump(|| background() != still);
+        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0) && background() != still);
+    }
+    set_motion(NowPlayingMotion::Static);
+    pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
+    settle();
+    let static_background = background();
+    settle();
+    assert_eq!(
+        background(),
+        static_background,
+        "the background settles after switching off"
+    );
+    set_motion(NowPlayingMotion::AudioReactive);
+    if !high_contrast {
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.0)
+                && background() != static_background
+        });
     }
     settings.set_gtk_enable_animations(false);
     settle();
     let reduced_motion = background();
     settle();
     assert_eq!(background(), reduced_motion);
+    assert!(audio.sample().is_none());
     settings.set_gtk_enable_animations(true);
     let previous = background();
     native_click(&ui, &named_widget(&now, "music-now-playing-next"));

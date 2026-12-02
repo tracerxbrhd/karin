@@ -1762,19 +1762,17 @@ fn native_music_playback_context_occurrences_and_shared_transport() {
         assert_eq!(button.halign(), gtk::Align::Fill);
         assert!(button.hexpands());
         let info = button.compute_bounds(&ui.window).unwrap();
-        let reactions = this
-            .widgets
-            .current_like_slot
-            .compute_bounds(&ui.window)
-            .unwrap();
         let wing = metadata.compute_bounds(&ui.window).unwrap();
         assert!(
-            (info.width() + reactions.width() + metadata.spacing() as f32 - wing.width()).abs()
-                <= 1.0,
-            "the Now Playing and reaction hit boxes must fill the metadata allocation: {info:?}, {reactions:?}, {wing:?}"
+            (info.width() - wing.width()).abs() <= 1.0,
+            "the Now Playing hit box must fill the metadata allocation: {info:?}, {wing:?}"
         );
         for control in [
-            this.widgets.current_like_slot.upcast_ref::<gtk::Widget>(),
+            this.widgets
+                .footer_reactions
+                .like
+                .upcast_ref::<gtk::Widget>(),
+            this.widgets.footer_reactions.dislike.upcast_ref(),
             this.widgets.current_info.upcast_ref(),
             this.widgets.play.upcast_ref(),
             this.widgets.previous.upcast_ref(),
@@ -4305,8 +4303,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     // duplicate provider ID still belongs to occurrence2 and its original
     // batch; no recommendation-only dislike/radio event is introduced.
     let dislike = {
-        let slot = this.widgets.current_like_slot.first_child().unwrap();
-        let button = slot.first_child().unwrap().next_sibling().unwrap();
+        let button = this.widgets.footer_reactions.dislike.first_child().unwrap();
         assert_eq!(button.widget_name(), "music-current-dislike");
         button.downcast::<gtk::Button>().unwrap()
     };
