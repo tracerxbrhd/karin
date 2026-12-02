@@ -153,9 +153,9 @@ fn reply(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) {
     let _ = stream.write_all(body);
 }
 
-// The same original four-second encoding used by the playback regressions.
-// This fixture traverses StreamResolver and the normal GStreamer worker before
-// pausing for static evidence; queue selection alone never makes the footer active.
+// Serve the original encoding used by the playback regressions. The fixture
+// traverses StreamResolver and the normal GStreamer worker before pausing;
+// queue selection alone never makes the footer active.
 pub(super) fn serve_original_media(stream: &mut TcpStream, headers: &str, media: &[u8]) {
     let range = headers.lines().skip(1).find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -210,7 +210,7 @@ struct Fixture {
     server: Option<JoinHandle<()>>,
 }
 impl Fixture {
-    fn new() -> Self {
+    fn new(media_seconds: i32) -> Self {
         let mut art = BTreeMap::new();
         for size in [200, 400, 1000] {
             for (index, color) in [
@@ -261,7 +261,7 @@ impl Fixture {
         let search_error = Arc::new(AtomicBool::new(false));
         let search_hold = Arc::new(AtomicBool::new(false));
         let media_requests = Arc::new(AtomicUsize::new(0));
-        let media = player::tests::generated_mp3();
+        let media = player::tests::generated_mp3_for_seconds(media_seconds);
         let server = {
             let stop = stop.clone();
             let images = images.clone();
@@ -1388,10 +1388,11 @@ fn populated_window(
     Page<Track>,
     Album,
 ) {
-    populated_window_with_initial_selection(active, true)
+    populated_window_with_fixture(Fixture::new(4), active, true)
 }
 
-fn populated_window_with_initial_selection(
+fn populated_window_with_fixture(
+    fixture: Fixture,
     active: bool,
     select_initial: bool,
 ) -> (
@@ -1401,7 +1402,6 @@ fn populated_window_with_initial_selection(
     Page<Track>,
     Album,
 ) {
-    let fixture = Fixture::new();
     let service = MusicService::for_test(&fixture.origin);
     let token = AccessToken::for_test(TOKEN, Duration::from_secs(600));
     service.account(&token).unwrap();
@@ -2030,7 +2030,7 @@ fn native_first_footer_reveal_after_startup_without_graphics_initialization() {
     // Only normal startup readiness (mapped library rows/decoded visible art)
     // precedes Play. In particular there is no static capture, resize, settle,
     // initialized-panel fixture or offscreen renderer call before this click.
-    let (fixture, _app, ui, _, _) = populated_window_with_initial_selection(false, false);
+    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(4), false, false);
     let this = &ui.music.controller;
     assert!(this.model.borrow().queue.context().is_none());
     assert!(this.model.borrow().queue.items().is_empty());
@@ -3603,7 +3603,8 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     let settings = gtk::Settings::default().unwrap();
     settings.set_gtk_enable_animations(false);
     let _manager = WindowManager::start();
-    let (fixture, _app, ui, _, _) = populated_window(true);
+    // Software HiDPI rendering and PNG capture also take time during playback.
+    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(20), true, true);
     let this = &ui.music.controller;
     let serial = this.music_serial();
     let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
