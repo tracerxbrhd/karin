@@ -575,6 +575,7 @@ fn native_personalized_workspace_navigation_and_panel() {
     values.personalization.info_panel_position = InfoPanelPosition::Left;
     this.preferences_changed(values.clone());
     pump_until(|| !nav_in_header() && search_focused() && nav_left_of_panel());
+    assert_eq!(navigation.spacing(), 4);
     assert_eq!(search.text(), "Synthetic retained query");
     assert_eq!(
         search.parent().unwrap().widget_name(),

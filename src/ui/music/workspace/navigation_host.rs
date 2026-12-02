@@ -290,9 +290,14 @@ impl Controller {
         }
         rail.set_visible(!top && navigation.get_visible());
         self.widgets.search_header.sync_side_search_visibility();
-        self.widgets
-            .primary_segments
-            .set_spacing(if requested.roomy_top { 8 } else { 2 });
+        let segment_spacing = if !top {
+            4
+        } else if requested.roomy_top {
+            8
+        } else {
+            2
+        };
+        self.widgets.primary_segments.set_spacing(segment_spacing);
         if requested.roomy_top {
             navigation.add_css_class("music-top-navigation-roomy");
         } else {
