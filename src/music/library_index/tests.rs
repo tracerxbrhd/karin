@@ -243,7 +243,14 @@ fn indexed_liked_track_can_publish_its_canonical_album_link() {
     assert_eq!(track.id, "100000:7");
     assert_eq!(track.album_id.as_deref(), Some("7"));
 
-    let activity = Activity::new(track, Progress::Paused, std::time::UNIX_EPOCH).unwrap();
+    let activity = Activity::new(
+        track,
+        Progress::Paused {
+            since: std::time::Instant::now(),
+        },
+        std::time::UNIX_EPOCH,
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(activity).unwrap()["details_url"],
         "https://music.yandex.ru/album/7/track/100000"

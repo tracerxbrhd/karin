@@ -230,11 +230,11 @@ impl PreferencesView {
         let mut integrations = Page::new("integrations", "Интеграции", "karin-speech-symbolic");
         let discord_group = adw::PreferencesGroup::builder()
             .title("Discord")
-            .description("Discord получает название, исполнителей, альбом, публичную обложку и время воспроизведения. Название трека открывает его страницу в Яндекс Музыке.")
+            .description("Discord видит, что Karin открыта. Во время воспроизведения и до пяти минут на паузе в профиле видны название, исполнители, альбом и публичная обложка трека. Название открывает страницу в Яндекс Музыке.")
             .build();
         let discord = adw::SwitchRow::builder()
             .title("Discord Rich Presence")
-            .subtitle("Показывать текущий трек в профиле Discord")
+            .subtitle("Показывать активность Karin в профиле Discord")
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)

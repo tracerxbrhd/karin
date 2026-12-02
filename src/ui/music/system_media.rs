@@ -134,7 +134,7 @@ struct DiscordEvent {
     source: u64,
     source_revision: u64,
     seek: u64,
-    paused: bool,
+    paused_since: Option<Instant>,
     position_known: bool,
     duration: Option<Duration>,
 }
@@ -147,30 +147,31 @@ impl SystemMedia {
         source: u64,
         duration: Option<Duration>,
     ) {
-        let paused = playback.state == PlaybackState::Paused;
+        let progress = if playback.state == PlaybackState::Paused {
+            let Some(since) = playback.paused_since else {
+                self.clear_discord();
+                return;
+            };
+            Progress::Paused { since }
+        } else {
+            Progress::Playing {
+                position: playback.position,
+                duration,
+            }
+        };
         let event = DiscordEvent {
             occurrence: self.serial,
             source,
             source_revision: playback.source_revision,
             seek: playback.seek_serial,
-            paused,
+            paused_since: playback.paused_since,
             position_known: playback.position.is_some(),
             duration,
         };
         if self.discord_event != Some(event) {
             self.discord_event = Some(event);
-            self.discord.update(Activity::new(
-                track,
-                if paused {
-                    Progress::Paused
-                } else {
-                    Progress::Playing {
-                        position: playback.position,
-                        duration,
-                    }
-                },
-                SystemTime::now(),
-            ));
+            self.discord
+                .update(Activity::new(track, progress, SystemTime::now()));
         }
     }
 
@@ -483,12 +484,13 @@ impl Controller {
         self.refresh_artwork_appearance();
     }
     pub(super) fn shutdown_system_media(&self) {
+        let worker = self.system_media.borrow_mut().discord.shutdown();
         self.clear_system_media();
         let mut media = self.system_media.borrow_mut();
         if let Some(bus) = media.bus.take() {
             bus.shutdown();
         }
-        if let Some(worker) = media.discord.shutdown() {
+        if let Some(worker) = worker {
             let hold = self.app.upgrade().map(|app| app.hold());
             glib::spawn_future_local(async move {
                 let _hold = hold;

@@ -26,7 +26,7 @@ mod personalization;
 use personalization::preference_or_default;
 pub use personalization::{
     AccentColor, AccentMode, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, NowPlayingMotion,
+    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization,
     Personalization, PlayerBarLayout,
 };
 

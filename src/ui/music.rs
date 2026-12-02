@@ -1408,6 +1408,7 @@ impl Controller {
         self.retire_playlist_management();
         self.cancel_radio();
         self.close_persistence();
+        self.apply_discord_presence_preference(false);
         self.clear_cache_presence();
         self.dismiss_delivery_probe();
         self.dismiss_logout_confirmation();

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::music::{PlaylistId, SearchPlaylist};
-use gtk::gdk;
+use gtk::{gdk, glib::translate::ToGlibPtr, gsk};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -3595,7 +3595,7 @@ mod system_visual;
 fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     use crate::{
         playback::PlaybackState,
-        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout, NowPlayingMotion},
+        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
     };
 
     gtk::init().unwrap();
@@ -3662,7 +3662,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     });
     let media_requests = fixture.media_requests.load(Ordering::Acquire);
 
-    let background = || {
+    let background_node = || {
         if backdrop.width() <= 0 || backdrop.height() <= 0 {
             return None;
         }
@@ -3672,28 +3672,34 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
             f64::from(backdrop.width()),
             f64::from(backdrop.height()),
         );
-        snapshot.to_node().map(|node| node.serialize())
+        snapshot.to_node()
     };
+    let background = || background_node().map(|node| node.serialize());
     let capture = |name: &str| {
         let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") else {
             return;
         };
         settle();
-        let paintable = gtk::WidgetPaintable::new(Some(&ui.window)).current_image();
-        let snapshot = gtk::Snapshot::new();
         let scale = ui.window.scale_factor();
-        snapshot.scale(scale as f32, scale as f32);
-        paintable.snapshot(
-            &snapshot,
-            f64::from(paintable.intrinsic_width()),
-            f64::from(paintable.intrinsic_height()),
-        );
+        let mut frame = None;
+        pump(|| {
+            let paintable = gtk::WidgetPaintable::new(Some(&ui.window)).current_image();
+            let snapshot = gtk::Snapshot::new();
+            snapshot.scale(scale as f32, scale as f32);
+            paintable.snapshot(
+                &snapshot,
+                f64::from(paintable.intrinsic_width()),
+                f64::from(paintable.intrinsic_height()),
+            );
+            frame = snapshot.to_node();
+            frame.is_some()
+        });
         let filename = format!("{name}-scale{scale}.png");
         let output = std::path::PathBuf::from(directory).join(filename);
         ui.window
             .renderer()
             .unwrap()
-            .render_texture(snapshot.to_node().unwrap(), None)
+            .render_texture(frame.as_ref().unwrap(), None)
             .save_to_png(output)
             .unwrap();
     };
@@ -3840,11 +3846,16 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
 
     settings.set_gtk_enable_animations(true);
     let audio = this.music_audio_visualization().unwrap();
-    let set_motion = |motion| {
+    let set_visualization = |mode| {
         let mut values = this.persistence.borrow().values.clone();
-        values.personalization.now_playing_motion = motion;
+        values.personalization.now_playing_visualization = mode;
         this.preferences_changed(values);
     };
+    let static_layer = || backdrop.static_background_for_test();
+    if !high_contrast {
+        pump(|| static_layer().is_some() && background_node().is_some());
+        settle();
+    }
     let still = background();
     settle();
     assert_eq!(background(), still, "the paused backdrop remains static");
@@ -3856,11 +3867,30 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     settle();
     assert_eq!(background(), still, "static mode ignores decoded sound");
     assert!(audio.sample().is_none());
-    set_motion(NowPlayingMotion::AudioReactive);
+    let original_static_layer = static_layer();
+    let node_ptr =
+        |node: &gsk::RenderNode| -> *const gsk::ffi::GskRenderNode { node.to_glib_none().0 };
+    let assert_static_layer_reused = || {
+        assert_eq!(
+            static_layer().as_ref().map(node_ptr),
+            original_static_layer.as_ref().map(node_ptr),
+        );
+    };
+    set_visualization(NowPlayingVisualization::Wave);
     if !high_contrast {
         pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0) && background() != still);
+        capture("personalized-now-playing-wave");
     }
-    set_motion(NowPlayingMotion::Static);
+    let wave = background();
+    assert_static_layer_reused();
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
+            && backdrop.audio_motion_is_neutral()
+            && audio.sample().is_none()
+    });
+    set_visualization(NowPlayingVisualization::Off);
     pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
     settle();
     let static_background = background();
@@ -3870,14 +3900,44 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         static_background,
         "the background settles after switching off"
     );
-    set_motion(NowPlayingMotion::AudioReactive);
+    set_visualization(NowPlayingVisualization::Spectrum);
+    native_click(&ui, &play);
     if !high_contrast {
         pump(|| {
             audio.sample().is_some_and(|sample| sample.energy > 0.0)
                 && background() != static_background
+                && background() != wave
         });
+        assert_static_layer_reused();
+        capture("personalized-now-playing-spectrum");
     }
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::System,
+        NowPlayingLayout::Auto,
+    );
+    if !high_contrast {
+        pump(|| {
+            static_layer().is_none()
+                && !backdrop.audio_motion_is_neutral()
+                && background_node()
+                    .is_some_and(|node| node.node_type() != gsk::RenderNodeType::TextureNode)
+        });
+        let volume = this.music_volume();
+        this.apply_music_volume(0.0);
+        pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
+        this.apply_music_volume(volume);
+        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0));
+    }
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Auto,
+    );
     settings.set_gtk_enable_animations(false);
+    if !high_contrast {
+        pump(|| static_layer().is_some());
+    }
     settle();
     let reduced_motion = background();
     settle();

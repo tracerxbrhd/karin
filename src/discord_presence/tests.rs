@@ -40,6 +40,43 @@ fn activity(position: u64) -> Activity {
     .unwrap()
 }
 
+fn paused_progress() -> Progress {
+    Progress::Paused {
+        since: Instant::now(),
+    }
+}
+
+fn idle_payload() -> Value {
+    json!({"type":0,"details":"Idling"})
+}
+
+#[test]
+fn idle_activity_carries_no_track_fields_and_pause_expires_at_its_original_deadline() {
+    assert_eq!(
+        serde_json::to_value(Activity::idle()).unwrap(),
+        idle_payload()
+    );
+    let since = Instant::now();
+    let paused = Activity::new(&track(), Progress::Paused { since }, UNIX_EPOCH).unwrap();
+    let deadline = since + Duration::from_secs(300);
+    assert_eq!(paused.pause_deadline(), Some(deadline));
+    let mut state = State {
+        enabled: true,
+        activity: Some(Arc::new(paused)),
+        ..State::default()
+    };
+    state.expire_paused_activity(deadline - Duration::from_nanos(1));
+    assert_eq!(
+        state.activity.as_deref().unwrap().pause_deadline(),
+        Some(deadline)
+    );
+    state.expire_paused_activity(deadline);
+    assert_eq!(
+        serde_json::to_value(state.activity.as_deref().unwrap()).unwrap(),
+        idle_payload()
+    );
+}
+
 #[test]
 fn listening_activity_contains_only_public_catalog_fields() {
     let value = serde_json::to_value(activity(42)).unwrap();
@@ -60,17 +97,17 @@ fn listening_activity_contains_only_public_catalog_fields() {
     incomplete.cover =
         crate::artwork::CoverArt::parse("avatars.yandex.net/get-music-user-playlist/123/abc/%%?7");
     let paused =
-        serde_json::to_value(Activity::new(&incomplete, Progress::Paused, UNIX_EPOCH).unwrap())
+        serde_json::to_value(Activity::new(&incomplete, paused_progress(), UNIX_EPOCH).unwrap())
             .unwrap();
     assert!(paused.get("timestamps").is_none());
     assert!(paused.get("assets").is_none());
     assert_eq!(paused["state"], "Пауза · Исполнитель · Альбом");
     assert_eq!(paused["details_url"], value["details_url"]);
     incomplete.album_title = Some(incomplete.title.clone());
-    let single = Activity::new(&incomplete, Progress::Paused, UNIX_EPOCH).unwrap();
+    let single = Activity::new(&incomplete, paused_progress(), UNIX_EPOCH).unwrap();
     assert_eq!(single.state, "Пауза · Исполнитель");
     incomplete.artists.clear();
-    let single = Activity::new(&incomplete, Progress::Paused, UNIX_EPOCH).unwrap();
+    let single = Activity::new(&incomplete, paused_progress(), UNIX_EPOCH).unwrap();
     assert_eq!(single.state, "Пауза");
     let playing = Activity::new(
         &incomplete,
@@ -88,27 +125,27 @@ fn listening_activity_contains_only_public_catalog_fields() {
             .is_none()
     );
     incomplete.album_id = None;
-    assert!(Activity::new(&incomplete, Progress::Paused, UNIX_EPOCH).is_none());
+    assert!(Activity::new(&incomplete, paused_progress(), UNIX_EPOCH).is_none());
 }
 
 #[test]
 fn compound_track_selectors_require_matching_catalog_album_metadata() {
     let mut track = track();
     track.id = "82:19".into();
-    let activity = Activity::new(&track, Progress::Paused, UNIX_EPOCH).unwrap();
+    let activity = Activity::new(&track, paused_progress(), UNIX_EPOCH).unwrap();
     assert_eq!(
-        activity.details_url,
-        "https://music.yandex.ru/album/19/track/82"
+        activity.details_url.as_deref(),
+        Some("https://music.yandex.ru/album/19/track/82")
     );
 
     for album in [None, Some("20"), Some("19?private=true")] {
         track.album_id = album.map(str::to_owned);
-        assert!(Activity::new(&track, Progress::Paused, UNIX_EPOCH).is_none());
+        assert!(Activity::new(&track, paused_progress(), UNIX_EPOCH).is_none());
     }
     track.album_id = Some("19".into());
     for selector in ["0:19", "upload:19", "82:19:20", "82:19?private=true"] {
         track.id = selector.into();
-        assert!(Activity::new(&track, Progress::Paused, UNIX_EPOCH).is_none());
+        assert!(Activity::new(&track, paused_progress(), UNIX_EPOCH).is_none());
     }
 }
 
@@ -270,7 +307,7 @@ fn local_rpc_resumes_after_late_start_and_restart_then_clears() {
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    presence.update(Activity::new(&track(), Progress::Paused, UNIX_EPOCH));
+    presence.update(Activity::new(&track(), paused_progress(), UNIX_EPOCH));
     let paused = take_activity(&mut stream);
     assert!(paused.get("timestamps").is_none());
     assert!(paused["state"].as_str().unwrap().starts_with("Пауза"));
@@ -296,6 +333,7 @@ fn local_rpc_resumes_after_late_start_and_restart_then_clears() {
     assert!(presence.enable(true));
     let mut stream = accept(&listener);
     ready(&mut stream);
+    assert_eq!(take_activity(&mut stream), idle_payload());
     stream
         .set_read_timeout(Some(Duration::from_millis(250)))
         .unwrap();
@@ -309,19 +347,101 @@ fn local_rpc_resumes_after_late_start_and_restart_then_clears() {
     presence.update(Some(activity(3)));
     assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 997);
     presence.update(None);
-    assert_eq!(take_activity(&mut stream), Value::Null);
+    assert_eq!(take_activity(&mut stream), idle_payload());
     presence.update(Some(activity(90)));
-    stream
-        .set_read_timeout(Some(ACTIVITY_INTERVAL + Duration::from_secs(2)))
-        .unwrap();
     assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 910);
     presence.retire_activity();
-    presence.update(Some(activity(99)));
     assert_eq!(take_activity(&mut stream), Value::Null);
     assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
     let mut stream = accept(&listener);
     ready(&mut stream);
+    assert_eq!(take_activity(&mut stream), idle_payload());
+    presence.update(Some(activity(99)));
     assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 901);
+    let worker = presence.shutdown().unwrap();
+    assert_eq!(take_activity(&mut stream), Value::Null);
+    worker.join().unwrap();
+}
+
+#[test]
+fn local_rpc_expires_a_pause_without_a_new_event_and_resumes_immediately() {
+    let fixture = SocketFixture::new();
+    let listener = fixture.listen();
+    let mut presence = Presence::default();
+    presence.use_test_socket(fixture.path());
+    presence.enable(true);
+    let mut stream = accept(&listener);
+    ready(&mut stream);
+    assert_eq!(take_activity(&mut stream), idle_payload());
+
+    presence.update(Some(activity(42)));
+    assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 958);
+    let since = Instant::now() - (PAUSED_ACTIVITY_DURATION - Duration::from_secs(1));
+    let observe_pause = || Activity::new(&track(), Progress::Paused { since }, UNIX_EPOCH);
+    presence.update(observe_pause());
+    let paused = take_activity(&mut stream);
+    assert!(paused.get("timestamps").is_none());
+    assert!(paused["state"].as_str().unwrap().starts_with("Пауза"));
+    for _ in 0..10 {
+        presence.update(observe_pause());
+        thread::sleep(Duration::from_millis(30));
+    }
+    // The usual four-second resend budget is longer than the socket's read
+    // deadline. The transition must happen by itself and without that delay.
+    assert_eq!(take_activity(&mut stream), idle_payload());
+    presence.update(observe_pause());
+    stream
+        .set_read_timeout(Some(Duration::from_millis(250)))
+        .unwrap();
+    assert_eq!(
+        stream.read(&mut [0; 1]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    presence.update(Some(activity(43)));
+    assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 957);
+
+    presence.update(Activity::new(&track(), paused_progress(), UNIX_EPOCH));
+    assert!(
+        take_activity(&mut stream)["state"]
+            .as_str()
+            .unwrap()
+            .starts_with("Пауза")
+    );
+    presence.update(Some(activity(44)));
+    assert_eq!(take_activity(&mut stream)["timestamps"]["start"], 956);
+    let worker = presence.shutdown().unwrap();
+    assert_eq!(take_activity(&mut stream), Value::Null);
+    worker.join().unwrap();
+}
+
+#[test]
+fn local_rpc_reconnects_with_idle_after_a_pause_expires_during_handshake() {
+    let fixture = SocketFixture::new();
+    let listener = fixture.listen();
+    let mut presence = Presence::default();
+    presence.use_test_socket(fixture.path());
+    presence.enable(true);
+    let mut stream = accept(&listener);
+    ready(&mut stream);
+    assert_eq!(take_activity(&mut stream), idle_payload());
+    drop(stream);
+    until(|| (presence.status() == Status::Unavailable).then_some(()));
+
+    let mut stream = accept(&listener);
+    assert_eq!(receive(&mut stream).0, 0);
+    let time_left = Duration::from_millis(100);
+    let since = Instant::now() - (PAUSED_ACTIVITY_DURATION - time_left);
+    presence.update(Activity::new(
+        &track(),
+        Progress::Paused { since },
+        UNIX_EPOCH,
+    ));
+    thread::sleep(time_left + Duration::from_millis(10));
+    send(&mut stream, 1, &json!({"cmd":"DISPATCH","evt":"READY"}));
+    assert_eq!(take_activity(&mut stream), idle_payload());
     let worker = presence.shutdown().unwrap();
     assert_eq!(take_activity(&mut stream), Value::Null);
     worker.join().unwrap();

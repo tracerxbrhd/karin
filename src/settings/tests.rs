@@ -58,7 +58,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
             player_bar_layout: PlayerBarLayout::Compact,
             interface_density: InterfaceDensity::Compact,
             now_playing_background: NowPlayingBackground::Atmosphere,
-            now_playing_motion: NowPlayingMotion::AudioReactive,
+            now_playing_visualization: NowPlayingVisualization::Spectrum,
             now_playing_layout: NowPlayingLayout::Vertical,
         },
         appearance: Appearance::Dark,
@@ -955,6 +955,22 @@ fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
         migrated["preferences"]["personalization"]["now_playing_layout"],
         "vertical"
     );
+    assert_eq!(
+        migrated["preferences"]["personalization"]["now_playing_visualization"],
+        "off"
+    );
+
+    wire["preferences"]["personalization"]["now_playing_motion"] =
+        serde_json::json!("audio-reactive");
+    fixture.replace(&serde_json::to_vec(&wire).unwrap());
+    expected.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
+    assert_eq!(store.load().unwrap().preferences, expected);
+    store.save(&expected).unwrap();
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    let design = &migrated["preferences"]["personalization"];
+    assert_eq!(design["now_playing_visualization"], "wave");
+    assert!(design.get("now_playing_motion").is_none());
 
     wire["preferences"]["personalization"] = serde_json::json!(42);
     fixture.replace(&serde_json::to_vec(&wire).unwrap());
@@ -981,7 +997,7 @@ fn restoring_appearance_leaves_nonvisual_preferences_intact() {
     changed.ui_style = UiStyle::Karin;
     changed.personalization.navigation_position = NavigationPosition::Left;
     changed.personalization.now_playing_background = NowPlayingBackground::Glow;
-    changed.personalization.now_playing_motion = NowPlayingMotion::AudioReactive;
+    changed.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
     changed.personalization.custom_accent = AccentColor::new(200, 70, 200);
     changed.reset_appearance();
     assert_eq!(changed, nonvisual);

@@ -9,7 +9,7 @@ use gtk::glib;
 use crate::{
     artwork::ArtworkPalette,
     playback::AudioVisualization,
-    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingMotion},
+    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
 };
 
 mod background;
@@ -407,10 +407,10 @@ impl NowPlaying {
     pub(super) fn apply_preferences(
         &self,
         background: NowPlayingBackground,
-        motion: NowPlayingMotion,
+        visualization: NowPlayingVisualization,
         layout: NowPlayingLayout,
     ) {
-        self.backdrop.set_mode(background, motion);
+        self.backdrop.set_mode(background, visualization);
         self.layout.set_preference(layout);
     }
 

@@ -86,6 +86,9 @@ pub struct PlaybackSnapshot {
     /// Precision follows native worker polling; blocked plugins can delay native
     /// state/EOS observation. This is not a sample-accurate audibility measure.
     pub playing_time: Duration,
+    /// Monotonic start of the current native pause, retained across seeks
+    /// and same-occurrence source renewal until playback actually resumes.
+    pub paused_since: Option<Instant>,
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
     pub seekable: bool,
@@ -112,6 +115,7 @@ impl Default for PlaybackSnapshot {
             source_kind: PlaybackSourceKind::None,
             source_expired: false,
             playing_time: Duration::ZERO,
+            paused_since: None,
             position: None,
             duration: None,
             seekable: false,
@@ -122,6 +126,17 @@ impl Default for PlaybackSnapshot {
             source_revision: 0,
             seek_serial: 0,
             seek_position: None,
+        }
+    }
+}
+
+impl PlaybackSnapshot {
+    fn confirm_state(&mut self, state: PlaybackState) {
+        self.state = state;
+        if state == PlaybackState::Paused {
+            self.paused_since.get_or_insert_with(Instant::now);
+        } else if state != PlaybackState::Ready {
+            self.paused_since = None;
         }
     }
 }
@@ -737,7 +752,7 @@ impl Drop for WorkerLifecycle {
         if snapshot.worker_running {
             // This also covers an unexpected worker unwind. Declared before
             // Worker, this guard runs after its pipeline has been dropped.
-            snapshot.state = PlaybackState::Error;
+            snapshot.confirm_state(PlaybackState::Error);
             snapshot.source_kind = PlaybackSourceKind::None;
             snapshot.source_expired = false;
             snapshot.last_error = Some(PlaybackError::WorkerUnavailable);
@@ -797,7 +812,7 @@ impl Worker {
         let _lifecycle = WorkerLifecycle(shared.clone());
         if gst::init().is_err() {
             let mut snapshot = shared.snapshot();
-            snapshot.state = PlaybackState::Error;
+            snapshot.confirm_state(PlaybackState::Error);
             snapshot.last_error = Some(PlaybackError::Initialization);
             snapshot.worker_running = false;
             return;
@@ -845,7 +860,7 @@ impl Worker {
         worker.pipeline = None;
         worker.source = None;
         let mut snapshot = worker.shared.snapshot();
-        snapshot.state = PlaybackState::Stopped;
+        snapshot.confirm_state(PlaybackState::Stopped);
         snapshot.source_kind = PlaybackSourceKind::None;
         snapshot.source_expired = false;
         snapshot.seekable = false;
@@ -872,7 +887,7 @@ impl Worker {
                         snapshot.generation += 1;
                         snapshot.source_revision = snapshot.source_revision.saturating_add(1);
                         snapshot.playing_time = Duration::ZERO;
-                        snapshot.state = PlaybackState::Loading;
+                        snapshot.confirm_state(PlaybackState::Loading);
                         snapshot.source_kind = PlaybackSourceKind::None;
                         snapshot.source_expired = false;
                         snapshot.position = None;
@@ -941,7 +956,7 @@ impl Worker {
                         self.source = None;
                     }
                     let mut snapshot = self.shared.snapshot();
-                    snapshot.state = PlaybackState::Stopped;
+                    snapshot.confirm_state(PlaybackState::Stopped);
                     snapshot.source_kind = PlaybackSourceKind::None;
                     snapshot.source_expired = false;
                     snapshot.position = Some(Duration::ZERO);
@@ -1286,7 +1301,7 @@ impl Worker {
                 self.source = None;
             }
             let mut snapshot = self.shared.snapshot();
-            snapshot.state = PlaybackState::Ended;
+            snapshot.confirm_state(PlaybackState::Ended);
             snapshot.source_kind = PlaybackSourceKind::None;
             snapshot.source_expired = false;
             snapshot.position = snapshot.duration;
@@ -1326,7 +1341,7 @@ impl Worker {
             .map(|value| Duration::from_nanos(value.nseconds()));
         let mut snapshot = self.shared.snapshot();
         if let Some(state) = completed_state {
-            snapshot.state = state;
+            snapshot.confirm_state(state);
         }
         snapshot.seekable = seekable;
         snapshot.position = position.or(snapshot.position);
@@ -1365,13 +1380,13 @@ impl Worker {
                     }
                 }
                 Ok(()) => {
-                    self.shared.snapshot().state = PlaybackState::Paused;
+                    self.shared.snapshot().confirm_state(PlaybackState::Paused);
                 }
                 Err(error) => {
                     // Never silently start from zero when the retained position
                     // cannot be restored. The next explicit Play is deliberate.
                     let mut snapshot = self.shared.snapshot();
-                    snapshot.state = PlaybackState::Paused;
+                    snapshot.confirm_state(PlaybackState::Paused);
                     snapshot.last_error = Some(error);
                 }
             }
@@ -1451,7 +1466,7 @@ impl Worker {
             self.source = None;
         }
         let mut snapshot = self.shared.snapshot();
-        snapshot.state = PlaybackState::Error;
+        snapshot.confirm_state(PlaybackState::Error);
         snapshot.source_kind = PlaybackSourceKind::None;
         snapshot.last_error = Some(error);
         snapshot.source_expired = error == PlaybackError::SourceExpired;
@@ -1780,6 +1795,7 @@ mod tests {
         let controller = controller();
         let ready = prepare(&controller, &media);
         assert_eq!(ready.playing_time, Duration::ZERO);
+        assert_eq!(ready.paused_since, None);
         thread::sleep(Duration::from_millis(60));
         assert_eq!(controller.snapshot().playing_time, Duration::ZERO);
         controller.play().unwrap();
@@ -1794,8 +1810,10 @@ mod tests {
         })
         .unwrap();
         assert!(paused.playing_time > Duration::ZERO);
+        assert!(paused.paused_since.is_some());
         thread::sleep(Duration::from_millis(160));
         assert_eq!(controller.snapshot().playing_time, paused.playing_time);
+        assert_eq!(controller.snapshot().paused_since, paused.paused_since);
         controller.seek(Duration::from_millis(2650)).unwrap();
         let sought = wait_for(&controller, |snapshot| {
             snapshot.seek_serial > paused.seek_serial
@@ -1805,12 +1823,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sought.playing_time, paused.playing_time);
+        assert_eq!(sought.paused_since, paused.paused_since);
         controller.resume().unwrap();
         let ended = wait_for(&controller, |snapshot| {
             snapshot.state == PlaybackState::Ended
         })
         .unwrap();
         assert!(ended.playing_time > paused.playing_time);
+        assert_eq!(ended.paused_since, None);
         assert!(
             ended.playing_time < Duration::from_secs(2),
             "a 2.65s seek must not be counted as listening: {:?}",

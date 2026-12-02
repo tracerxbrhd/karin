@@ -651,14 +651,14 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     let sidebar = preferences_named(&view, "preferences-navigation");
     let cache_jump = preferences_named(&view, "preferences-category-cache");
     let discord_jump = preferences_named(&view, "preferences-category-discord");
-    let right_of_content = |content: &gtk::ScrolledWindow| {
+    let left_of_content = |content: &gtk::ScrolledWindow| {
         let sidebar = sidebar.compute_bounds(&window).unwrap();
         let content = content.compute_bounds(&window).unwrap();
-        assert!(sidebar.x() >= content.x() + content.width() - 1.0);
+        assert!(sidebar.x() + sidebar.width() <= content.x() + 1.0);
     };
     settle();
     capture(id, "preferences-seamless-medium");
-    right_of_content(&view.page.widget);
+    left_of_content(&view.page.widget);
     assert!(
         cache_jump.is_mapped() && !discord_jump.is_mapped(),
         "only current categories show in the wide rail (dialog width {}, sidebar width {}, cache mapped {}, discord mapped {})",
@@ -727,15 +727,66 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     click(&window, id, &section(&view, "general"));
     pump_until(|| view.page.widget.is_mapped() && cache_jump.is_mapped());
     let general_scroll = view.page.widget.vadjustment();
+    let cache = preferences_named(&view, "preferences-group-cache");
+    let highlight = "karin-preferences-jump-highlight";
+    let recorded_positions = Rc::new(RefCell::new(Vec::new()));
+    let record_position = general_scroll.connect_value_changed({
+        let recorded_positions = Rc::clone(&recorded_positions);
+        move |scroll| recorded_positions.borrow_mut().push(scroll.value())
+    });
+    let gtk_settings = window.settings();
+    gtk_settings.set_gtk_enable_animations(true);
     general_scroll.set_value(0.0);
+    recorded_positions.borrow_mut().clear();
     click(&window, id, &cache_jump);
     pump_until(|| {
-        general_scroll.value() > 0.0
+        cache.has_css_class(highlight)
+            && general_scroll.value() > 0.0
             && coordinates(&window, view.cache_limit.upcast_ref()).is_some()
     });
+    let final_position = general_scroll.value();
+    assert!(
+        recorded_positions
+            .borrow()
+            .iter()
+            .any(|position| { *position > 1.0 && *position < final_position - 1.0 }),
+        "animated category navigation passes through intermediate scroll positions"
+    );
     let focus = GtkWindowExt::focus(&window).unwrap();
-    let cache = preferences_named(&view, "preferences-group-cache");
     assert!(focus == cache || focus.is_ancestor(&cache));
+    pump_until(|| !cache.has_css_class(highlight));
+
+    general_scroll.set_value(0.0);
+    cache_jump
+        .clone()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until(|| general_scroll.value() > 0.0 && general_scroll.value() < final_position);
+    general_scroll.set_value(0.0);
+    settle();
+    assert_eq!(
+        general_scroll.value(),
+        0.0,
+        "external scrolling cancels the jump"
+    );
+    assert!(!cache.has_css_class(highlight));
+
+    gtk_settings.set_gtk_enable_animations(false);
+    general_scroll.set_value(0.0);
+    recorded_positions.borrow_mut().clear();
+    click(&window, id, &cache_jump);
+    pump_until(|| cache.has_css_class(highlight));
+    let final_position = general_scroll.value();
+    assert!(final_position > 0.0);
+    assert!(
+        recorded_positions
+            .borrow()
+            .iter()
+            .all(|position| (*position - final_position).abs() < 1.01),
+        "reduced motion goes straight to the category"
+    );
+    general_scroll.disconnect(record_position);
     // Exercise the real native Scale with keyboard input, not only set_value.
     assert!(view.cache_limit.grab_focus());
     input(&["key", "End"]);
@@ -1080,8 +1131,8 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     capture(id, "preferences-personalization-narrow");
     window.set_default_size(1200, 960);
     pump_until(|| window.width() >= 1160 && window.height() >= 920);
-    right_of_content(&view.personalization.page.widget);
-    let motion = preferences_named(&view, "preferences-background-reactive");
+    left_of_content(&view.personalization.page.widget);
+    let wave_button = preferences_named(&view, "preferences-visualization-wave");
     let player_jump = preferences_named(&view, "preferences-category-now-playing");
     view.personalization
         .page
@@ -1089,39 +1140,34 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         .vadjustment()
         .set_value(0.0);
     click(&window, id, &player_jump);
-    pump_until(|| coordinates(&window, &motion).is_some());
-    assert!(motion.is_mapped());
-    use crate::settings::NowPlayingMotion::{AudioReactive, Static};
-    let static_motion = preferences_named(&view, "preferences-background-static");
-    let prior = snapshot.borrow().values.personalization.now_playing_motion;
-    let (pick, restore, motion_choice) = if prior == AudioReactive {
-        (&static_motion, &motion, Static)
-    } else {
-        (&motion, &static_motion, AudioReactive)
-    };
-    let before_motion = changes.borrow().len();
-    click(&window, id, pick);
-    pump_until(|| changes.borrow().len() == before_motion + 1);
-    assert_eq!(
-        changes
-            .borrow()
-            .last()
-            .unwrap()
-            .personalization
-            .now_playing_motion,
-        motion_choice
-    );
-    click(&window, id, restore);
-    pump_until(|| changes.borrow().len() == before_motion + 2);
-    assert_eq!(
-        changes
-            .borrow()
-            .last()
-            .unwrap()
-            .personalization
-            .now_playing_motion,
-        prior
-    );
+    pump_until(|| coordinates(&window, &wave_button).is_some());
+    assert!(wave_button.is_mapped());
+    use crate::settings::NowPlayingVisualization::{Off, Spectrum, Wave};
+    let before_choice = changes.borrow().len();
+    let prior = snapshot.borrow().values.personalization;
+    for (index, (choice, widget)) in [
+        (
+            Off,
+            preferences_named(&view, "preferences-visualization-off"),
+        ),
+        (Wave, wave_button),
+        (
+            Spectrum,
+            preferences_named(&view, "preferences-visualization-spectrum"),
+        ),
+    ]
+    .iter()
+    .cycle()
+    .skip(prior.now_playing_visualization as usize + 1)
+    .take(3)
+    .enumerate()
+    {
+        click(&window, id, widget);
+        pump_until(|| changes.borrow().len() == before_choice + index + 1);
+        let value = changes.borrow().last().unwrap().personalization;
+        assert_eq!(value.now_playing_visualization, *choice);
+        assert_eq!(value.now_playing_background, prior.now_playing_background);
+    }
     let design_changes = changes.borrow().len();
     capture(id, "preferences-personalization");
     assert!(!view.personalization.color_row.is_visible());
@@ -1230,7 +1276,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     assert!(right.grab_focus());
     pump_until(|| coordinates(&window, right.upcast_ref()).is_some());
     capture(id, "preferences-navigation-previews-compact");
-    right_of_content(&view.personalization.page.widget);
+    left_of_content(&view.personalization.page.widget);
     assert!(!player_jump.is_mapped());
     let compact = preferences_named(&view, "preferences-categories-personalization");
     assert!(compact.is_mapped());
@@ -1238,7 +1284,16 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     let compact_jump = preferences_named(&view, "preferences-compact-category-now-playing");
     pump_until(|| compact_jump.is_mapped());
     click(&window, id, &compact_jump);
-    pump_until(|| !compact_jump.is_mapped() && coordinates(&window, &motion).is_some());
+    let now_playing_group = preferences_named(&view, "preferences-group-now-playing");
+    pump_until(|| {
+        !compact_jump.is_mapped()
+            && now_playing_group.has_css_class(highlight)
+            && coordinates(
+                &window,
+                view.personalization.background.button(0).upcast_ref(),
+            )
+            .is_some()
+    });
     assert_eq!(changes.borrow().len(), before_navigation + 2);
 
     click(&window, id, &section(&view, "general"));

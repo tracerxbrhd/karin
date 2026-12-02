@@ -155,8 +155,10 @@ LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
-The experimental right-hand settings navigation expands the current section's
-categories as shortcuts to its groups. Appearance and layout choices are
+The left-hand settings navigation expands the current section's categories.
+A category shortcut scrolls to its group and highlights it briefly. Reduced
+Motion makes the scroll immediate ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Appearance and layout choices are
 visible as soon as their preferences page opens. Simplified previews show the
 affected elements, and a visible selection mark follows the saved choice.
 The Integrations page owns the Discord toggle and connection status.
@@ -169,15 +171,17 @@ Adaptive accent and Now Playing share the decoded current cover. A bounded
 in-memory palette cache keys results to the artwork loader's epoch, and the
 owner admits only results for the current playback occurrence. Scoped CSS
 changes the accent on music controls. Native dialogs and semantic colors keep
-their Libadwaita treatment. Background style and motion are separate
-preferences. Static is the default. The opt-in audio mode follows the decoded
-track's energy and frequency balance through the existing playback worker.
-Now Playing reads a bounded numeric sample from that worker and repaints just
-the GSK backdrop up to 20 times per second when its geometry changes. Analysis
-is requested while the animated cover background is visible and playing, and
-stops on pause, unmap, and window minimization. A missing sample settles toward
-the static background. High Contrast restores native surfaces and accents.
-Reduced Motion applies the palette immediately.
+their Libadwaita treatment. Now Playing rasterizes album-derived gradients off
+the GTK thread and dithers color before 8-bit quantization to reduce banding.
+A cached GSK node keeps the texture across audio frames. While the latest
+texture is prepared, smooth GTK gradients cover the view. The independent
+visualizer is off by default. Wave and Spectrum use the decoded track's energy
+and three frequency envelopes from the existing playback worker. Migration
+maps the former audio-reactive background selection to Wave. The effects can
+run over the system background or a cover-derived background. Analysis is
+requested while the visualizer is mapped and audible, and stops on pause,
+mute, unmap, and window minimization. Reduced Motion and High Contrast
+disable the visualizer.
 
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
@@ -280,11 +284,16 @@ process. It retires the current IPC session and suppresses updates until the
 toggle is switched off or Karin exits. Switching it off resumes Discord only
 when the saved integration preference is enabled. Playback, MPRIS and Music
 service events use their normal paths.
-The local IPC worker sends track, transport and seek events without periodic
-position updates. The title links to the public album-track page. Collection
-selectors that include an album suffix must match the track's catalog album
-metadata. The artist and distinct album share one line, and the cover uses an
-eligible public image URL.
+While enabled and visible, Karin sends `Idling` without track metadata at
+startup and after playback stops. A paused track remains visible for up to
+five minutes measured from the confirmed pause. The IPC worker replaces that
+activity at the deadline even without another playback event. Resuming sends
+track activity immediately ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+The worker sends track, transport and seek events
+without periodic position updates. The title links to the public album-track
+page. Collection selectors with an album suffix must match the track's
+catalog album metadata. The artist and distinct album share one line, and the
+cover uses an eligible public image URL.
 Flatpak grants read-only access to `xdg-run/discord-ipc-0` and
 `xdg-run/app/com.discordapp.Discord`.
 When the native Discord socket is missing or stale, the worker uses a short-lived

@@ -35,7 +35,7 @@ pub(super) struct PersonalizationPage {
     info: PreviewChoice,
     footer: PreviewChoice,
     density: PreviewChoice,
-    motion_choices: [(gtk::ToggleButton, crate::settings::NowPlayingMotion); 2],
+    visualization_choices: [(gtk::ToggleButton, crate::settings::NowPlayingVisualization); 3],
     pub(super) background: PreviewChoice,
     now_playing: PreviewChoice,
     preview_context: Rc<Cell<Personalization>>,
@@ -46,7 +46,7 @@ impl PersonalizationPage {
     pub(super) fn new(state: &Rc<State>, styles: &adw::PreferencesGroup) -> Self {
         use crate::settings::{
             Appearance, InfoPanelPosition, InterfaceDensity, NavigationPosition,
-            NowPlayingBackground, NowPlayingMotion, PlayerBarLayout,
+            NowPlayingBackground, NowPlayingVisualization, PlayerBarLayout,
         };
 
         let mut page = Page::new("personalization", "Персонализация", "karin-sun-symbolic");
@@ -208,36 +208,6 @@ impl PersonalizationPage {
         );
 
         let player = group(&mut page, "now-playing", "Сейчас играет");
-        let motion = adw::ActionRow::builder()
-            .title("Движение фона")
-            .subtitle("Для фонов по обложке")
-            .build();
-        motion.set_widget_name("preferences-now-playing-motion");
-        let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        modes.set_valign(gtk::Align::Center);
-        modes.add_css_class("linked");
-        let motion_choices = [
-            ("Статично", NowPlayingMotion::Static),
-            ("По звуку", NowPlayingMotion::AudioReactive),
-        ]
-        .map(|(label, value)| {
-            let button = gtk::ToggleButton::with_label(label);
-            button.set_widget_name(match value {
-                NowPlayingMotion::Static => "preferences-background-static",
-                NowPlayingMotion::AudioReactive => "preferences-background-reactive",
-            });
-            let state = Rc::clone(state);
-            button.connect_toggled(move |button| {
-                if button.is_active() {
-                    state.change(|values| values.personalization.now_playing_motion = value);
-                }
-            });
-            modes.append(&button);
-            (button, value)
-        });
-        motion_choices[1].0.set_group(Some(&motion_choices[0].0));
-        motion.add_suffix(&modes);
-        player.add(&motion);
         let background = preview_choice(
             state,
             &preview_context,
@@ -252,6 +222,51 @@ impl PersonalizationPage {
             Preview::Background,
             |values, selected| values.personalization.now_playing_background = selected,
         );
+        let visualization = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        visualization.set_widget_name("preferences-now-playing-visualization");
+        visualization.add_css_class("karin-preference-choice");
+        let title = gtk::Label::builder()
+            .label("Визуализация звука")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["heading"])
+            .build();
+        visualization.append(&title);
+        let modes = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(1)
+            .max_children_per_line(3)
+            .column_spacing(6)
+            .row_spacing(6)
+            .build();
+        let visualization_choices = [
+            ("off", "Выключена", NowPlayingVisualization::Off),
+            ("wave", "Световая волна", NowPlayingVisualization::Wave),
+            ("spectrum", "Спектр", NowPlayingVisualization::Spectrum),
+        ]
+        .map(|(name, label, value)| {
+            let button = gtk::ToggleButton::with_label(label);
+            button.set_widget_name(&format!("preferences-visualization-{name}"));
+            button.add_css_class("karin-preference-option");
+            let state = Rc::clone(state);
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    state.change(|values| values.personalization.now_playing_visualization = value);
+                }
+            });
+            let item = gtk::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&button)
+                .build();
+            modes.append(&item);
+            (button, value)
+        });
+        for (button, _) in &visualization_choices[1..] {
+            button.set_group(Some(&visualization_choices[0].0));
+        }
+        visualization.append(&modes);
+        player.add(&visualization);
         let now_playing = preview_choice(
             state,
             &preview_context,
@@ -287,7 +302,7 @@ impl PersonalizationPage {
             info,
             footer,
             density,
-            motion_choices,
+            visualization_choices,
             background,
             now_playing,
             preview_context,
@@ -298,9 +313,9 @@ impl PersonalizationPage {
     pub(super) fn render(&self, values: &Preferences, ready: bool) {
         let design = values.personalization;
         let preview_changed = self.preview_context.replace(design) != design;
-        for (button, mode) in &self.motion_choices {
+        for (button, mode) in &self.visualization_choices {
             button.set_sensitive(ready);
-            if design.now_playing_motion == *mode {
+            if design.now_playing_visualization == *mode {
                 button.set_active(true);
             }
         }

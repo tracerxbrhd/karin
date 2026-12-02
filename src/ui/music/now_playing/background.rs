@@ -7,48 +7,21 @@ use std::{
 };
 
 use adw::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
+use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
 
 use crate::{
     artwork::ArtworkPalette,
-    playback::{AudioVisualization, AudioVisualizationSample},
-    settings::{AccentColor, NowPlayingBackground, NowPlayingMotion},
+    playback::AudioVisualization,
+    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization},
 };
 
-const TRANSITION_MS: u32 = 420;
+mod gradient;
+mod visualization;
+
+use gradient::Field;
+use visualization::Motion;
+
 const MOTION_INTERVAL: Duration = Duration::from_millis(50);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct AudioMotion {
-    bass: f32,
-    air: f32,
-    energy: f32,
-}
-
-impl AudioMotion {
-    fn follow(self, sample: Option<AudioVisualizationSample>) -> Self {
-        let target = sample.map_or(Self::default(), |sample| Self {
-            bass: sample.bass,
-            air: sample.mid * 0.4 + sample.treble * 0.6,
-            energy: sample.energy,
-        });
-        Self {
-            bass: follow_energy(self.bass, target.bass),
-            air: follow_energy(self.air, target.air),
-            energy: follow_energy(self.energy, target.energy),
-        }
-    }
-}
-
-fn follow_energy(current: f32, target: f32) -> f32 {
-    let delta = target - current;
-    if delta.abs() < 0.008 {
-        target
-    } else {
-        // A faster attack follows accents. The gentler release avoids flicker.
-        current + delta * if delta > 0.0 { 0.64 } else { 0.26 }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Tint {
@@ -64,20 +37,6 @@ impl Tint {
         let color = color
             .channels()
             .map(|channel| base + f32::from(channel) / 255.0 * strength);
-        Self { color, opacity }
-    }
-
-    fn between(self, next: Self, t: f32) -> Self {
-        let previous = self.opacity * (1.0 - t);
-        let following = next.opacity * t;
-        let opacity = previous + following;
-        let color = if opacity > 0.0 {
-            std::array::from_fn(|i| {
-                (self.color[i] * previous + next.color[i] * following) / opacity
-            })
-        } else {
-            [0.0; 3]
-        };
         Self { color, opacity }
     }
 
@@ -117,15 +76,6 @@ impl Paint {
             },
         }
     }
-
-    fn between(self, next: Self, t: f32) -> Self {
-        Self {
-            wash: self.wash.between(next.wash, t),
-            cover: self.cover.between(next.cover, t),
-            opposite: self.opposite.between(next.opposite, t),
-            lower: self.lower.between(next.lower, t),
-        }
-    }
 }
 
 struct AppearanceSignals {
@@ -150,18 +100,19 @@ mod imp {
     #[derive(Default)]
     pub struct Backdrop {
         pub(super) mode: Cell<NowPlayingBackground>,
-        pub(super) motion: Cell<NowPlayingMotion>,
+        pub(super) visualization: Cell<NowPlayingVisualization>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
         pub(super) paint: Cell<Paint>,
-        pub(super) target: Cell<Paint>,
-        pub(super) animation: RefCell<Option<adw::TimedAnimation>>,
+        pub(super) field: RefCell<Option<(Field, gsk::RenderNode)>>,
+        pub(super) desired_field: Cell<Option<Field>>,
+        pub(super) preparing_field: Cell<bool>,
         pub(super) signals: RefCell<Option<AppearanceSignals>>,
         pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
         pub(super) playing: Cell<bool>,
         pub(super) audio: RefCell<Option<AudioVisualization>>,
         pub(super) audio_timer: RefCell<Option<glib::SourceId>>,
-        pub(super) audio_motion: Cell<AudioMotion>,
+        pub(super) audio_motion: Cell<Motion>,
     }
 
     #[glib::object_subclass]
@@ -173,7 +124,6 @@ mod imp {
 
     impl ObjectImpl for Backdrop {
         fn dispose(&self) {
-            self.obj().stop_transition();
             self.obj().unwatch_window();
             if let Some(signals) = self.signals.take() {
                 signals.disconnect();
@@ -188,7 +138,6 @@ mod imp {
         }
 
         fn unroot(&self) {
-            self.obj().stop_transition();
             self.obj().unwatch_window();
             if let Some(signals) = self.signals.take() {
                 signals.disconnect();
@@ -199,41 +148,16 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             self.obj().watch_window();
-            self.obj().refresh(false);
+            self.obj().refresh();
         }
 
         fn unmap(&self) {
-            self.obj().stop_transition();
             self.obj().unwatch_window();
             self.parent_unmap();
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let paint = self.paint.get();
-            if paint != Paint::default() {
-                let obj = self.obj();
-                let width = obj.width() as f32;
-                let height = obj.height() as f32;
-                if width > 0.0 && height > 0.0 {
-                    let artwork = self.artwork.upgrade().filter(|artwork| artwork.is_mapped());
-                    let cover = artwork
-                        .and_then(|artwork| artwork.compute_bounds(&*obj))
-                        .map_or([width * 0.44, height * 0.43], |bounds| {
-                            [
-                                (bounds.x() + bounds.width() * 0.5).clamp(0.0, width),
-                                (bounds.y() + bounds.height() * 0.5).clamp(0.0, height),
-                            ]
-                        });
-                    snapshot_backdrop(
-                        snapshot,
-                        paint,
-                        width,
-                        height,
-                        cover,
-                        self.audio_motion.get(),
-                    );
-                }
-            }
+            self.obj().snapshot_layers(snapshot);
         }
     }
 }
@@ -257,18 +181,22 @@ impl Backdrop {
         self.imp().artwork.set(Some(artwork.as_ref()));
     }
 
-    pub(super) fn set_mode(&self, mode: NowPlayingBackground, motion: NowPlayingMotion) {
+    pub(super) fn set_mode(
+        &self,
+        mode: NowPlayingBackground,
+        visualization: NowPlayingVisualization,
+    ) {
         let state = self.imp();
         let changed_mode = state.mode.replace(mode) != mode;
-        let changed_motion = state.motion.replace(motion) != motion;
-        if changed_mode || changed_motion {
-            self.refresh(!changed_motion);
+        let changed_visualization = state.visualization.replace(visualization) != visualization;
+        if changed_mode || changed_visualization {
+            self.refresh();
         }
     }
 
     pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
         if self.imp().palette.replace(palette) != palette {
-            self.refresh(true);
+            self.refresh();
         }
     }
 
@@ -277,7 +205,6 @@ impl Backdrop {
         if state.audio.borrow().as_ref() != source.as_ref() {
             self.stop_audio_motion();
             state.audio.replace(source);
-            self.set_audio_motion(AudioMotion::default());
         }
         state.playing.set(playing);
         self.sync_audio_motion();
@@ -285,18 +212,33 @@ impl Backdrop {
 
     #[cfg(test)]
     pub(in crate::ui::music) fn audio_motion_is_neutral(&self) -> bool {
-        self.imp().audio_motion.get() == AudioMotion::default()
+        self.imp().audio_motion.get() == Motion::default()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui::music) fn static_background_for_test(&self) -> Option<gsk::RenderNode> {
+        let state = self.imp();
+        state
+            .field
+            .borrow()
+            .as_ref()
+            .and_then(|(key, node)| (state.desired_field.get() == Some(*key)).then(|| node.clone()))
     }
 
     pub(super) fn position_changed(&self) {
-        if self.is_mapped() && self.imp().paint.get() != Paint::default() {
+        let state = self.imp();
+        if self.is_mapped()
+            && (state.paint.get() != Paint::default()
+                || state.visualization.get() != NowPlayingVisualization::Off)
+        {
             self.queue_draw();
         }
     }
 
     pub(super) fn needs_palette(&self) -> bool {
         self.is_mapped()
-            && self.imp().mode.get() != NowPlayingBackground::System
+            && (self.imp().mode.get() != NowPlayingBackground::System
+                || self.imp().visualization.get() != NowPlayingVisualization::Off)
             && !self.style_manager().is_high_contrast()
     }
 
@@ -311,7 +253,7 @@ impl Backdrop {
             let weak = self.downgrade();
             move |_| {
                 if let Some(view) = weak.upgrade() {
-                    view.refresh(false);
+                    view.refresh();
                 }
             }
         });
@@ -319,7 +261,7 @@ impl Backdrop {
             let weak = self.downgrade();
             move |_| {
                 if let Some(view) = weak.upgrade() {
-                    view.refresh(false);
+                    view.refresh();
                 }
             }
         });
@@ -327,7 +269,7 @@ impl Backdrop {
             let weak = self.downgrade();
             move |_| {
                 if let Some(view) = weak.upgrade() {
-                    view.refresh(false);
+                    view.refresh();
                 }
             }
         });
@@ -355,7 +297,7 @@ impl Backdrop {
             if was_minimized.replace(minimized) != minimized
                 && let Some(view) = weak.upgrade()
             {
-                view.refresh(false);
+                view.refresh();
             }
         });
         self.imp().toplevel.replace(Some((window, handler)));
@@ -363,14 +305,14 @@ impl Backdrop {
 
     fn unwatch_window(&self) {
         self.stop_audio_motion();
+        self.imp().desired_field.set(None);
         if let Some((window, handler)) = self.imp().toplevel.take() {
             window.disconnect(handler);
         }
     }
 
     fn can_animate(&self) -> bool {
-        self.imp().motion.get() == NowPlayingMotion::AudioReactive
-            && self.is_mapped()
+        self.is_mapped()
             && self.settings().is_gtk_enable_animations()
             && !self.style_manager().is_high_contrast()
             && !self
@@ -384,8 +326,7 @@ impl Backdrop {
     fn sync_audio_motion(&self) {
         let state = self.imp();
         if !state.playing.get()
-            || state.mode.get() == NowPlayingBackground::System
-            || state.paint.get() == Paint::default()
+            || state.visualization.get() == NowPlayingVisualization::Off
             || !self.can_animate()
         {
             self.stop_audio_motion();
@@ -417,71 +358,177 @@ impl Backdrop {
                 audio.set_enabled(false);
             }
         }
+        self.set_audio_motion(Motion::default());
     }
 
-    fn set_audio_motion(&self, motion: AudioMotion) {
+    fn set_audio_motion(&self, motion: Motion) {
         if self.imp().audio_motion.replace(motion) != motion && self.is_mapped() {
             self.queue_draw();
         }
     }
 
-    fn stop_transition(&self) {
-        if let Some(animation) = self.imp().animation.take() {
-            animation.pause();
-        }
-    }
-
-    fn refresh(&self, animate: bool) {
+    fn refresh(&self) {
         let state = self.imp();
         let manager = self.style_manager();
-        let contrast = manager.is_high_contrast();
         let next = state
             .palette
             .get()
-            .filter(|_| !contrast)
+            .filter(|_| !manager.is_high_contrast())
             .map_or_else(Paint::default, |palette| {
                 Paint::from_colors(state.mode.get(), palette.colors(), manager.is_dark())
             });
-
-        // The next map draws retained colors directly. No frame source is
-        // installed for an unmapped background, even if the track changes.
-        let permitted = self.can_animate();
-        if !permitted || next == Paint::default() {
-            self.set_audio_motion(AudioMotion::default());
+        if next == Paint::default() {
+            state.desired_field.set(None);
+            state.field.take();
         }
-        if !animate || !permitted {
-            state.target.set(next);
-            self.stop_transition();
-            self.set_paint(next);
-            self.sync_audio_motion();
-            return;
-        }
+        self.set_paint(next);
         self.sync_audio_motion();
-        if state.target.replace(next) == next {
+        if self.is_mapped() {
+            self.queue_draw();
+        }
+    }
+
+    fn snapshot_layers(&self, snapshot: &gtk::Snapshot) {
+        let state = self.imp();
+        let (width, height) = (self.width(), self.height());
+        if width <= 0 || height <= 0 {
             return;
         }
-        self.stop_transition();
-        let previous = state.paint.get();
-        if previous == next {
+        let bounds = graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let artwork = state
+            .artwork
+            .upgrade()
+            .filter(|artwork| artwork.is_mapped());
+        let artwork = artwork
+            .and_then(|artwork| artwork.compute_bounds(self))
+            .unwrap_or_else(|| {
+                let side = (bounds.width().min(bounds.height()) * 0.49).min(270.0);
+                graphene::Rect::new(
+                    (bounds.width() - side) * 0.5,
+                    bounds.height() * 0.43 - side * 0.5,
+                    side,
+                    side,
+                )
+            });
+        let dark = self.style_manager().is_dark();
+        let paint = state.paint.get();
+        let motion = state.audio_motion.get();
+        if paint != Paint::default() {
+            let (base, accent) = self.native_colors(dark);
+            let field = Field {
+                paint,
+                width,
+                height,
+                scale: self.scale_factor(),
+                cover: [
+                    (artwork.x() + artwork.width() / 2.0)
+                        .round()
+                        .clamp(0.0, bounds.width())
+                        / bounds.width(),
+                    (artwork.y() + artwork.height() / 2.0)
+                        .round()
+                        .clamp(0.0, bounds.height())
+                        / bounds.height(),
+                ],
+                base,
+                accent,
+            };
+            state.desired_field.set(Some(field));
+            if let Some((_, node)) = state
+                .field
+                .borrow()
+                .as_ref()
+                .filter(|(key, _)| *key == field)
+            {
+                snapshot.append_node(node);
+            } else {
+                snapshot_gradient(snapshot, field, &bounds);
+                self.prepare_field();
+            }
+        }
+        if motion != Motion::default() {
+            let colors = state.palette.get().map_or_else(
+                || [self.native_colors(dark).1; 3],
+                |palette| {
+                    palette
+                        .colors()
+                        .map(|color| color.channels().map(|byte| f32::from(byte) / 255.0))
+                },
+            );
+            let colors = colors.map(|color| {
+                let (base, contrast) = if dark { (0.36, 0.61) } else { (0.06, 0.57) };
+                let [r, g, b] = color.map(|channel| base + contrast * channel);
+                gdk::RGBA::new(r, g, b, 1.0)
+            });
+            motion.snapshot(
+                snapshot,
+                state.visualization.get(),
+                &bounds,
+                &artwork,
+                colors,
+            );
+        }
+    }
+
+    // Named GTK colors mirror the CSS fallback and cover Libadwaita 1.5.
+    #[allow(deprecated)]
+    fn native_colors(&self, dark: bool) -> ([f32; 3], [f32; 3]) {
+        let context = self.style_context();
+        let color = |name, fallback| {
+            context
+                .lookup_color(name)
+                .map_or(fallback, |color| [color.red(), color.green(), color.blue()])
+        };
+        (
+            color("window_bg_color", if dark { [0.14; 3] } else { [0.97; 3] }),
+            color("accent_bg_color", [0.21, 0.52, 0.89]),
+        )
+    }
+
+    fn prepare_field(&self) {
+        let state = self.imp();
+        let Some(field) = state.desired_field.get() else {
+            return;
+        };
+        if state.preparing_field.get()
+            || state
+                .field
+                .borrow()
+                .as_ref()
+                .is_some_and(|(key, _)| *key == field)
+        {
             return;
         }
+        state.preparing_field.set(true);
         let weak = self.downgrade();
-        let target = adw::CallbackAnimationTarget::new(move |progress| {
-            if let Some(view) = weak.upgrade() {
-                view.set_paint(previous.between(next, progress as f32));
+        glib::MainContext::default().spawn_local(async move {
+            let prepared = gio::spawn_blocking(move || field.raster()).await;
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            let state = view.imp();
+            state.preparing_field.set(false);
+            if state.desired_field.get() == Some(field) && view.is_mapped() {
+                let Ok(raster) = prepared else {
+                    return;
+                };
+                let texture = gdk::MemoryTexture::new(
+                    raster.width,
+                    raster.height,
+                    gdk::MemoryFormat::R8g8b8a8,
+                    &glib::Bytes::from_owned(raster.rgba),
+                    raster.width as usize * 4,
+                );
+                // The node and its pixels are reused on every audio frame.
+                let bounds = graphene::Rect::new(0.0, 0.0, field.width as f32, field.height as f32);
+                let node = gsk::TextureNode::new(&texture, &bounds);
+                state.field.replace(Some((field, node.upcast())));
+                view.queue_draw();
+            } else {
+                // A resize or palette change keeps only the newest request.
+                view.prepare_field();
             }
         });
-        let animation = adw::TimedAnimation::new(self, 0.0, 1.0, TRANSITION_MS, target);
-        animation.set_easing(adw::Easing::EaseInOutCubic);
-        let weak = self.downgrade();
-        animation.connect_done(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.imp().animation.take();
-                view.set_paint(next);
-            }
-        });
-        state.animation.replace(Some(animation.clone()));
-        animation.play();
     }
 
     fn set_paint(&self, paint: Paint) {
@@ -490,73 +537,50 @@ impl Backdrop {
             return;
         }
         let has_artwork_colors = paint != Paint::default();
-        if has_artwork_colors != (previous != Paint::default()) {
-            if let Some(layers) = self.parent() {
-                let class = "music-now-playing-artwork-background";
-                if has_artwork_colors {
-                    layers.add_css_class(class);
-                } else {
-                    layers.remove_css_class(class);
-                }
+        if has_artwork_colors != (previous != Paint::default())
+            && let Some(layers) = self.parent()
+        {
+            let class = "music-now-playing-artwork-background";
+            if has_artwork_colors {
+                layers.add_css_class(class);
+            } else {
+                layers.remove_css_class(class);
             }
-            self.sync_audio_motion();
-        }
-        if self.is_mapped() {
-            self.queue_draw();
         }
     }
 }
 
-fn snapshot_backdrop(
-    snapshot: &gtk::Snapshot,
-    paint: Paint,
-    width: f32,
-    height: f32,
-    cover: [f32; 2],
-    motion: AudioMotion,
-) {
-    let x = width * (motion.bass * 0.17 - motion.air * 0.09);
-    let y = height * (motion.air * 0.10 - motion.energy * 0.09);
-    let zoom = 1.0 + motion.energy * 0.12;
-    let bounds = graphene::Rect::new(0.0, 0.0, width, height);
-    if paint.wash.opacity > 0.0 {
+fn snapshot_gradient(snapshot: &gtk::Snapshot, field: Field, bounds: &graphene::Rect) {
+    let (width, height) = (bounds.width(), bounds.height());
+    let stops = |tint: Tint| {
+        std::array::from_fn::<_, 9, _>(|index| {
+            let offset = index as f32 / 8.0;
+            tint.stop(offset, gradient::falloff(offset))
+        })
+    };
+    if field.paint.wash.opacity > 0.0 {
         snapshot.append_linear_gradient(
-            &bounds,
-            &graphene::Point::new(width * 0.27 + x, y),
-            &graphene::Point::new(width * 0.63 - x * 0.5, height * 0.96 + y),
-            &[
-                paint.wash.stop(0.0, 1.0),
-                paint.wash.stop(0.54, 0.43),
-                paint.wash.stop(1.0, 0.0),
-            ],
+            bounds,
+            &graphene::Point::new(width * 0.27, 0.0),
+            &graphene::Point::new(width * 0.63, height * 0.96),
+            &stops(field.paint.wash),
         );
     }
-    for (tint, center, radii) in [
-        (paint.cover, [cover[0] + x, cover[1] + y], [0.46, 0.57]),
-        (
-            paint.opposite,
-            [width * 0.91 - x, height * 0.27 - y],
-            [0.63, 0.65],
-        ),
-        (
-            paint.lower,
-            [width * 0.61 + x * 0.6, height * 0.96 - y],
-            [0.62, 0.50],
-        ),
-    ] {
+    let radials = [field.paint.cover, field.paint.opposite, field.paint.lower];
+    for ((tint, [x, y]), [rx, ry]) in radials
+        .into_iter()
+        .zip(gradient::centers(field.cover))
+        .zip(gradient::radii())
+    {
         if tint.opacity > 0.0 {
             snapshot.append_radial_gradient(
-                &bounds,
-                &graphene::Point::new(center[0], center[1]),
-                width * radii[0] * zoom,
-                height * radii[1] * zoom,
+                bounds,
+                &graphene::Point::new(width * x, height * y),
+                width * rx,
+                height * ry,
                 0.0,
                 1.0,
-                &[
-                    tint.stop(0.0, 1.0),
-                    tint.stop(0.50, 0.32),
-                    tint.stop(1.0, 0.0),
-                ],
+                &stops(tint),
             );
         }
     }
@@ -571,28 +595,6 @@ mod tests {
         AccentColor::new(21, 96, 210),
         AccentColor::new(251, 171, 29),
     ];
-
-    #[test]
-    fn music_motion_responds_to_bands_and_settles_without_audio() {
-        let neutral = AudioMotion::default();
-        let bass = neutral.follow(Some(AudioVisualizationSample {
-            bass: 1.0,
-            mid: 0.0,
-            treble: 0.0,
-            energy: 0.5,
-        }));
-        let treble = neutral.follow(Some(AudioVisualizationSample {
-            bass: 0.0,
-            mid: 0.0,
-            treble: 1.0,
-            energy: 0.5,
-        }));
-        assert!(bass.bass > 0.6 && bass.air == 0.0);
-        assert!(treble.air > 0.3 && treble.bass == 0.0);
-        assert_eq!(bass.energy, treble.energy);
-        assert!(bass.follow(None).bass < bass.bass);
-        assert_eq!((0..32).fold(bass, |motion, _| motion.follow(None)), neutral);
-    }
 
     #[test]
     fn now_playing_background_modes_have_distinct_bounded_layers() {
@@ -615,21 +617,5 @@ mod tests {
         }
         let light = Paint::from_colors(Atmosphere, COLORS, false);
         assert!(light.cover.color.into_iter().all(|channel| channel >= 0.67));
-    }
-
-    #[test]
-    fn interrupted_tint_transitions_do_not_introduce_a_flash() {
-        let red = Tint::new(COLORS[0], 0.42, true);
-        let blue = Tint::new(COLORS[1], 0.42, true);
-        let faded = Tint::default().between(red, 0.5);
-        assert_eq!(faded.opacity, red.opacity * 0.5);
-        for (faded, red) in faded.color.into_iter().zip(red.color) {
-            assert!((faded - red).abs() < f32::EPSILON);
-        }
-        let restarted = faded.between(blue, 0.0);
-        for (previous, repeated) in faded.color.into_iter().zip(restarted.color) {
-            assert!((previous - repeated).abs() < f32::EPSILON);
-        }
-        assert_eq!(restarted.opacity, faded.opacity);
     }
 }

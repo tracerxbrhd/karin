@@ -357,7 +357,7 @@ window.karin-mini-popup {
 
 #karin-preferences .karin-preferences-content { padding: 18px 16px 24px; }
 #karin-preferences .karin-preferences-navigation {
-    border-left: 1px solid alpha(@theme_fg_color, .13);
+    border-right: 1px solid alpha(@theme_fg_color, .13);
     background-color: alpha(@theme_fg_color, .035);
 }
 #karin-preferences .karin-preferences-navigation-content { padding: 12px 7px; }
@@ -377,6 +377,32 @@ window.karin-mini-popup {
     min-height: 30px;
     padding: 2px 8px;
     border-radius: 7px;
+    color: alpha(@theme_fg_color, .76);
+}
+.karin-high-contrast #karin-preferences .karin-preferences-category {
+    color: @theme_fg_color;
+}
+#karin-preferences .karin-preferences-jump-highlight {
+    border-radius: 10px;
+    background-color: alpha(@accent_bg_color, .13);
+    box-shadow: 0 0 0 5px alpha(@accent_bg_color, .13);
+}
+#karin-preferences .karin-preferences-jump-motion {
+    animation: karin-preferences-jump-fade 670ms ease-out forwards;
+}
+@keyframes karin-preferences-jump-fade {
+    0%, 62% {
+        background-color: alpha(@accent_bg_color, .13);
+        box-shadow: 0 0 0 5px alpha(@accent_bg_color, .13);
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: 0 0 0 5px transparent;
+    }
+}
+.karin-high-contrast #karin-preferences .karin-preferences-jump-highlight {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px @theme_fg_color;
 }
 #karin-preferences .karin-preferences-quick > button {
     min-width: 34px;

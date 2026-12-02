@@ -23,6 +23,7 @@ const APPLICATION_ID: &str = "1575553368280137790";
 const DISCORD_FLATPAK: &str = "com.discordapp.Discord";
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const ACTIVITY_INTERVAL: Duration = Duration::from_secs(4);
+const PAUSED_ACTIVITY_DURATION: Duration = Duration::from_secs(5 * 60);
 // Set to Some("karin_logo") when the owner registers that Rich Presence art asset.
 const FALLBACK_IMAGE: Option<&str> = None;
 
@@ -76,7 +77,16 @@ pub(crate) enum Progress {
         position: Option<Duration>,
         duration: Option<Duration>,
     },
-    Paused,
+    Paused {
+        since: Instant,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityPhase {
+    Idle,
+    Playing,
+    PausedUntil(Instant),
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -84,7 +94,8 @@ pub(crate) struct Activity {
     #[serde(rename = "type")]
     kind: u8,
     details: String,
-    details_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details_url: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,7 +103,7 @@ pub(crate) struct Activity {
     #[serde(skip_serializing_if = "Option::is_none")]
     assets: Option<Assets>,
     #[serde(skip)]
-    paused: bool,
+    phase: ActivityPhase,
 }
 
 #[derive(PartialEq, Eq, Serialize)]
@@ -108,6 +119,27 @@ struct Assets {
 }
 
 impl Activity {
+    fn idle() -> Self {
+        Self {
+            kind: 0,
+            details: "Idling".into(),
+            details_url: None,
+            state: String::new(),
+            timestamps: None,
+            assets: FALLBACK_IMAGE.map(|image| Assets {
+                large_image: image.to_owned(),
+            }),
+            phase: ActivityPhase::Idle,
+        }
+    }
+
+    fn pause_deadline(&self) -> Option<Instant> {
+        match self.phase {
+            ActivityPhase::PausedUntil(deadline) => Some(deadline),
+            ActivityPhase::Idle | ActivityPhase::Playing => None,
+        }
+    }
+
     pub(crate) fn new(track: &Track, progress: Progress, now: SystemTime) -> Option<Self> {
         // A direct numeric track path alone says nothing about whether an
         // account-local upload belongs to the public catalog. Require its
@@ -136,7 +168,7 @@ impl Activity {
             Some(album) => format!("{artist} · {album}"),
             None => artist,
         };
-        let (paused, timestamps) = match progress {
+        let (phase, timestamps) = match progress {
             Progress::Playing { position, duration } => {
                 let timestamps = position.and_then(|position| {
                     let start = now.checked_sub(position)?.duration_since(UNIX_EPOCH).ok()?;
@@ -149,10 +181,14 @@ impl Activity {
                             .filter(|end| *end > start.as_secs()),
                     })
                 });
-                (false, timestamps)
+                (ActivityPhase::Playing, timestamps)
             }
-            Progress::Paused => (true, None),
+            Progress::Paused { since } => (
+                ActivityPhase::PausedUntil(since + PAUSED_ACTIVITY_DURATION),
+                None,
+            ),
         };
+        let paused = matches!(phase, ActivityPhase::PausedUntil(_));
         let state = match (paused, state.is_empty()) {
             (true, true) => "Пауза".into(),
             (true, false) => format!("Пауза · {state}"),
@@ -167,11 +203,11 @@ impl Activity {
         Some(Self {
             kind: 2,
             details,
-            details_url: track_link,
+            details_url: Some(track_link),
             state: field(&state),
             timestamps,
             assets,
-            paused,
+            phase,
         })
     }
 }
@@ -194,6 +230,19 @@ struct State {
     activity: Option<Arc<Activity>>,
 }
 
+impl State {
+    fn expire_paused_activity(&mut self, now: Instant) {
+        if self
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.pause_deadline())
+            .is_some_and(|deadline| deadline <= now)
+        {
+            self.activity = Some(Arc::new(Activity::idle()));
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
@@ -208,11 +257,23 @@ impl Shared {
         }
     }
 
-    fn wait(&self, session: u64, duration: Duration) {
-        let state = self.state.lock().unwrap();
-        if !state.closed && state.session == session {
-            drop(self.changed.wait_timeout(state, duration).unwrap());
+    fn wait_for_retry(&self, session: u64, retry: Instant) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || !state.enabled || state.session != session {
+            return true;
         }
+        let now = Instant::now();
+        if now >= retry {
+            return false;
+        }
+        state.expire_paused_activity(now);
+        let deadline = state
+            .activity
+            .as_ref()
+            .and_then(|activity| activity.pause_deadline())
+            .map_or(retry, |deadline| retry.min(deadline));
+        drop(self.changed.wait_timeout(state, deadline - now).unwrap());
+        true
     }
 }
 
@@ -247,7 +308,7 @@ impl Presence {
             }
             state.session = state.session.wrapping_add(1);
             state.enabled = enabled;
-            state.activity = None;
+            state.activity = enabled.then(|| Arc::new(Activity::idle()));
             state.status = if enabled {
                 Status::Waiting
             } else {
@@ -274,8 +335,19 @@ impl Presence {
 
     pub(crate) fn update(&self, activity: Option<Activity>) {
         let mut state = self.shared.state.lock().unwrap();
-        if state.enabled && state.activity.as_deref() != activity.as_ref() {
-            state.activity = activity.map(Arc::new);
+        if !state.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let activity = activity
+            .filter(|activity| {
+                activity
+                    .pause_deadline()
+                    .is_none_or(|deadline| deadline > now)
+            })
+            .unwrap_or_else(Activity::idle);
+        if state.activity.as_deref() != Some(&activity) {
+            state.activity = Some(Arc::new(activity));
             self.shared.changed.notify_one();
         }
     }
@@ -285,7 +357,7 @@ impl Presence {
         if state.enabled {
             // An account generation cannot inherit an old socket or payload.
             state.session = state.session.wrapping_add(1);
-            state.activity = None;
+            state.activity = Some(Arc::new(Activity::idle()));
             state.status = Status::Waiting;
             self.shared.changed.notify_one();
         }
@@ -404,7 +476,8 @@ fn run(shared: &Shared, sockets: &[PathBuf], refresh_native: bool) {
     let mut next_update = Instant::now();
     loop {
         let (closed, enabled, generation, activity) = {
-            let state = shared.state.lock().unwrap();
+            let mut state = shared.state.lock().unwrap();
+            state.expire_paused_activity(Instant::now());
             (
                 state.closed,
                 state.enabled,
@@ -433,9 +506,7 @@ fn run(shared: &Shared, sockets: &[PathBuf], refresh_native: bool) {
             continue;
         }
         if connection.is_none() {
-            let delay = retry.saturating_duration_since(Instant::now());
-            if !delay.is_zero() {
-                shared.wait(session, delay);
+            if shared.wait_for_retry(session, retry) {
                 continue;
             }
             match connect(sockets, shared, session, refresh_native) {
@@ -452,36 +523,39 @@ fn run(shared: &Shared, sockets: &[PathBuf], refresh_native: bool) {
             continue;
         }
         let socket = connection.as_mut().unwrap();
-        let must_clear = activity.is_none() && sent.is_some();
-        let must_pause = activity.as_ref().is_some_and(|activity| activity.paused)
-            && sent.as_ref().is_some_and(|activity| !activity.paused);
-        let result =
-            if activity != sent && (must_clear || must_pause || Instant::now() >= next_update) {
-                let current = {
-                    let state = shared.state.lock().unwrap();
-                    state.enabled
-                        && !state.closed
-                        && state.session == session
-                        && match (&state.activity, &activity) {
-                            (Some(latest), Some(observed)) => Arc::ptr_eq(latest, observed),
-                            (None, None) => true,
-                            _ => false,
-                        }
-                };
-                if !current {
-                    continue;
-                }
-                let result = socket.set_activity(activity.as_deref());
-                if result.is_ok() {
-                    sent = activity;
-                    if sent.is_some() {
-                        next_update = Instant::now() + ACTIVITY_INTERVAL;
+        let phase_changed = activity
+            .as_ref()
+            .zip(sent.as_ref())
+            .is_none_or(|(next, last)| {
+                std::mem::discriminant(&next.phase) != std::mem::discriminant(&last.phase)
+            });
+        let result = if activity != sent && (phase_changed || Instant::now() >= next_update) {
+            let current = {
+                let mut state = shared.state.lock().unwrap();
+                state.expire_paused_activity(Instant::now());
+                state.enabled
+                    && !state.closed
+                    && state.session == session
+                    && match (&state.activity, &activity) {
+                        (Some(latest), Some(observed)) => Arc::ptr_eq(latest, observed),
+                        (None, None) => true,
+                        _ => false,
                     }
-                }
-                result
-            } else {
-                socket.poll()
             };
+            if !current {
+                continue;
+            }
+            let result = socket.set_activity(activity.as_deref());
+            if result.is_ok() {
+                sent = activity;
+                if sent.is_some() {
+                    next_update = Instant::now() + ACTIVITY_INTERVAL;
+                }
+            }
+            result
+        } else {
+            socket.poll()
+        };
         if let Err(error) = result {
             connection = None;
             sent = None;

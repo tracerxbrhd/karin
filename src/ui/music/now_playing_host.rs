@@ -139,7 +139,7 @@ impl Controller {
     pub(super) fn apply_now_playing_preferences(&self, values: &Preferences) {
         self.now_playing.view.apply_preferences(
             values.personalization.now_playing_background,
-            values.personalization.now_playing_motion,
+            values.personalization.now_playing_visualization,
             values.personalization.now_playing_layout,
         );
         self.sync_now_playing_panel();
@@ -284,9 +284,10 @@ impl Controller {
             self.now_playing_source().as_deref(),
             self.now_playing_status().as_deref(),
         );
-        self.now_playing
-            .view
-            .sync_audio(self.music_audio_visualization(), snapshot.playing);
+        self.now_playing.view.sync_audio(
+            self.music_audio_visualization(),
+            snapshot.playing && snapshot.volume > 0.0,
+        );
     }
 
     fn now_playing_source(&self) -> Option<String> {
