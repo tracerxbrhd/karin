@@ -3922,13 +3922,26 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     }
     let wave = background();
     assert_static_layer_reused();
-    native_click(&ui, &play);
-    pump(|| {
-        this.music_snapshot()
-            .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
-            && backdrop.audio_motion_is_neutral()
-            && audio.sample().is_none()
-    });
+    let pause_at_rest = |capture_name| {
+        native_click(&ui, &play);
+        pump(|| {
+            this.music_snapshot()
+                .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
+                && audio.subscriber_count() == 0
+        });
+        pump(|| backdrop.audio_motion_is_neutral() && backdrop.audio_motion_idle_for_test());
+        assert!(audio.sample().is_none());
+        settle();
+        let resting = background();
+        if !high_contrast {
+            assert_ne!(resting, still, "the paused effect remains visible");
+            capture(capture_name);
+        }
+        settle();
+        assert_eq!(background(), resting, "the paused effect stays still");
+        resting
+    };
+    let resting_wave = pause_at_rest("personalized-now-playing-wave-paused");
     set_visualization(NowPlayingVisualization::Off);
     pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
     settle();
@@ -3949,6 +3962,10 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         });
         assert_static_layer_reused();
         capture("personalized-now-playing-spectrum");
+        let resting_spectrum = pause_at_rest("personalized-now-playing-spectrum-paused");
+        assert_ne!(resting_spectrum, resting_wave);
+        native_click(&ui, &play);
+        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0));
     }
     apply(
         ColorScheme::Dark,

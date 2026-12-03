@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Fits the square artwork in the circular visualizer's existing frame.
+//! Fits the square artwork inside the light wave without resizing the frame.
 
 use std::{cell::Cell, f32::consts::FRAC_1_SQRT_2};
 
@@ -10,7 +10,7 @@ mod imp {
 
     #[derive(Default)]
     pub struct ArtworkLayout {
-        pub(super) round: Cell<bool>,
+        pub(super) wave_clearance: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -38,7 +38,7 @@ mod imp {
             let Some(artwork) = widget.first_child() else {
                 return;
             };
-            if self.round.get() {
+            if self.wave_clearance.get() {
                 let side = inscribed_square(width.min(height));
                 let offset =
                     graphene::Point::new((width - side) as f32 / 2.0, (height - side) as f32 / 2.0);
@@ -66,17 +66,19 @@ impl ArtworkLayout {
         (frame, layout)
     }
 
-    pub(super) fn set_round(&self, round: bool) {
-        if self.imp().round.replace(round) != round {
+    pub(super) fn set_wave_clearance(&self, enabled: bool) {
+        if self.imp().wave_clearance.replace(enabled) != enabled {
             self.layout_changed();
         }
     }
 }
 
 fn inscribed_square(diameter: i32) -> i32 {
-    // Reserve room for the strokes between the picture's corners and the
-    // frame. The square uses the available diameter as the window changes.
-    ((diameter - 16).max(0) as f32 * FRAC_1_SQRT_2).floor() as i32
+    // Leave a radial gap between the picture's corners and the outer edge
+    // for the three contours, including their inward bends.
+    let diameter = diameter as f32;
+    let clearance = (diameter * 0.08 + 14.0).clamp(29.0, 52.0);
+    ((diameter - clearance).max(0.0) * FRAC_1_SQRT_2).floor() as i32
 }
 
 #[cfg(test)]
@@ -87,8 +89,8 @@ mod tests {
     fn artwork_uses_the_largest_square_within_the_ring_clearance() {
         for diameter in [144, 244, 376, 432] {
             let side = inscribed_square(diameter) as f32;
-            assert!(side.hypot(side) <= (diameter - 16) as f32);
-            assert!((side + 1.0).hypot(side + 1.0) > (diameter - 16) as f32);
+            assert!((29.0..54.0).contains(&(diameter as f32 - side.hypot(side))));
+            assert!(side > diameter as f32 * 0.55);
         }
     }
 }

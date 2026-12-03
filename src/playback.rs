@@ -36,7 +36,9 @@ mod visualization;
 
 #[cfg(test)]
 pub(crate) use visualization::AudioVisualizationSample;
-pub(crate) use visualization::{AudioVisualization, PresentedAudioSample};
+pub(crate) use visualization::{
+    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);

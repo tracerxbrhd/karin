@@ -669,6 +669,55 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(&mini)).is_high_contrast();
     if !high_contrast {
         pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
+        let wave_area = find("karin-mini-wave-area");
+        let title = find("karin-mini-title");
+        let area = wave_area.compute_bounds(&backdrop).unwrap();
+        let title = title.compute_bounds(&backdrop).unwrap();
+        assert!(wave_area.is_mapped() && area.x() >= title.x() + title.width());
+        let capture_mini = |label| {
+            if let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") {
+                let paintable = gtk::WidgetPaintable::new(Some(&mini));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, f64::from(mini.width()), f64::from(mini.height()));
+                let output = std::path::PathBuf::from(directory)
+                    .join(format!("personalization-mini-wave-{label}.png"));
+                mini.renderer()
+                    .unwrap()
+                    .render_texture(snapshot.to_node().unwrap(), None)
+                    .save_to_png(output)
+                    .unwrap();
+            }
+        };
+        capture_mini("playing");
+        let backdrop_node = || {
+            let snapshot = gtk::Snapshot::new();
+            gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
+                &snapshot,
+                f64::from(backdrop.width()),
+                f64::from(backdrop.height()),
+            );
+            snapshot.to_node().map(|node| node.serialize())
+        };
+        this.toggle_music();
+        pump_until(|| visualization.subscriber_count() == 0);
+        pump_until(|| {
+            backdrop.audio_motion_is_neutral()
+                && backdrop.audio_motion_idle_for_test()
+                && backdrop_node().is_some()
+        });
+        assert!(wave_area.is_mapped(), "paused Mini keeps the quiet trace");
+        capture_mini("paused");
+        let resting_wave = backdrop_node().unwrap();
+        let mut values = this.persistence.borrow().values.clone();
+        values.personalization.now_playing_visualization = NowPlayingVisualization::Spectrum;
+        this.preferences_changed(values);
+        pump_until(|| {
+            !wave_area.is_mapped() && backdrop_node().is_some_and(|node| node != resting_wave)
+        });
+        assert_eq!(visualization.subscriber_count(), 0);
+        assert!(backdrop.audio_motion_idle_for_test());
+        this.toggle_music();
+        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
         this.open_now_playing();
         pump_until(|| visualization.subscriber_count() == 2);
         assert!(this.close_now_playing(false));

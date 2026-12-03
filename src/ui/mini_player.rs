@@ -14,7 +14,7 @@ use super::music::{
     MiniBackdrop, MiniCommand, MiniSnapshot, ReactionSlots, mini_time, repeat_button,
     set_order_presentation,
 };
-use crate::settings::NowPlayingBackground;
+use crate::settings::{NowPlayingBackground, NowPlayingVisualization};
 
 const CONTROL_SIDE: i32 = 32;
 
@@ -28,6 +28,7 @@ pub(super) struct MiniPlayer {
     pub(super) reactions_slot: Rc<ReactionSlots>,
     pub(super) is_anchored: bool,
     backdrop: MiniBackdrop,
+    wave_area: gtk::Box,
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
@@ -127,6 +128,17 @@ impl MiniPlayer {
         labels.append(&title);
         labels.append(&artist);
         track.append(&labels);
+        let wave_area = gtk::Box::builder()
+            .name("karin-mini-wave-area")
+            .width_request(96)
+            .height_request(30)
+            .valign(gtk::Align::Center)
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .can_target(false)
+            .visible(false)
+            .build();
+        backdrop.set_compact_wave_area(&wave_area);
+        track.append(&wave_area);
         content.append(&track);
 
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -263,6 +275,7 @@ impl MiniPlayer {
             reactions_slot,
             is_anchored,
             backdrop,
+            wave_area,
             artwork,
             title,
             artist,
@@ -287,6 +300,9 @@ impl MiniPlayer {
 
     pub(super) fn render(&self, snapshot: &MiniSnapshot) {
         let visualization = &snapshot.visualization;
+        self.wave_area.set_visible(
+            visualization.mode == NowPlayingVisualization::Wave && visualization.audio.is_some(),
+        );
         self.backdrop.set_mode(
             NowPlayingBackground::System,
             visualization.mode,
@@ -295,7 +311,7 @@ impl MiniPlayer {
         self.backdrop.set_palette(visualization.palette);
         self.backdrop.sync_audio(
             visualization.audio.clone(),
-            snapshot.playing && snapshot.volume > 0.0,
+            snapshot.visualization_playback(),
         );
         let title = snapshot
             .title
@@ -312,7 +328,7 @@ impl MiniPlayer {
         }
         self.artwork.set_visible(cover.is_some());
 
-        let (icon, label) = if snapshot.playing {
+        let (icon, label) = if snapshot.playing() {
             ("karin-player-pause-symbolic", "Пауза")
         } else if snapshot.loading {
             ("karin-player-play-symbolic", "Загрузка трека")

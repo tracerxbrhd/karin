@@ -12,11 +12,14 @@ use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
 
 use crate::{
     artwork::ArtworkPalette,
-    playback::AudioVisualization,
+    playback::{AudioVisualization, AudioVisualizationSubscription},
     settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization, NowPlayingWaveSync},
 };
 
+use super::super::mini::VisualizationPlayback;
+
 mod gradient;
+mod mini_visualization;
 mod motion;
 mod panel_blur;
 mod visualization;
@@ -112,6 +115,7 @@ mod imp {
         pub(super) wave_sync: Cell<NowPlayingWaveSync>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
+        pub(super) compact_wave_area: glib::WeakRef<gtk::Widget>,
         pub(super) player: glib::WeakRef<gtk::Widget>,
         pub(super) metadata: glib::WeakRef<gtk::Widget>,
         pub(super) panel: glib::WeakRef<gtk::Widget>,
@@ -122,8 +126,9 @@ mod imp {
         pub(super) preparing_field: Cell<bool>,
         pub(super) signals: RefCell<Option<AppearanceSignals>>,
         pub(super) toplevel: RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>,
-        pub(super) playing: Cell<bool>,
+        pub(super) playback: Cell<VisualizationPlayback>,
         pub(super) audio: RefCell<Option<AudioVisualization>>,
+        pub(super) subscription: RefCell<Option<AudioVisualizationSubscription>>,
         pub(super) audio_updates: RefCell<Option<AudioMotionSources>>,
         pub(super) audio_motion: Cell<Motion>,
     }
@@ -201,6 +206,10 @@ impl Backdrop {
         self.imp().artwork.set(Some(artwork.as_ref()));
     }
 
+    pub(in crate::ui) fn set_compact_wave_area(&self, area: &impl IsA<gtk::Widget>) {
+        self.imp().compact_wave_area.set(Some(area.as_ref()));
+    }
+
     pub(super) fn set_player(
         &self,
         player: &gtk::ScrolledWindow,
@@ -256,14 +265,22 @@ impl Backdrop {
         }
     }
 
-    pub(in crate::ui) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
+    pub(in crate::ui) fn sync_audio(
+        &self,
+        source: Option<AudioVisualization>,
+        playback: VisualizationPlayback,
+    ) {
         let state = self.imp();
+        let was_visible = self.visualization_visible();
         if state.audio.borrow().as_ref() != source.as_ref() {
             self.stop_audio_motion();
             state.audio.replace(source);
         }
-        state.playing.set(playing);
+        state.playback.set(playback);
         self.sync_audio_motion();
+        if was_visible != self.visualization_visible() {
+            self.position_changed();
+        }
     }
 
     #[cfg(test)]
@@ -273,7 +290,17 @@ impl Backdrop {
 
     #[cfg(test)]
     pub(in crate::ui::music) fn wave_pulse_for_test(&self) -> f32 {
-        self.imp().audio_motion.get().pulse
+        self.imp()
+            .audio_motion
+            .get()
+            .pulses
+            .into_iter()
+            .fold(0.0, f32::max)
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui::music) fn audio_motion_idle_for_test(&self) -> bool {
+        self.imp().audio_updates.borrow().is_none()
     }
 
     #[cfg(test)]
@@ -392,32 +419,69 @@ impl Backdrop {
                 .is_some_and(|(window, _)| window.state().contains(gdk::ToplevelState::MINIMIZED))
     }
 
+    fn visualization_visible(&self) -> bool {
+        let state = self.imp();
+        state.playback.get() != VisualizationPlayback::Inactive
+            && state.visualization.get() != NowPlayingVisualization::Off
+            && state.audio.borrow().is_some()
+            && self.can_animate()
+    }
+
     fn sync_audio_motion(&self) {
         let state = self.imp();
-        if !state.playing.get()
-            || state.visualization.get() == NowPlayingVisualization::Off
-            || !self.can_animate()
-        {
+        if !self.visualization_visible() {
             self.stop_audio_motion();
             return;
+        }
+        if state.playback.get() == VisualizationPlayback::Paused {
+            state.subscription.take();
+            if state.audio_motion.get() == Motion::default() {
+                self.stop_audio_motion();
+            }
+            return;
+        }
+        if state.subscription.borrow().is_none() {
+            state.subscription.replace(
+                state
+                    .audio
+                    .borrow()
+                    .as_ref()
+                    .map(AudioVisualization::subscribe),
+            );
         }
         if state.audio_updates.borrow().is_some() {
             return;
         }
-        let Some(audio) = state.audio.borrow().clone() else {
-            return;
-        };
-        let subscription = audio.subscribe();
         let animator = RefCell::new(Animator::default());
         let update = Rc::new(move |view: &Self, now| {
             let state = view.imp();
+            let mut animator = animator.borrow_mut();
+            if state.playback.get() == VisualizationPlayback::Paused {
+                let was_moving = state.audio_motion.get() != Motion::default();
+                let motion = animator.rest(now);
+                view.set_audio_motion(motion);
+                if was_moving && motion == Motion::default() {
+                    // Finish outside the currently executing frame/timer callback.
+                    let weak = view.downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(view) = weak.upgrade()
+                            && view.imp().playback.get() == VisualizationPlayback::Paused
+                            && view.imp().audio_motion.get() == Motion::default()
+                        {
+                            view.stop_audio_motion();
+                        }
+                    });
+                }
+                return;
+            }
             let wave_sync = (state.visualization.get() == NowPlayingVisualization::Wave)
                 .then(|| state.wave_sync.get());
-            let motion =
-                animator
-                    .borrow_mut()
-                    .frame(now, subscription.presented_sample(), wave_sync);
-            view.set_audio_motion(motion);
+            let sample = state
+                .subscription
+                .borrow()
+                .as_ref()
+                .and_then(AudioVisualizationSubscription::presented_sample);
+            view.set_audio_motion(animator.frame(now, sample, wave_sync));
         });
         let last_frame = Rc::new(Cell::new(glib::monotonic_time()));
         let frame = self.add_tick_callback({
@@ -450,6 +514,7 @@ impl Backdrop {
 
     fn stop_audio_motion(&self) {
         let state = self.imp();
+        state.subscription.take();
         if let Some(sources) = state.audio_updates.take() {
             sources.frame.remove();
             sources.fallback.remove();
@@ -571,7 +636,7 @@ impl Backdrop {
         } else {
             state.panel_blur.clear();
         }
-        if motion != Motion::default() {
+        if self.visualization_visible() {
             let colors = state.palette.get().map_or_else(
                 || [self.native_colors(dark).1; 3],
                 |palette| {
@@ -586,11 +651,17 @@ impl Backdrop {
                 gdk::RGBA::new(r, g, b, 1.0)
             });
             if state.compact.get() {
+                let compact_wave_area = state
+                    .compact_wave_area
+                    .upgrade()
+                    .filter(|area| area.is_mapped())
+                    .and_then(|area| area.compute_bounds(self));
                 motion.snapshot_compact(
                     snapshot,
                     state.visualization.get(),
                     &bounds,
                     &artwork,
+                    compact_wave_area.as_ref(),
                     colors,
                 );
                 return;

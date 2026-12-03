@@ -54,7 +54,7 @@ impl Layout {
 
     pub(super) fn set_visualization(&self, visualization: NowPlayingVisualization) {
         self.artwork
-            .set_round(visualization == NowPlayingVisualization::Wave);
+            .set_wave_clearance(visualization == NowPlayingVisualization::Wave);
     }
 
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {

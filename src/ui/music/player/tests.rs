@@ -3016,7 +3016,7 @@ fn native_music_context_mpris_shared_player_and_cleanup() {
     assert_eq!(view.title.as_deref(), Some("Synthetic remote player track"));
     assert_eq!(view.artist.as_deref(), Some("Synthetic artist"));
     assert_eq!(view.duration.map(|duration| duration.as_secs()), Some(4));
-    assert!(!view.playing && !view.can_previous && view.can_next);
+    assert!(!view.playing() && !view.can_previous && view.can_next);
 
     // Exercise the real mounted pane while a real HTTP/MP3 worker is paused.
     // Changing presentation cannot resolve again or replace/restart its source.
@@ -3283,7 +3283,7 @@ fn native_music_context_mpris_shared_player_and_cleanup() {
     pump_until(|| seeks.borrow().contains(&500_000));
     mini.command(MiniCommand::PlayPause);
     pump_until(|| original.snapshot().state == PlaybackState::Playing);
-    assert!(mini.snapshot().unwrap().playing);
+    assert!(mini.snapshot().unwrap().playing());
     mini.command(MiniCommand::PlayPause);
     pump_until(|| original.snapshot().state == PlaybackState::Paused);
 

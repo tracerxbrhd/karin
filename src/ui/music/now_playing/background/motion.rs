@@ -6,14 +6,14 @@ use std::f32::consts::TAU;
 use crate::{playback::PresentedAudioSample, settings::NowPlayingWaveSync};
 
 const SAMPLE_HOLD_US: i64 = 150_000;
+const MAX_REST_US: i64 = 500_000;
 const SNAP_THRESHOLD: f32 = 0.002;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Motion {
     pub(super) bands: [f32; 3],
-    pub(super) energy: f32,
-    pub(super) pulse: f32,
-    pub(super) phase: f32,
+    pub(super) pulses: [f32; 3],
+    pub(super) phases: [f32; 3],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -41,11 +41,12 @@ impl Onset {
 pub(super) struct Animator {
     previous_frame: Option<i64>,
     last_sample: Option<(u64, i64)>,
-    target: [f32; 4],
-    onset: [Onset; 4],
-    sync: Option<NowPlayingWaveSync>,
-    pulse: f32,
-    phase: f32,
+    target: [f32; 3],
+    onset: [Onset; 3],
+    wave: bool,
+    pulses: [f32; 3],
+    phases: [f32; 3],
+    rest_started: Option<i64>,
     drawn: Motion,
 }
 
@@ -56,29 +57,28 @@ impl Animator {
         sample: Option<PresentedAudioSample>,
         sync: Option<NowPlayingWaveSync>,
     ) -> Motion {
-        let elapsed = self
-            .previous_frame
-            .replace(frame_time)
-            .map_or(16_667, |previous| frame_time.saturating_sub(previous));
-        let seconds = elapsed.clamp(0, 100_000) as f32 * 0.000_001;
-        if self.sync != sync {
-            self.sync = sync;
-            self.pulse = 0.0;
-            self.phase = self.drawn.phase;
+        self.rest_started = None;
+        let seconds = self.elapsed_seconds(frame_time);
+        if self.wave != sync.is_some() {
+            self.pulses = [0.0; 3];
+            self.phases = self.drawn.phases;
+            self.onset = [Onset::default(); 3];
         }
+        self.wave = sync.is_some();
         if self
             .last_sample
             .is_some_and(|(_, seen)| frame_time.saturating_sub(seen) > SAMPLE_HOLD_US)
         {
             // A missed read leaves the current targets alone. Only an aged
             // measurement begins a release and resets the onset reference.
-            self.target = [0.0; 4];
-            self.onset = [Onset::default(); 4];
+            self.target = [0.0; 3];
+            self.onset = [Onset::default(); 3];
         }
-        self.pulse *= (-seconds / 0.11).exp();
-        if self.pulse < SNAP_THRESHOLD {
-            self.pulse = 0.0;
-        }
+        let decay = (-seconds / 0.11).exp();
+        self.pulses = self.pulses.map(|pulse| {
+            let level = pulse * decay;
+            if level < SNAP_THRESHOLD { 0.0 } else { level }
+        });
         if let Some(sample) = sample
             && self
                 .last_sample
@@ -86,37 +86,86 @@ impl Animator {
         {
             let levels = sample.sample;
             self.last_sample = Some((sample.revision, frame_time));
-            self.target = [levels.bass, levels.mid, levels.treble, levels.energy]
-                .map(|value| value.clamp(0.0, 1.0));
+            self.target =
+                [levels.bass, levels.mid, levels.treble].map(|value| value.clamp(0.0, 1.0));
             if let Some(sync) = sync {
-                let [bass, mid, treble, energy] =
-                    std::array::from_fn(|index| self.onset[index].observe(self.target[index]));
-                let attack = match sync {
-                    NowPlayingWaveSync::All => bass.max(mid).max(treble).max(0.78 * energy),
-                    NowPlayingWaveSync::Bass => bass,
-                    NowPlayingWaveSync::Mid => mid,
-                    NowPlayingWaveSync::Treble => treble,
-                };
-                if attack > 0.08 && attack > 0.8 * self.pulse {
-                    self.phase += 0.22 + 0.54 * attack;
-                }
-                self.pulse = self.pulse.max(attack);
+                self.observe_attacks(sync);
             }
         }
 
-        let level = |current, target| approach(current, target, seconds, 0.035, 0.14);
+        self.draw(seconds, 0.14)
+    }
+
+    pub(super) fn rest(&mut self, frame_time: i64) -> Motion {
+        let seconds = self.elapsed_seconds(frame_time);
+        let started = *self.rest_started.get_or_insert_with(|| {
+            self.last_sample = None;
+            self.target = [0.0; 3];
+            self.onset = [Onset::default(); 3];
+            self.pulses = [0.0; 3];
+            self.phases = self.drawn.phases;
+            frame_time
+        });
+        if frame_time.saturating_sub(started) >= MAX_REST_US {
+            self.drawn = Motion::default();
+            self.phases = [0.0; 3];
+            return self.drawn;
+        }
+        self.draw(seconds, 0.075)
+    }
+
+    fn elapsed_seconds(&mut self, frame_time: i64) -> f32 {
+        let elapsed = self
+            .previous_frame
+            .replace(frame_time)
+            .map_or(16_667, |previous| frame_time.saturating_sub(previous));
+        elapsed.clamp(0, 100_000) as f32 * 0.000_001
+    }
+
+    fn observe_attacks(&mut self, sync: NowPlayingWaveSync) {
+        let emphasized = match sync {
+            NowPlayingWaveSync::All => None,
+            NowPlayingWaveSync::Bass => Some(0),
+            NowPlayingWaveSync::Mid => Some(1),
+            NowPlayingWaveSync::Treble => Some(2),
+        };
+        for (index, onset) in self.onset.iter_mut().enumerate() {
+            let level = self.target[index];
+            let accent = if emphasized == Some(index) { 1.18 } else { 1.0 };
+            // A large relative change within a quiet passage should still
+            // be gentler than a similarly sharp strike at a higher level.
+            let weight = 0.20 + 0.80 * level.sqrt();
+            let attack = (onset.observe(level) * weight * accent).min(1.0);
+            if attack > 0.08 && attack > 0.8 * self.pulses[index] {
+                self.phases[index] += 0.22 + 0.54 * attack;
+            }
+            self.pulses[index] = self.pulses[index].max(attack);
+        }
+    }
+
+    fn draw(&mut self, seconds: f32, release: f32) -> Motion {
+        let level = |current, target| approach(current, target, seconds, 0.035, release);
         let mut drawn = Motion {
             bands: std::array::from_fn(|i| level(self.drawn.bands[i], self.target[i])),
-            energy: level(self.drawn.energy, self.target[3]),
-            pulse: approach(self.drawn.pulse, self.pulse, seconds, 0.023, 0.055),
-            phase: approach(self.drawn.phase, self.phase, seconds, 0.095, 0.095),
+            pulses: std::array::from_fn(|i| {
+                approach(self.drawn.pulses[i], self.pulses[i], seconds, 0.023, 0.055)
+            }),
+            phases: std::array::from_fn(|i| {
+                approach(self.drawn.phases[i], self.phases[i], seconds, 0.095, 0.095)
+            }),
         };
-        if drawn.energy == 0.0 && drawn.bands == [0.0; 3] && drawn.pulse == 0.0 {
-            drawn.phase = 0.0;
-            self.phase = 0.0;
-        } else if drawn.phase >= TAU {
-            self.phase -= TAU;
-            drawn.phase -= TAU;
+        for (index, phase) in drawn.phases.iter_mut().enumerate() {
+            if drawn.bands[index] == 0.0
+                && drawn.pulses[index] == 0.0
+                && self.target[index] == 0.0
+                && self.pulses[index] == 0.0
+            {
+                *phase = 0.0;
+                self.phases[index] = 0.0;
+            } else if *phase >= TAU {
+                *phase -= TAU;
+                self.phases[index] -= TAU;
+            }
         }
         self.drawn = drawn;
         drawn
@@ -150,7 +199,19 @@ mod tests {
     }
 
     #[test]
-    fn band_preferences_change_which_attacks_drive_the_wave() {
+    fn band_preferences_emphasize_only_the_selected_contour() {
+        let run = |sync| {
+            let mut animator = Animator::default();
+            for revision in 0..20 {
+                animator.frame(
+                    revision as i64 * 40_000,
+                    Some(measurement(revision, 0.06, 0.06, 0.06)),
+                    Some(sync),
+                );
+            }
+            animator.frame(800_000, Some(measurement(20, 0.18, 0.18, 0.18)), Some(sync))
+        };
+        let original = run(NowPlayingWaveSync::All);
         for (index, sync) in [
             NowPlayingWaveSync::Bass,
             NowPlayingWaveSync::Mid,
@@ -159,45 +220,51 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            for attack in 0..3 {
-                let mut animator = Animator::default();
-                for revision in 0..20 {
-                    animator.frame(
-                        revision as i64 * 40_000,
-                        Some(measurement(revision, 0.1, 0.1, 0.1)),
-                        Some(sync),
-                    );
-                }
-                let mut levels = [0.1; 3];
-                levels[attack] = 0.64;
-                let [bass, mid, treble] = levels;
-                let drawn = animator.frame(
-                    800_000,
-                    Some(measurement(20, bass, mid, treble)),
-                    Some(sync),
-                );
-                if index == attack {
-                    assert!(drawn.pulse > 0.30);
+            let emphasized = run(sync);
+            assert_eq!(emphasized.bands, original.bands);
+            for contour in 0..3 {
+                assert!(original.pulses[contour] > 0.0);
+                if index == contour {
+                    assert!(emphasized.pulses[contour] > original.pulses[contour]);
+                    assert!(emphasized.phases[contour] > original.phases[contour]);
                 } else {
-                    assert_eq!(drawn.pulse, 0.0);
+                    assert_eq!(emphasized.pulses[contour], original.pulses[contour]);
+                    assert_eq!(emphasized.phases[contour], original.phases[contour]);
                 }
             }
         }
     }
 
     #[test]
-    fn all_frequencies_reacts_to_an_isolated_high_frequency_attack() {
-        let mut animator = Animator::default();
-        let sync = Some(NowPlayingWaveSync::All);
-        for sample in 0..20 {
-            animator.frame(
-                sample * 40_000,
-                Some(measurement(sample as u64, 0.3, 0.3, 0.02)),
-                sync,
-            );
+    fn isolated_attacks_drive_their_own_contours_and_scale_with_level() {
+        for attack in 0..3 {
+            let run = |amplitude, energy| {
+                let mut animator = Animator::default();
+                let sync = Some(NowPlayingWaveSync::All);
+                animator.frame(0, None, sync);
+                let mut levels = [0.0; 3];
+                levels[attack] = amplitude;
+                let [bass, mid, treble] = levels;
+                let mut sample = measurement(0, bass, mid, treble);
+                sample.sample.energy = energy;
+                animator.frame(40_000, Some(sample), sync)
+            };
+            let quiet = run(0.10, 0.10);
+            let loud = run(0.60, 0.60);
+            assert_eq!(quiet, run(0.10, 0.60));
+            for contour in 0..3 {
+                if contour == attack {
+                    assert!(loud.bands[contour] > quiet.bands[contour]);
+                    assert!(loud.pulses[contour] > quiet.pulses[contour]);
+                    assert!(quiet.pulses[contour] > 0.0);
+                    assert!(loud.phases[contour] > quiet.phases[contour]);
+                } else {
+                    assert_eq!(loud.bands[contour], 0.0);
+                    assert_eq!(loud.pulses[contour], 0.0);
+                    assert_eq!(loud.phases[contour], 0.0);
+                }
+            }
         }
-        let drawn = animator.frame(800_000, Some(measurement(20, 0.3, 0.3, 0.44)), sync);
-        assert!(drawn.pulse > 0.30);
     }
 
     #[test]
@@ -225,7 +292,6 @@ mod tests {
         assert!(low.bands[0] > 0.0 && high.bands[2] > 0.0);
         assert_eq!(low.bands[1..], [0.0; 2]);
         assert_eq!(high.bands[..2], [0.0; 2]);
-        assert_eq!(low.energy, high.energy);
 
         for frame in 1..=68 {
             bass.frame(frame * 16_667, None, None);
@@ -241,10 +307,10 @@ mod tests {
         let loud = measurement(1, 0.76, 0.1, 0.1);
         animator.frame(0, Some(quiet), sync);
         let attack = animator.frame(16_667, Some(loud), sync);
-        assert!(attack.pulse > 0.45 && attack.phase > 0.0);
-        let target_phase = animator.phase;
+        assert!(attack.pulses[0] > 0.45 && attack.phases[0] > 0.0);
+        let target_phase = animator.phases[0];
         let second_frame = animator.frame(33_334, Some(loud), sync);
-        assert!(second_frame.phase > attack.phase && second_frame.phase < target_phase);
+        assert!(second_frame.phases[0] > attack.phases[0] && second_frame.phases[0] < target_phase);
         for revision in 2..=23 {
             animator.frame(
                 40_000 * revision as i64,
@@ -252,8 +318,8 @@ mod tests {
                 sync,
             );
         }
-        assert_eq!(animator.drawn.pulse, 0.0);
-        assert_eq!(animator.drawn.phase, target_phase);
+        assert_eq!(animator.drawn.pulses, [0.0; 3]);
+        assert_eq!(animator.drawn.phases[0], target_phase);
         animator.frame(
             960_000,
             Some(PresentedAudioSample {
@@ -272,7 +338,7 @@ mod tests {
                     }),
                     sync
                 )
-                .pulse
+                .pulses[0]
                 > 0.45
         );
     }
@@ -283,19 +349,55 @@ mod tests {
         let sync = Some(NowPlayingWaveSync::All);
         let tone = measurement(0, 0.4, 0.3, 0.2);
         let first = animator.frame(0, Some(tone), sync);
-        assert!(first.pulse > 0.0);
-        let target_phase = animator.phase;
-        let phase = animator.frame(17_000, None, sync).phase;
-        assert!(phase > first.phase && phase < target_phase);
+        assert!(first.pulses[0] > 0.0);
+        let target_phase = animator.phases;
+        let phase = animator.frame(17_000, None, sync).phases[0];
+        assert!(phase > first.phases[0] && phase < target_phase[0]);
         animator.frame(34_000, Some(tone), sync);
-        assert_eq!(animator.phase, target_phase);
+        assert_eq!(animator.phases, target_phase);
         assert_eq!(animator.target[0], tone.sample.bass);
         animator.frame(151_000, Some(tone), sync);
-        assert_eq!(animator.target, [0.0; 4]);
+        assert_eq!(animator.target, [0.0; 3]);
         for revision in 1..=20 {
             let signal = PresentedAudioSample { revision, ..tone };
             animator.frame(160_000 + 40_000 * revision as i64, Some(signal), sync);
         }
-        assert_eq!(animator.drawn.pulse, 0.0);
+        assert_eq!(animator.drawn.pulses, [0.0; 3]);
+    }
+
+    #[test]
+    fn rest_releases_all_contours_immediately_and_settles_within_the_deadline() {
+        let mut animator = Animator::default();
+        let sync = Some(NowPlayingWaveSync::All);
+        animator.frame(0, None, sync);
+        let tone = measurement(1, 0.8, 0.5, 0.3);
+        let active = animator.frame(40_000, Some(tone), sync);
+
+        assert_eq!(animator.rest(40_000), active);
+        assert_eq!(animator.target, [0.0; 3]);
+        assert_eq!(animator.last_sample, None);
+        let easing = animator.rest(56_667);
+        for contour in 0..3 {
+            assert!(easing.bands[contour] > 0.0);
+            assert!(easing.bands[contour] < active.bands[contour]);
+            assert!(easing.pulses[contour] > 0.0);
+            assert!(easing.pulses[contour] < active.pulses[contour]);
+            assert_eq!(easing.phases[contour], active.phases[contour]);
+        }
+
+        let deadline = 40_000 + MAX_REST_US;
+        assert_eq!(animator.rest(deadline), Motion::default());
+        assert_eq!(animator.rest(deadline + 16_667), Motion::default());
+
+        let resumed = PresentedAudioSample {
+            revision: 2,
+            ..tone
+        };
+        assert!(
+            animator
+                .frame(deadline + 33_334, Some(resumed), sync)
+                .pulses[0]
+                > 0.0
+        );
     }
 }

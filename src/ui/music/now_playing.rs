@@ -25,7 +25,7 @@ use layout::{ArtworkLayout, Layout};
 
 use super::{
     icon_button,
-    mini::{MiniCommand, MiniSnapshot},
+    mini::{MiniCommand, MiniSnapshot, VisualizationPlayback},
     mini_time, player_bar,
 };
 
@@ -423,8 +423,12 @@ impl NowPlaying {
         self.layout.set_preference(layout);
     }
 
-    pub(super) fn sync_audio(&self, source: Option<AudioVisualization>, playing: bool) {
-        self.backdrop.sync_audio(source, playing);
+    pub(super) fn sync_audio(
+        &self,
+        source: Option<AudioVisualization>,
+        playback: VisualizationPlayback,
+    ) {
+        self.backdrop.sync_audio(source, playback);
     }
 
     pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
@@ -484,10 +488,10 @@ impl NowPlaying {
         }
         self.artwork.set_visible(cover.is_some());
 
-        player_bar::set_play_presentation(&self.play, snapshot.playing, snapshot.loading);
+        player_bar::set_play_presentation(&self.play, snapshot.playing(), snapshot.loading);
         let label = if snapshot.loading {
             "Загрузка трека"
-        } else if snapshot.playing {
+        } else if snapshot.playing() {
             "Пауза"
         } else if status.is_some() && snapshot.can_play_pause {
             "Повторить воспроизведение"

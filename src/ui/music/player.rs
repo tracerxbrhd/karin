@@ -1514,8 +1514,9 @@ impl Controller {
             position: progress.position,
             duration: progress.duration,
             volume: player.volume,
-            playing: selected.is_some()
-                && playback.is_some_and(|snapshot| snapshot.state == PlaybackState::Playing),
+            playback_state: playback
+                .filter(|_| selected.is_some())
+                .map_or(PlaybackState::Idle, |snapshot| snapshot.state),
             loading: selected.is_some() && controls.loading && player.failure.is_none(),
             can_previous: controls.previous,
             can_play_pause: controls.play_pause,

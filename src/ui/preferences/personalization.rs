@@ -255,6 +255,28 @@ impl PersonalizationPage {
             ],
             |values, selected| values.personalization.now_playing_wave_sync = selected,
         );
+        for (band, description) in [
+            (
+                NowPlayingWaveSync::All,
+                "Подчёркивать акценты каждого диапазона",
+            ),
+            (
+                NowPlayingWaveSync::Bass,
+                "Сильнее подчёркивать низкие частоты",
+            ),
+            (
+                NowPlayingWaveSync::Mid,
+                "Сильнее подчёркивать средние частоты",
+            ),
+            (
+                NowPlayingWaveSync::Treble,
+                "Сильнее подчёркивать высокие частоты",
+            ),
+        ] {
+            let button = wave_sync.button(band);
+            button.set_tooltip_text(Some(description));
+            button.update_property(&[gtk::accessible::Property::Description(description)]);
+        }
         player_controls.append(&wave_sync.row);
         let mini_visualization = adw::SwitchRow::builder()
             .title("Также использовать в Karin Mini")

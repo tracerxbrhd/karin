@@ -11,7 +11,7 @@ use gtk::gdk;
 use super::{Controller, ReactionSlots};
 use crate::{
     artwork::ArtworkPalette,
-    playback::AudioVisualization,
+    playback::{AudioVisualization, PlaybackState},
     queue::RepeatMode,
     settings::{NowPlayingVisualization, NowPlayingWaveSync},
 };
@@ -36,7 +36,7 @@ pub(in crate::ui) struct MiniSnapshot {
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
     pub volume: f64,
-    pub playing: bool,
+    pub playback_state: PlaybackState,
     pub loading: bool,
     pub can_previous: bool,
     pub can_play_pause: bool,
@@ -47,6 +47,31 @@ pub(in crate::ui) struct MiniSnapshot {
     pub repeat: RepeatMode,
     pub can_change_order: bool,
     pub visualization: MiniVisualization,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::ui) enum VisualizationPlayback {
+    #[default]
+    Inactive,
+    Paused,
+    Playing,
+}
+
+impl MiniSnapshot {
+    pub(in crate::ui) fn playing(&self) -> bool {
+        self.playback_state == PlaybackState::Playing
+    }
+
+    pub(in crate::ui) fn visualization_playback(&self) -> VisualizationPlayback {
+        if self.volume <= 0.0 {
+            return VisualizationPlayback::Inactive;
+        }
+        match self.playback_state {
+            PlaybackState::Playing => VisualizationPlayback::Playing,
+            PlaybackState::Paused => VisualizationPlayback::Paused,
+            _ => VisualizationPlayback::Inactive,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -76,7 +101,7 @@ impl MiniPlayback {
     ) -> Option<MiniSnapshot> {
         let controller = self.0.upgrade()?;
         let mut snapshot = controller.mini_snapshot()?;
-        if can_animate && snapshot.playing && snapshot.volume > 0.0 {
+        if can_animate && snapshot.visualization_playback() != VisualizationPlayback::Inactive {
             let design = controller.persistence.borrow().values.personalization;
             if design.mini_player_visualization
                 && design.now_playing_visualization != NowPlayingVisualization::Off

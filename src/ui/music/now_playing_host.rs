@@ -3,7 +3,7 @@
 
 use super::{
     Controller, MusicPane,
-    mini::MiniPlayback,
+    mini::{MiniPlayback, VisualizationPlayback},
     now_playing::{Action, NowPlaying, Section},
     workspace::{InfoHost, PanelMode},
 };
@@ -247,7 +247,7 @@ impl Controller {
             side.set_surface(Some(self.track_pane.widget.upcast_ref()));
         }
         host.view.widget.set_visible(false);
-        host.view.sync_audio(None, false);
+        host.view.sync_audio(None, VisualizationPlayback::Inactive);
         host.view.render(&Default::default(), None, None);
         self.refresh_artwork_appearance();
         self.sync_track_pane();
@@ -287,7 +287,7 @@ impl Controller {
         );
         self.now_playing.view.sync_audio(
             self.music_audio_visualization(),
-            snapshot.playing && snapshot.volume > 0.0,
+            snapshot.visualization_playback(),
         );
     }
 

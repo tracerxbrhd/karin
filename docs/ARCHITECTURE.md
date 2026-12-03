@@ -178,23 +178,22 @@ A cached GSK node keeps the texture across audio frames. While the latest
 texture is prepared, smooth GTK gradients cover the view. The independent
 visualizer is off by default. Wave and Spectrum use the decoded track's energy
 and three overlapping frequency envelopes from the existing playback worker.
-Each analysis window is timestamped against the playback clock. Wave detects
-rises independently across the low, middle, and high bands. Preferences can
-choose a single band or combine them, with a broadband contribution in the
-combined mode. The animator evaluates attacks only on new audio measurements.
-GTK frame updates interpolate levels, pulse, and circular contours between
-measurements, holding the previous target briefly across a missed read. A
-fallback wakes the backdrop if the frame clock stalls. Migration
-maps the former audio-reactive background selection to Wave. The effects can
-run over the system background or a cover-derived background. The visualizer
-fits the visible player area. Spectrum uses a compact arrangement where there
-is insufficient space for two side columns. Wave renders concentric rings,
-fitting the cover inside their circular clearance. In a split layout, the details pane
-blurs a bounded portion of the cached static backdrop behind its controls and
-text. High Contrast restores the untreated panel. Karin Mini can use the same
-visualizer through an opt-in preference. Both presentations subscribe to the
-same analysis, and each releases its subscription when paused, muted, unmapped
-or minimized. Reduced Motion and High Contrast disable the visualizer.
+Each analysis window is timestamped against the playback clock. Wave assigns
+one contour to each frequency band and tracks its level and attacks
+independently. The optional frequency emphasis strengthens the selected
+contour's response while all three still react. GTK interpolates levels and
+contours between measurements. A fallback wakes the backdrop if the frame
+clock stalls. Migration maps the former audio-reactive background to Wave.
+The effects can run over the system background or a cover-derived background.
+Now Playing fits the wave around the cover and adapts the spectrum to the
+available space. In a split layout the details pane blurs a bounded portion of
+the cached static backdrop behind its controls and text. High Contrast restores
+the untreated panel. Karin Mini can use the same analysis through an opt-in
+preference. Its wave appears as three horizontal traces beside the track title.
+Each presentation releases its analysis subscription on pause and eases to a
+visible, steady resting state. It then stops requesting animation frames.
+Muting audio, hiding or minimizing the presentation, enabling Reduced Motion,
+or enabling High Contrast also releases the subscription and hides the effect.
 
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
