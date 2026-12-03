@@ -76,6 +76,161 @@ impl Controller {
         feed.rendered_positions.replace(positions);
     }
 
+    pub(super) fn reconcile_liked_rows(
+        self: &Rc<Self>,
+        feed: &Feed,
+        id: &str,
+        result: Result<bool, InteractionError>,
+    ) {
+        let rows = std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
+            .filter_map(|row| row.downcast::<gtk::ListBoxRow>().ok())
+            .collect::<Vec<_>>();
+        let mut data = feed.data.borrow_mut();
+        let indices = if feed.windowed.get() {
+            feed.rendered_positions.borrow().clone()
+        } else {
+            (0..rows.len().min(data.items.len())).collect()
+        };
+        let matching = rows.iter().zip(&indices).filter(|(_, index)| {
+            data.items
+                .get(**index)
+                .is_some_and(|track| bare_track_id(&track.id) == id)
+        });
+        for (row, _) in matching {
+            if let Some(heart) = row.child().and_then(|body| {
+                std::iter::successors(body.first_child(), gtk::Widget::next_sibling)
+                    .find(|child| child.widget_name() == "music-loaded-liked-marker")
+                    .and_downcast::<gtk::Button>()
+            }) {
+                Self::update_loaded_like_button(&heart, result.err());
+            }
+        }
+        let Ok(liked) = result else { return };
+        if !data.set_liked_membership(id, liked) {
+            return;
+        }
+
+        let scroll = self
+            .content_scroll
+            .borrow()
+            .upgrade()
+            .filter(|_| feed.rows.is_mapped());
+        let surviving = |index: usize| data.filter.rank(index).is_some();
+        let visible_y = |row: &gtk::ListBoxRow| {
+            let scroll = scroll.as_ref()?;
+            let bounds = row.compute_bounds(scroll)?;
+            (bounds.y() + bounds.height() > 0.0 && bounds.y() < scroll.height() as f32)
+                .then_some(f64::from(bounds.y()))
+        };
+        let anchor = rows.iter().zip(&indices).find_map(|(row, &index)| {
+            surviving(index)
+                .then(|| visible_y(row).map(|y| (index, y)))
+                .flatten()
+        });
+        let focused = feed
+            .rows
+            .root()
+            .and_then(|root| root.focus())
+            .and_then(|focus| {
+                rows.iter()
+                    .take(indices.len())
+                    .position(|row| focus == *row || focus.is_ancestor(row))
+            });
+        let focus_needs_move = focused.is_some_and(|position| !surviving(indices[position]));
+        let focus_target = focused.and_then(|position| {
+            indices[position..]
+                .iter()
+                .zip(&rows[position..])
+                .chain(indices[..position].iter().zip(&rows[..position]).rev())
+                .find(|&(&index, row)| surviving(index) && visible_y(row).is_some())
+                .map(|(&index, _)| index)
+        });
+
+        if feed.windowed.get() {
+            let kept = rows
+                .iter()
+                .zip(&indices)
+                .filter_map(|(row, &index)| {
+                    if surviving(index) {
+                        return Some(index);
+                    }
+                    feed.rows.remove(row);
+                    None
+                })
+                .collect::<Vec<_>>();
+            // This offsets the bounded window if the removed occurrence was
+            // above it while preserving each mounted row's original action.
+            if let Some(rank) = kept.first().and_then(|&index| data.filter.rank(index)) {
+                feed.window_start.set(rank);
+            }
+            feed.rendered_positions.replace(kept);
+            drop(data);
+            self.render_collection_window(feed);
+        } else {
+            for (row, &index) in rows.iter().zip(&indices) {
+                row.set_visible(surviving(index));
+            }
+            drop(data);
+        }
+
+        let retained_row = |feed: &Feed, index: usize| {
+            let position = if feed.windowed.get() {
+                feed.rendered_positions
+                    .borrow()
+                    .iter()
+                    .position(|&item| item == index)?
+            } else {
+                index
+            };
+            feed.rows.row_at_index(position as i32)
+        };
+        if focus_needs_move || focused.is_some_and(|position| rows[position].parent().is_none()) {
+            if let Some(row) = focus_target
+                .and_then(|index| retained_row(feed, index))
+                .or_else(|| {
+                    std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
+                        .find(gtk::Widget::is_visible)
+                        .and_downcast::<gtk::ListBoxRow>()
+                })
+            {
+                row.grab_focus();
+            } else if let Some(bar) = &feed.filter_ui {
+                bar.search.grab_focus();
+            }
+        }
+        if let (Some(scroll), Some((index, old_y))) = (scroll, anchor)
+            && let Some(row) = retained_row(feed, index)
+            && !feed.adjustment_guard.replace(true)
+        {
+            let revision = feed.data.borrow().filter.revision();
+            let weak_feed = Rc::downgrade(feed);
+            let weak_row = row.downgrade();
+            let weak_scroll = scroll.downgrade();
+            // The first frame runs before measuring the new layout.
+            let first_frame = Cell::new(true);
+            scroll.add_tick_callback(move |_, _| {
+                let Some(feed) = weak_feed.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if !feed.rows.is_mapped() || feed.data.borrow().filter.revision() != revision {
+                    return glib::ControlFlow::Break;
+                }
+                if first_frame.replace(false) {
+                    return glib::ControlFlow::Continue;
+                }
+                if let (Some(row), Some(scroll)) = (weak_row.upgrade(), weak_scroll.upgrade())
+                    && row.is_mapped()
+                    && let Some(bounds) = row.compute_bounds(&scroll)
+                {
+                    let adjustment = scroll.vadjustment();
+                    adjustment.set_value(adjustment.value() + f64::from(bounds.y()) - old_y);
+                }
+                feed.adjustment_guard.set(false);
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
     pub(super) fn turn_liked_window(
         self: &Rc<Self>,
         adjustment: &gtk::Adjustment,
@@ -182,7 +337,7 @@ impl Controller {
     }
 
     fn collection_index_available(&self, feed: &Feed, one_page: bool) -> bool {
-        if !self.feed_is_current(feed) || !feed.rows.is_mapped() {
+        if !self.feed_is_current(feed) || !feed.rows.is_mapped() || feed.liked_edit_pending.get() {
             return false;
         }
         let data = feed.data.borrow();
@@ -323,15 +478,18 @@ impl Controller {
             (index.snapshot.clone(), index.cursor, index.serial)
         };
         let completed = feed.clone();
+        let unliked = feed.data.borrow().confirmed_unlikes.clone();
         self.run(
             Operation::CollectionIndex,
             move |service, token| match snapshot {
                 None => service
                     .collection_snapshot(&token, &source)
                     .map(IndexReply::Manifest),
-                Some(snapshot) if cursor >= snapshot.len() => service
-                    .collection_snapshot(&token, &source)
-                    .map(|current| IndexReply::Verified(snapshot.same_membership(&current))),
+                Some(snapshot) if cursor >= snapshot.len() => {
+                    service.collection_snapshot(&token, &source).map(|current| {
+                        IndexReply::Verified(snapshot.matches_liked_projection(&current, &unliked))
+                    })
+                }
                 Some(snapshot) => service
                     .collection_index_batch(&token, &snapshot, cursor)
                     .map(IndexReply::Batch),
@@ -350,16 +508,32 @@ impl Controller {
                     Ok(IndexReply::Manifest(snapshot)) => {
                         completed.restart_required.set(false);
                         let mut data = completed.data.borrow_mut();
-                        let prefix = data.positions.iter().copied().eq(0..data.items.len())
-                            && snapshot.matches_prefix(&data.items);
-                        let cursor = if prefix { data.items.len() } else { 0 };
-                        let mut remount_rows = !prefix;
-                        if prefix {
-                            // Bind retained rows to the fresh manifest. Their
-                            // original menus may have an obsolete revision
-                            // or may have been built from cached display data.
-                            remount_rows = data.rebind_prefix_removals(&snapshot);
-                        }
+                        let contiguous = data.positions.iter().copied().eq(0..data.items.len());
+                        let original_prefix = contiguous && snapshot.matches_prefix(&data.items);
+                        // If the write finished before the first manifest arrived,
+                        // compare its prefix after the confirmed removals. Keep the
+                        // old GTK/queue positions as opaque occurrence identities.
+                        let projection = if contiguous
+                            && !original_prefix
+                            && data.filter.exclusion_count() > 0
+                        {
+                            Some(data.remaining_tracks().cloned().collect::<Vec<_>>())
+                        } else {
+                            None
+                        };
+                        let projected_prefix = projection
+                            .as_deref()
+                            .is_some_and(|tracks| snapshot.matches_prefix(tracks));
+                        let prefix = original_prefix || projected_prefix;
+                        let (cursor, position_offset) = if original_prefix {
+                            (data.items.len(), 0)
+                        } else if projected_prefix {
+                            (data.remaining_items(), data.filter.exclusion_count())
+                        } else {
+                            (0, 0)
+                        };
+                        let remount_rows =
+                            !prefix || original_prefix && data.rebind_prefix_removals(&snapshot);
                         if !prefix {
                             let old = ring::digest::digest(
                                 &ring::digest::SHA256,
@@ -382,17 +556,31 @@ impl Controller {
                             }
                             data.filter.set_sort(sort);
                         }
-                        let LoadedTracks {
-                            positions, filter, ..
-                        } = &mut *data;
-                        if !snapshot.has_added_dates() && filter.sort().needs_dates() {
-                            filter.set_sort(collection_filter::CollectionSort::Provider);
-                        }
-                        filter.replace_dates(
-                            positions
+                        let dates = if projected_prefix {
+                            let mut provider_position = 0;
+                            data.items
                                 .iter()
-                                .map(|position| snapshot.added_at(*position)),
-                        );
+                                .map(|track| {
+                                    if data.confirmed_unlikes.contains(bare_track_id(&track.id)) {
+                                        None
+                                    } else {
+                                        let date = snapshot.added_at(provider_position);
+                                        provider_position += 1;
+                                        date
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                        } else {
+                            data.positions
+                                .iter()
+                                .map(|&position| snapshot.added_at(position))
+                                .collect()
+                        };
+                        if !snapshot.has_added_dates() && data.filter.sort().needs_dates() {
+                            data.filter
+                                .set_sort(collection_filter::CollectionSort::Provider);
+                        }
+                        data.filter.replace_dates(dates);
                         data.contexts.borrow_mut().clear();
                         // Totals remain provisional until the final manifest
                         // confirms that membership did not change underneath us.
@@ -400,6 +588,7 @@ impl Controller {
                         data.incomplete = false;
                         let mut index = completed.index.borrow_mut();
                         index.cursor = cursor;
+                        index.position_offset = position_offset;
                         index.snapshot = Some(snapshot);
                         drop(index);
                         drop(data);
@@ -410,9 +599,8 @@ impl Controller {
                     }
                     Ok(IndexReply::Batch(batch)) => {
                         let mut data = completed.data.borrow_mut();
-                        let snapshot = completed.index.borrow().snapshot.clone();
-                        data.append_indexed(&batch, snapshot.as_ref());
                         let mut index = completed.index.borrow_mut();
+                        data.append_indexed(&batch, index.snapshot.as_ref(), index.position_offset);
                         index.cursor = batch.next_position;
                         let remaining = index
                             .snapshot

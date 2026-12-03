@@ -341,6 +341,12 @@ impl Controller {
         if mode != PanelMode::Closed {
             self.track_pane.set_mode(mode);
             let panel = &self.now_playing.view.panel_host;
+            self.track_pane.set_split_details_width(
+                (mode == PanelMode::TrackInfo
+                    && !self.now_playing.view.is_compact()
+                    && panel.width() > 0)
+                    .then_some(panel.width()),
+            );
             if panel.width() > 0 && panel.height() > 0 {
                 self.track_pane
                     .set_available_size(panel.width(), panel.height());

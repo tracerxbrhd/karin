@@ -19,6 +19,7 @@ pub(super) struct CollectionFilter {
     index: Vec<String>,
     visible: Vec<usize>,
     ranks: Vec<Option<usize>>,
+    excluded: BTreeSet<usize>,
     by_title: BTreeSet<SortKey>,
     by_artist: BTreeSet<SortKey>,
     newest: BTreeSet<(Reverse<Option<i64>>, usize)>,
@@ -80,6 +81,17 @@ impl CollectionFilter {
     }
     pub(super) fn rank(&self, original: usize) -> Option<usize> {
         self.ranks.get(original).copied().flatten()
+    }
+    pub(super) fn exclusion_count(&self) -> usize {
+        self.excluded.len()
+    }
+    pub(super) fn replace_exclusions(&mut self, excluded: BTreeSet<usize>) -> bool {
+        if self.excluded == excluded {
+            return false;
+        }
+        self.excluded = excluded;
+        self.rebuild();
+        true
     }
     pub(super) fn set_query(&mut self, query: &str) -> bool {
         let tokens = folded(query)
@@ -162,9 +174,10 @@ impl CollectionFilter {
         };
         let tokens = &self.tokens;
         for position in order {
-            if tokens
-                .iter()
-                .all(|token| self.index[position].contains(token))
+            if !self.excluded.contains(&position)
+                && tokens
+                    .iter()
+                    .all(|token| self.index[position].contains(token))
             {
                 self.ranks[position] = Some(self.visible.len());
                 self.visible.push(position);

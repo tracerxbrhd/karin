@@ -286,20 +286,6 @@ impl Controller {
             if credits.first_child().is_some() {
                 labels.append(&credits);
             }
-            let play = icon_button("karin-player-play-symbolic", "Воспроизвести трек");
-            play.set_widget_name("music-queue-play");
-            play.add_css_class("flat");
-            play.set_sensitive(track.available && radio_playable);
-            let weak = Rc::downgrade(self);
-            let expected = queue_snapshot.clone();
-            play.connect_clicked(move |_| {
-                if let Some(this) = weak.upgrade()
-                    && queue_action_is_current(&this, generation, &expected)
-                {
-                    this.play_music_queue(index);
-                }
-            });
-            body.append(&play);
             let details = icon_button("karin-info-circle-symbolic", "Сведения о треке");
             details.set_widget_name("music-queue-details");
             details.add_css_class("flat");
@@ -457,13 +443,13 @@ impl Controller {
                     " · Недоступен"
                 },
             ))]);
-            row.set_tooltip_text(Some(if !radio_playable {
-                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится»."
+            row.set_tooltip_text(if !radio_playable {
+                Some("Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».")
             } else if track.available {
-                "Воспроизвести трек"
+                None
             } else {
-                "Трек недоступен"
-            }));
+                Some("Трек недоступен")
+            });
             self.widgets.queue_rows.append(&row);
         }
         if model.queue.items().is_empty() {
@@ -641,14 +627,6 @@ impl Controller {
             }
             row.set_activatable(false);
             row.set_tooltip_text(Some(guidance));
-            let mut action = row.child().and_then(|body| body.first_child());
-            while let Some(widget) = action {
-                action = widget.next_sibling();
-                if widget.widget_name() == "music-queue-play" {
-                    widget.set_sensitive(false);
-                    widget.set_tooltip_text(Some(guidance));
-                }
-            }
         }
     }
 

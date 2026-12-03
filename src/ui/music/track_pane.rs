@@ -16,6 +16,11 @@ use crate::{
     music::{Artist, Track, wave::WaveSource},
 };
 
+mod transition;
+
+const DETAIL_MAX_WIDTH: i32 = 384;
+const DETAIL_TIGHTENING_WIDTH: i32 = 320;
+
 #[derive(Clone)]
 pub(super) enum PaneAction {
     Close,
@@ -63,12 +68,13 @@ pub(super) struct TrackPane {
     state: Rc<State>,
     empty: gtk::Box,
     body: gtk::Box,
+    detail_cluster: adw::Clamp,
     content: gtk::Box,
     cover: gtk::Box,
     metadata: gtk::Box,
     transport: gtk::Box,
-    #[cfg(test)]
     scroll: gtk::ScrolledWindow,
+    transition: transition::Transition,
     art_size: Cell<i32>,
     title: gtk::Label,
     credits: gtk::Box,
@@ -290,14 +296,14 @@ impl TrackPane {
         body.append(&content);
         // The same musical cluster remains bounded and centered when the
         // pinned sidebar becomes a dedicated compact information view.
-        let cluster = adw::Clamp::builder()
-            .maximum_size(384)
-            .tightening_threshold(320)
+        let detail_cluster = adw::Clamp::builder()
+            .maximum_size(DETAIL_MAX_WIDTH)
+            .tightening_threshold(DETAIL_TIGHTENING_WIDTH)
             .child(&body)
             .build();
-        cluster.set_widget_name("music-track-pane-cluster");
+        detail_cluster.set_widget_name("music-track-pane-cluster");
         let viewport = gtk::Viewport::builder()
-            .child(&cluster)
+            .child(&detail_cluster)
             .scroll_to_focus(true)
             .build();
         let scroll = gtk::ScrolledWindow::builder()
@@ -307,13 +313,14 @@ impl TrackPane {
             .child(&viewport)
             .build();
         scroll.set_widget_name("music-track-pane-scroll");
+        let (track_surface, transition) = transition::Transition::mount(&scroll, &close);
         let pages = gtk::Stack::new();
         pages.set_widget_name("music-panel-content");
         pages.set_hhomogeneous(false);
         pages.set_vhomogeneous(false);
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
         pages.set_transition_duration(100);
-        pages.add_named(&scroll, Some("track"));
+        pages.add_named(&track_surface, Some("track"));
         pages.add_named(&extras.lyrics_widget, Some("lyrics"));
         pages.set_vexpand(true);
         widget.append(&pages);
@@ -333,12 +340,13 @@ impl TrackPane {
             state,
             empty,
             body,
+            detail_cluster,
             content,
             cover,
             metadata,
             transport,
-            #[cfg(test)]
             scroll,
+            transition,
             art_size: Cell::new(224),
             title,
             credits,
@@ -366,6 +374,7 @@ impl TrackPane {
         if self.state.mode.replace(mode) == mode {
             return;
         }
+        self.transition.cancel();
         self.back_info.set_visible(mode == PanelMode::Lyrics);
         self.heading.set_text(match mode {
             PanelMode::Lyrics => "Текст песни",
@@ -382,6 +391,10 @@ impl TrackPane {
 
     pub fn selected(&self) -> Option<Track> {
         self.state.selected.borrow().clone()
+    }
+
+    pub(super) fn focus_menu(&self) {
+        self.transition.focus(&self.menu);
     }
 
     pub(super) fn set_delivery_enabled(&self, enabled: bool) {
@@ -428,6 +441,25 @@ impl TrackPane {
     pub(super) fn set_embedded(&self, embedded: bool) {
         self.header.set_visible(!embedded);
         self.extras.set_embedded(embedded);
+        if !embedded {
+            self.set_split_details_width(None);
+        }
+    }
+
+    pub(super) fn set_split_details_width(&self, width: Option<i32>) {
+        let (maximum, threshold, unit) = width.map_or(
+            (
+                DETAIL_MAX_WIDTH,
+                DETAIL_TIGHTENING_WIDTH,
+                adw::LengthUnit::Sp,
+            ),
+            |width| (width, width, adw::LengthUnit::Px),
+        );
+        // The viewport can use the allocated width without asking the split
+        // to grow. The details scroller does not propagate its natural width.
+        self.detail_cluster.set_maximum_size(maximum);
+        self.detail_cluster.set_tightening_threshold(threshold);
+        self.detail_cluster.set_unit(unit);
     }
 
     fn update_header(&self) {
@@ -472,15 +504,34 @@ impl TrackPane {
             return;
         }
         self.menu.popdown();
+        let (track_changed, replacing_track) = {
+            let selected = self.state.selected.borrow();
+            (
+                selected.as_ref().map(|track| &track.id) != track.map(|track| &track.id),
+                selected.is_some() && track.is_some(),
+            )
+        };
+        let cover_completed = if track_changed
+            && replacing_track
+            && self.state.mode.get() == super::workspace::PanelMode::TrackInfo
+        {
+            self.transition
+                .begin(loader.is_some() && track.is_some_and(|track| track.cover.is_some()))
+        } else {
+            self.transition.cancel();
+            None
+        };
+        if track_changed {
+            let adjustment = self.scroll.vadjustment();
+            adjustment.set_value(adjustment.lower());
+        }
         clear(&self.reactions);
-        let cache_track_changed = self.state.selected.borrow().as_ref().map(|track| &track.id)
-            != track.map(|track| &track.id);
         self.state.selected.replace(track.cloned());
         self.update_credits();
         self.menu
             .set_sensitive(track.is_some() && self.state.navigation_enabled.get());
         self.extras.set_track(track, loader);
-        if cache_track_changed {
+        if track_changed {
             self.cache_indicator.set_visible(false);
         }
         clear(&self.cover);
@@ -519,7 +570,17 @@ impl TrackPane {
                 .update_property(&[gtk::accessible::Property::Label("")]);
             return;
         };
-        let image = super::cover_widget(loader, track.cover.as_ref(), 256);
+        let image = if let (Some(loader), Some(completed)) = (loader, cover_completed) {
+            super::super::artwork::thumbnail_with_completion(
+                loader,
+                track.cover.as_ref(),
+                256,
+                Some(completed),
+            )
+            .upcast()
+        } else {
+            super::cover_widget(loader, track.cover.as_ref(), 256)
+        };
         image.set_halign(gtk::Align::Center);
         self.cover.append(&image);
         self.resize_existing_art();

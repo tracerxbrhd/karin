@@ -361,18 +361,37 @@ impl Controller {
         // Clear known UI state while the one explicit write and its confirming
         // read are in flight. Repeated clicks cannot enqueue another POST.
         widgets.unknown("Сохранение и проверка отметки…", false);
+        self.submit_liked_membership(id, Some(!liked), move |_, result| {
+            if widgets.alive() {
+                match result {
+                    Ok(liked) => widgets.confirmed(liked, true),
+                    Err(error) => widgets.unknown(interaction_message(error), true),
+                }
+            }
+        });
+    }
+
+    pub(super) fn submit_liked_membership(
+        self: &Rc<Self>,
+        id: String,
+        target: Option<bool>,
+        completed: impl FnOnce(&Rc<Self>, Result<bool, InteractionError>) + 'static,
+    ) {
         let detail_views = self.retire_detail_likes(&id);
-        self.requests.borrow_mut().invalidate(Operation::Library);
-        self.requests
-            .borrow_mut()
-            .invalidate(Operation::InitialLibrary);
-        self.invalidate_liked_feeds();
+        self.begin_liked_membership_edit();
         let cache = self.persistent_cache();
         let changed_id = id.clone();
         self.run(
             Operation::Mutation,
             move |service, token| {
-                let result = service.set_track_liked(&token, &id, !liked);
+                let result = if let Some(target) = target {
+                    service
+                        .set_track_liked(&token, &id, target)
+                        .map(|state| state.liked)
+                } else {
+                    // After an uncertain write, the row can only reread membership.
+                    service.is_track_liked(&token, &id)
+                };
                 if !token.is_expired()
                     && service.cache_scope(&token).is_ok()
                     && let Some(cache) = cache
@@ -384,17 +403,14 @@ impl Controller {
             move |this, result| {
                 this.mutation_busy.set(false);
                 let result = result.unwrap_or_else(|error| Err(InteractionError::Music(error)));
-                interaction_diagnostic("like_write", result.as_ref().err().copied());
-                // A write may already have reached the service even when its
-                // response was lost. Invalidate the local library cache in all
-                // outcomes; the next library read must ask Music again.
-                this.model.borrow_mut().liked = None;
-                this.requests.borrow_mut().invalidate(Operation::Library);
-                this.requests
-                    .borrow_mut()
-                    .invalidate(Operation::InitialLibrary);
-                this.invalidate_liked_feeds();
-                this.render_collection_overview();
+                interaction_diagnostic(
+                    if target.is_some() {
+                        "like_write"
+                    } else {
+                        "like_read"
+                    },
+                    result.as_ref().err().copied(),
+                );
                 if let Err(InteractionError::Music(
                     error @ (MusicError::AccessDenied | MusicError::Unauthenticated),
                 )) = result
@@ -402,22 +418,10 @@ impl Controller {
                     this.show_error(error);
                     return;
                 }
-                // A different visible detail control can change the same
-                // account-global mark. Retire the footer's old membership and
-                // let its visible replacement read current state, without ever
-                // repeating a write or borrowing detail display fields.
-                if !widgets.compact {
-                    this.refresh_current_reactions_after_like(&changed_id);
-                }
-                if !widgets.alive() {
-                    detail_views.finish(result.map(|state| state.liked), true);
-                    return;
-                }
-                detail_views.finish(result.map(|state| state.liked), true);
-                match result {
-                    Ok(state) => widgets.confirmed(state.liked, true),
-                    Err(error) => widgets.unknown(interaction_message(error), true),
-                }
+                this.finish_liked_membership_edit(&changed_id, result, target == Some(true));
+                this.refresh_current_reactions_after_like(&changed_id);
+                detail_views.finish(result, true);
+                completed(this, result);
             },
         );
     }

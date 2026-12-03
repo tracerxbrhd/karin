@@ -77,7 +77,12 @@ stop at 2,000 positions or 100 pages. Opening Liked Tracks displays the first
 page and continues through the collection index in batches of up to 50 tracks.
 A search in an eligible playlist can use the same 20,000-position and 4 MiB
 index. The UI mounts a bounded row window and sorts and filters the available
-index. Count and duration reflect the verified coverage. Cached metadata may
+index. Click or keyboard activation of a playable catalog or queue row starts
+its selected occurrence. Auxiliary row actions remain separately focusable.
+The Liked Tracks heart uses the same verified reaction as playback controls.
+Confirmed removals update the visible list and counts in place, retaining the
+scroll anchor and the original source positions already in the playback queue.
+Count and duration reflect the verified coverage. Cached metadata may
 support labelled transport-error fallback. Current account or resource refusal
 takes precedence over saved data.
 
@@ -95,10 +100,11 @@ viewport moves the exact upcoming occurrence in the current queue.
 
 Library writes serialize under the validated account. Each intent sends one
 write and requires independent readback. Uncertain results reconcile through
-GET. Playlist edits use a complete revisioned snapshot and the exact server
-position of the chosen occurrence. Compact playlist responses supply album
-selectors and revisions for edit checks and readback. The editor attaches rich
-track metadata only after matching the playlist revision and ordered positions.
+GET. A confirmed unlike updates the loaded Liked Tracks view in place while
+retaining its scroll anchor, filter, sort and existing playback queue. Playlist
+edits use a complete revisioned snapshot and the exact server position of the
+chosen occurrence. Compact playlist responses supply album selectors and
+revisions for edit checks and readback. The editor attaches rich track metadata only after matching the playlist revision and ordered positions.
 Revisions and ordered sequences are checked again before writing. Playlist
 metadata edits and deletes can race with another client between independent
 reads. Only confirmed Dislike for the current occurrence advances to the next
@@ -153,6 +159,11 @@ resize. Lyrics follows the actual position of the current occurrence. Yandex
 plain text requires an explicit rights indication. Synchronized lookup in
 LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
+When a different track replaces visible details, the pane can keep one
+noninteractive snapshot of the old viewport while the new cover loads. It
+releases the snapshot on completion or after a short maximum wait. Selection
+and request identity change immediately. Reduced Motion and High Contrast
+apply the new details directly ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
 Personalization lives in the same private preferences as the color scheme.
 The left-hand settings navigation slides the current section's categories into
@@ -194,7 +205,12 @@ the cached static backdrop behind its controls and text. When the window
 is maximized or fullscreen, equal vertical insets keep the pane centered.
 The detail surface can use spare space to the right of the centered layout
 without changing the original player allocation.
-High Contrast restores the untreated panel. An opt-in enables the compact
+The list of similar tracks can use that wider detail allocation. The shared
+track pane briefly softens a snapshot of the previous view while awaiting
+new artwork. The live view fades in once artwork settles or a short deadline
+is reached. Departing controls cannot accept input. High Contrast and Reduced
+Motion present the new view immediately. High Contrast also restores the
+untreated panel backdrop. An opt-in enables the compact
 Spectrum in Karin Mini for either active Now Playing visualization.
 Each presentation releases its analysis subscription on pause, eases to a
 visible, steady resting state, then stops requesting animation frames.

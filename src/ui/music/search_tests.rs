@@ -715,9 +715,10 @@ fn native_search_retry_normalized_results_and_density() {
         ));
         assert!(!contains_text(row.upcast_ref(), "synthetic-search-display"));
         assert_eq!(row.is_activatable(), track_id != 47);
-        assert_eq!(
-            named_button(row.upcast_ref(), "music-track-play").is_sensitive(),
-            track_id != 47
+        assert!(
+            descendants(row.upcast_ref())
+                .iter()
+                .all(|widget| widget.widget_name() != "music-track-play")
         );
     }
     assert!(result_rows[0].grab_focus());
@@ -788,11 +789,10 @@ fn native_search_retry_normalized_results_and_density() {
             (60..=72).contains(&row.height()),
             "song row height must preserve the approved compact music rhythm"
         );
-        let play = named_button(row.upcast_ref(), "music-track-play");
-        let target = play.compute_bounds(window).unwrap();
+        let target = row.compute_bounds(window).unwrap();
         assert!(
             target.width() >= 32.0 && target.height() >= 32.0,
-            "Play remains a native usable hit target"
+            "The song row remains a native usable hit target"
         );
     }
     capture_native("search-normalized-dense-medium");

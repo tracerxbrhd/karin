@@ -781,7 +781,7 @@ impl Controller {
             .set(self.info_target_epoch.get().wrapping_add(1));
         self.select_track_info(track, context, false);
         self.set_panel_mode(PanelMode::TrackInfo);
-        self.track_pane.menu.grab_focus();
+        self.track_pane.focus_menu();
     }
 
     pub(super) fn show_track_lyrics(

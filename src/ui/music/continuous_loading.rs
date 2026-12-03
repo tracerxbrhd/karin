@@ -2,8 +2,9 @@
 //! A bounded, occurrence-preserving loaded view, separate from the live queue.
 
 use super::*;
+use crate::music::interactions::InteractionError;
 use crate::music::library_index::{
-    CollectionSnapshot, CollectionSource, IndexedBatch, track_matches_selector,
+    CollectionSnapshot, CollectionSource, IndexedBatch, bare_track_id, track_matches_selector,
 };
 use crate::music::playlist_management::{PlaylistTrackRemoval, PlaylistViewReceipt};
 use std::time::Duration;
@@ -70,6 +71,7 @@ pub(super) struct LoadedTracks {
     positions: Vec<usize>,
     removals: Vec<Option<PlaylistTrackRemoval>>,
     indexed: bool,
+    confirmed_unlikes: std::collections::BTreeSet<String>,
     applied: std::collections::BTreeSet<u32>,
     contexts: RefCell<std::collections::BTreeMap<usize, PlaybackContext>>,
 }
@@ -102,6 +104,7 @@ impl LoadedTracks {
             positions: Vec::new(),
             removals: Vec::new(),
             indexed: false,
+            confirmed_unlikes: Default::default(),
             applied: Default::default(),
             contexts: RefCell::new(Default::default()),
         }
@@ -136,6 +139,7 @@ impl LoadedTracks {
                 .push(receipt.and_then(|proof| proof.page_removal(page, index)));
         }
         self.filter.append(&self.items[start..]);
+        self.sync_liked_projection();
         self.next_page = page.saturating_add(1);
         self.has_more = result.has_more || truncated;
         start..self.items.len()
@@ -156,7 +160,12 @@ impl LoadedTracks {
         self.contexts.borrow_mut().clear();
         true
     }
-    fn append_indexed(&mut self, batch: &IndexedBatch, snapshot: Option<&CollectionSnapshot>) {
+    fn append_indexed(
+        &mut self,
+        batch: &IndexedBatch,
+        snapshot: Option<&CollectionSnapshot>,
+        position_offset: usize,
+    ) {
         let new_tracks = batch
             .tracks
             .iter()
@@ -168,16 +177,61 @@ impl LoadedTracks {
             .map(|(position, _)| snapshot.and_then(|snapshot| snapshot.added_at(*position)))
             .collect::<Vec<_>>();
         self.filter.append_dated(&new_tracks, &dates);
-        self.positions
-            .extend(batch.tracks.iter().map(|(position, _)| *position));
+        self.positions.extend(
+            batch
+                .tracks
+                .iter()
+                .map(|(position, _)| position + position_offset),
+        );
         self.removals
             .extend(batch.tracks.iter().map(|(position, _)| {
                 snapshot.and_then(|snapshot| snapshot.playlist_removal(*position))
             }));
         self.items.extend(new_tracks);
+        self.sync_liked_projection();
         self.incomplete |= batch.omitted > 0;
         self.contexts.borrow_mut().clear();
     }
+    fn remaining_items(&self) -> usize {
+        self.items.len() - self.filter.exclusion_count()
+    }
+
+    fn remaining_tracks(&self) -> impl Iterator<Item = &Track> {
+        self.items
+            .iter()
+            .filter(|track| !self.confirmed_unlikes.contains(bare_track_id(&track.id)))
+    }
+
+    fn set_liked_membership(&mut self, id: &str, liked: bool) -> bool {
+        let id = bare_track_id(id);
+        if liked {
+            self.confirmed_unlikes.remove(id);
+        } else {
+            self.confirmed_unlikes.insert(id.to_owned());
+        }
+        self.sync_liked_projection()
+    }
+
+    fn sync_liked_projection(&mut self) -> bool {
+        if self.confirmed_unlikes.is_empty() && self.filter.exclusion_count() == 0 {
+            return false;
+        }
+        let excluded = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, track)| {
+                let id = bare_track_id(&track.id);
+                self.confirmed_unlikes.contains(id).then_some(index)
+            })
+            .collect();
+        if self.filter.replace_exclusions(excluded) {
+            self.contexts.borrow_mut().clear();
+            return true;
+        }
+        false
+    }
+
     fn rebind_prefix_removals(&mut self, snapshot: &CollectionSnapshot) -> bool {
         let removals = self
             .positions
@@ -215,6 +269,26 @@ impl LoadedTracks {
         self.kind == ContextKind::LikedTracks
             && liked_occurrence_matches(&self.items, Some(&self.positions), index, current)
     }
+
+    fn liked_preview_index(&self, preview: &[Track], index: usize) -> Option<usize> {
+        if self.filter.active() || self.filter.sort() != collection_filter::CollectionSort::Provider
+        {
+            return None;
+        }
+        // A confirmed removal leaves its original source slot intact. Compare
+        // the surviving provider prefix and map back to that stable storage.
+        let positions = self.filter.visible().get(..preview.len())?;
+        if positions
+            .iter()
+            .map(|&position| &self.items[position])
+            .eq(preview)
+        {
+            positions.get(index).copied()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn context(&self, index: usize) -> Option<PlaybackContext> {
         let rank = self.filter.rank(index)?;
         let visible = self.filter.visible();
@@ -224,7 +298,7 @@ impl LoadedTracks {
             let start = rank / CONTEXT_LIMIT * CONTEXT_LIMIT;
             (start, (start + CONTEXT_LIMIT).min(visible.len()))
         };
-        let partial = visible.len() < self.items.len()
+        let partial = visible.len() < self.remaining_items()
             || start > 0
             || end < visible.len()
             || self.has_more
@@ -373,6 +447,8 @@ pub(super) struct TrackFeed {
     windowed: Cell<bool>,
     window_start: Cell<usize>,
     rendered_positions: RefCell<Vec<usize>>,
+    unconfirmed_likes: RefCell<std::collections::BTreeSet<String>>,
+    liked_edit_pending: Cell<bool>,
     index: RefCell<CollectionIndex>,
     index_debounce: RefCell<Option<glib::SourceId>>,
     saved_scroll: Cell<f64>,
@@ -382,6 +458,7 @@ pub(super) struct TrackFeed {
 struct CollectionIndex {
     snapshot: Option<CollectionSnapshot>,
     cursor: usize,
+    position_offset: usize,
     running: bool,
     busy: bool,
     complete: bool,
@@ -518,6 +595,8 @@ impl Controller {
             windowed: Cell::new(false),
             window_start: Cell::new(0),
             rendered_positions: RefCell::new(Vec::new()),
+            unconfirmed_likes: RefCell::new(Default::default()),
+            liked_edit_pending: Cell::new(false),
             index: RefCell::new(CollectionIndex::default()),
             index_debounce: RefCell::new(None),
             saved_scroll: Cell::new(0.0),
@@ -546,6 +625,7 @@ impl Controller {
             if let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade()) {
                 this.retire_collection_index(&feed);
                 feed.window_turning.set(false);
+                feed.adjustment_guard.set(false);
                 if let Some(scroll) = this.content_scroll.borrow().upgrade() {
                     feed.saved_scroll.set(scroll.vadjustment().value());
                 }
@@ -742,6 +822,7 @@ impl Controller {
                 && feed.data.borrow_mut().set_sort(sort)
             {
                 feed.windowed.set(true);
+                feed.adjustment_guard.set(false);
                 feed.window_start.set(0);
                 this.render_collection_window(&feed);
                 this.render_feed_status(&feed);
@@ -866,7 +947,10 @@ impl Controller {
         });
         let hero =
             collection_hero::LikedCollectionHero::new(&play, &wave, &self.widgets.library_refresh);
-        hero.update(&feed.data.borrow().items, false);
+        {
+            let data = feed.data.borrow();
+            hero.update(data.remaining_items(), data.remaining_tracks(), false);
+        }
         self.widgets.library_hero.append(hero.widget());
         feed.hero.replace(Some(hero));
     }
@@ -887,6 +971,27 @@ impl Controller {
         preview: &[Track],
         index: usize,
     ) -> Option<PlaybackContext> {
+        let (feed, index) = self.resolve_liked_overview_row(preview, index)?;
+        let data = feed.data.borrow();
+        data.context(index)
+    }
+
+    pub(super) fn liked_overview_matches_current(
+        &self,
+        preview: &[Track],
+        index: usize,
+        current: &PlaybackContext,
+    ) -> bool {
+        if let Some((feed, position)) = self.resolve_liked_overview_row(preview, index) {
+            let data = feed.data.borrow();
+            if current.source_id() == Some(data.source_key.as_str()) {
+                return data.matches_current(position, current);
+            }
+        }
+        liked_preview_matches_current(preview, index, current)
+    }
+
+    fn resolve_liked_overview_row(&self, preview: &[Track], index: usize) -> Option<(Feed, usize)> {
         let generation = self.model.borrow().generation;
         let feeds = self.track_feeds.borrow();
         let feed = feeds.iter().find(|feed| {
@@ -894,16 +999,8 @@ impl Controller {
                 && !feed.restart_required.get()
                 && matches!(feed.source, FeedSource::Liked)
         })?;
-        let data = feed.data.borrow();
-        // The preview is ordered by the provider. Reuse the larger admitted
-        // source only when the dedicated page still has the same prefix and order.
-        if data.filter.active()
-            || data.filter.sort() != collection_filter::CollectionSort::Provider
-            || !data.items.starts_with(preview)
-        {
-            return None;
-        }
-        data.context(index)
+        let index = feed.data.borrow().liked_preview_index(preview, index)?;
+        Some((feed.clone(), index))
     }
 
     pub(super) fn visible_feed_cache_state(
@@ -960,6 +1057,7 @@ impl Controller {
                 data.source_key == marker_source_key && data.matches_current(index, current)
             }
         });
+        let liked_id = matches!(feed.source, FeedSource::Liked).then(|| track.id.clone());
         self.track_row_bound(
             &feed.rows,
             track,
@@ -967,7 +1065,7 @@ impl Controller {
             Some(marker),
             removal.map(|removal| (Rc::downgrade(feed), removal)),
         );
-        if matches!(feed.source, FeedSource::Liked)
+        if let Some(id) = liked_id
             && let Some(body) = feed
                 .rows
                 .last_child()
@@ -975,14 +1073,7 @@ impl Controller {
                 .and_then(|row| row.child())
                 .and_downcast::<gtk::Box>()
         {
-            let heart = gtk::Image::from_icon_name(interactions::like_icon_name(Some(true)));
-            heart.set_widget_name("music-loaded-liked-marker");
-            heart.set_pixel_size(16);
-            heart.add_css_class("dim-label");
-            heart.set_tooltip_text(Some("В загруженной коллекции «Мне нравится»"));
-            heart.update_property(&[gtk::accessible::Property::Label(
-                "В загруженной коллекции «Мне нравится»",
-            )]);
+            let heart = self.loaded_like_button(feed, id);
             let previous = body.last_child().and_then(|child| child.prev_sibling());
             body.insert_child_after(&heart, previous.as_ref());
         }
@@ -1155,7 +1246,8 @@ impl Controller {
         if let Some(hero) = feed.hero.borrow().as_ref() {
             let data = feed.data.borrow();
             hero.update(
-                &data.items,
+                data.remaining_items(),
+                data.remaining_tracks(),
                 !data.has_more
                     && !data.incomplete
                     && data.error.is_none()
@@ -1163,6 +1255,14 @@ impl Controller {
             );
         }
         clear_box(&feed.status);
+        if !feed.unconfirmed_likes.borrow().is_empty() {
+            let status = text(
+                "Изменение не подтверждено. Нажмите сердечко ещё раз, чтобы проверить отметку.",
+                "error",
+            );
+            status.set_wrap(true);
+            feed.status.append(&status);
+        }
         feed.status.set_widget_name("music-feed-status");
         let data = feed.data.borrow();
         self.update_feed_play_button(feed, &data);
@@ -1632,6 +1732,130 @@ impl Controller {
         );
     }
 
+    pub(super) fn update_loaded_like_button(button: &gtk::Button, error: Option<InteractionError>) {
+        let label = if error.is_some() {
+            "Проверить отметку «Нравится»"
+        } else {
+            "Убрать отметку «Нравится»"
+        };
+        let icon = gtk::Image::from_icon_name(if error.is_some() {
+            interactions::like_icon_name(None)
+        } else {
+            interactions::like_icon_name(Some(true))
+        });
+        icon.set_pixel_size(16);
+        button.set_child(Some(&icon));
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        button.set_tooltip_text(Some(error.map_or(label, interactions::interaction_message)));
+    }
+
+    fn loaded_like_button(self: &Rc<Self>, feed: &Feed, id: String) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .has_frame(false)
+            .name("music-loaded-liked-marker")
+            .build();
+        let canonical = bare_track_id(&id);
+        let unconfirmed = feed.unconfirmed_likes.borrow().contains(canonical);
+        Self::update_loaded_like_button(
+            &button,
+            unconfirmed.then_some(InteractionError::ConfirmationUnavailable),
+        );
+        let weak = Rc::downgrade(self);
+        let weak_feed = Rc::downgrade(feed);
+        button.connect_clicked(move |button| {
+            let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade()) else {
+                return;
+            };
+            if !button.is_mapped()
+                || !button.is_ancestor(&feed.rows)
+                || !this.feed_is_current(&feed)
+                || feed.restart_required.get()
+                || !this.model.borrow().account_valid
+                || this.model.borrow().closed
+            {
+                return;
+            }
+            if this.mutation_busy.replace(true) {
+                button.set_tooltip_text(Some("Другая правка библиотеки ещё выполняется."));
+                return;
+            }
+            let recheck = feed.unconfirmed_likes.borrow().contains(bare_track_id(&id));
+            button.set_tooltip_text(Some("Проверяем отметку…"));
+            this.submit_liked_membership(id.clone(), (!recheck).then_some(false), |_, _| {});
+        });
+        button
+    }
+
+    pub(super) fn begin_liked_membership_edit(self: &Rc<Self>) {
+        for operation in [Operation::Library, Operation::InitialLibrary] {
+            self.requests.borrow_mut().invalidate(operation);
+        }
+        for feed in self.track_feeds.borrow().iter() {
+            if matches!(feed.source, FeedSource::Liked) {
+                feed.liked_edit_pending.set(true);
+                self.retire_collection_index(feed);
+                feed.data.borrow_mut().loading = false;
+            }
+        }
+    }
+
+    pub(super) fn finish_liked_membership_edit(
+        self: &Rc<Self>,
+        id: &str,
+        result: Result<bool, InteractionError>,
+        added: bool,
+    ) {
+        let id = bare_track_id(id);
+        {
+            let mut model = self.model.borrow_mut();
+            if result.is_err() || added && result == Ok(true) {
+                model.liked = None;
+            } else if let Ok(false) = result
+                && let Some(Ok(preview)) = &mut model.liked
+            {
+                preview.items.retain(|track| bare_track_id(&track.id) != id);
+            }
+        }
+        let feeds = self.track_feeds.borrow().clone();
+        for feed in feeds {
+            if !matches!(feed.source, FeedSource::Liked) {
+                continue;
+            }
+            feed.liked_edit_pending.set(false);
+            let mut unconfirmed = feed.unconfirmed_likes.borrow_mut();
+            if result.is_ok() {
+                unconfirmed.remove(id);
+            } else {
+                unconfirmed.insert(id.to_owned());
+            }
+            drop(unconfirmed);
+            self.reconcile_liked_rows(&feed, id, result);
+            self.render_feed_status(&feed);
+            if !(added && result == Ok(true)) {
+                if feed.data.borrow().next_page == 0 && !feed.data.borrow().indexed {
+                    self.request_track_feed(&feed, false);
+                } else if feed.auto_index.get() {
+                    self.start_liked_index(&feed);
+                } else if feed.data.borrow().filter.active() {
+                    self.schedule_collection_index(&feed);
+                }
+            }
+        }
+        if added && result == Ok(true) {
+            // The account may put a newly liked track at a new position.
+            // Unlike, in contrast, fits the existing bounded projection.
+            self.invalidate_liked_feeds();
+            if matches!(
+                self.widgets.stack.visible_child_name().as_deref(),
+                Some("collection" | "library")
+            ) {
+                self.load_liked_tracks(true);
+            }
+        }
+        self.render_collection_overview();
+        self.sync_catalog_rows();
+    }
+
     pub(super) fn invalidate_liked_feeds(self: &Rc<Self>) {
         let feeds = self
             .track_feeds
@@ -1698,7 +1922,10 @@ impl Controller {
     }
 
     pub(super) fn request_track_feed(self: &Rc<Self>, feed: &Feed, force: bool) {
-        if !self.feed_is_current(feed) || !feed.data.borrow().can_request() {
+        if !self.feed_is_current(feed)
+            || feed.liked_edit_pending.get()
+            || !feed.data.borrow().can_request()
+        {
             return;
         }
         let page = feed.data.borrow().next_page;

@@ -755,16 +755,13 @@ impl Controller {
         // Keep the additional passive status column useful in compact rows.
         // The cover retains its original 12px separation from the metadata.
         body.set_spacing(6);
-        row.set_tooltip_text(Some(if track.available {
-            "Воспроизвести трек"
+        let label = if track.available {
+            format!("Воспроизвести: {}", track.title)
         } else {
-            "Трек недоступен по данным сервиса"
-        }));
-        row.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Воспроизвести: {}",
-            track.title
-        ))]);
-        row.set_activatable(track.available);
+            row.set_tooltip_text(Some("Трек недоступен по данным сервиса"));
+            format!("{} · Трек недоступен", track.title)
+        };
+        row.update_property(&[gtk::accessible::Property::Label(&label)]);
         let cover = cover_widget(self.artwork.as_ref(), track.cover.as_ref(), 48);
         cover.set_margin_end(6);
         body.prepend(&cover);
@@ -808,23 +805,6 @@ impl Controller {
             "Длительность неизвестна"
         }));
         body.append(&label);
-        let play = icon_button("karin-player-play-symbolic", "Воспроизвести трек");
-        play.set_widget_name("music-track-play");
-        play.set_sensitive(track.available);
-        let weak = Rc::downgrade(self);
-        let selected = context.clone();
-        let generation = self.model.borrow().generation;
-        play.connect_clicked(move |_| {
-            if let Some(this) = weak
-                .upgrade()
-                .filter(|this| this.model.borrow().generation == generation)
-                && let Some(context) = selected()
-            {
-                this.play_music_context(context);
-            }
-        });
-        play.add_css_class("flat");
-        body.append(&play);
         let menu = self.track_menu_source(&track, context.clone(), false, removal);
         body.append(&menu);
         bind_context_menu(&row, &menu);

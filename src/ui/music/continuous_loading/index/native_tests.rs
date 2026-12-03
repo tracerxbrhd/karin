@@ -88,6 +88,14 @@ fn sort_option(widget: &gtk::Widget, label: &str) -> Option<gtk::Widget> {
     }
     None
 }
+fn like_button(row: &gtk::ListBoxRow) -> gtk::Button {
+    let body = row.child().unwrap();
+    std::iter::successors(body.first_child(), gtk::Widget::next_sibling)
+        .find(|child| child.widget_name() == "music-loaded-liked-marker")
+        .and_downcast()
+        .unwrap()
+}
+
 fn row_count(rows: &gtk::ListBox) -> usize {
     let mut count = 0;
     let mut child = rows.first_child();
@@ -204,11 +212,95 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
         assert_eq!(row_count(&feed.rows), LIKED_RESULT_WINDOW);
     }
     adjustment.set_value(0.0);
+    let sort_button = &feed.filter_ui.as_ref().unwrap().sort;
+    click(window, id, sort_button);
+    let popover = sort_button.popover().unwrap();
+    let title_sort = sort_option(popover.upcast_ref(), "По названию").unwrap();
+    click(window, id, &title_sort);
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    let played = feed.data.borrow().context(20).unwrap();
+    this.model
+        .borrow_mut()
+        .queue
+        .replace_context(played.clone());
+    let removed = feed.rows.row_at_index(20).unwrap();
+    let retained = feed.rows.row_at_index(21).unwrap();
+    this.render_controls();
+    let focused = like_button(&removed);
+    assert!(focused.grab_focus());
+    // Let GTK's focus scroll settle before placing the track inside the
+    // viewport. The check is relative to the unchanged neighboring row.
+    settle();
+    let target_y = removed.compute_bounds(&scroll).unwrap().y();
+    adjustment.set_value(adjustment.value() + f64::from(target_y) - 220.0);
+    test_input::wait_for_layout(window, &focused);
+    let anchor = feed.rows.row_at_index(18).unwrap();
+    let anchor_before = anchor.compute_bounds(&scroll).unwrap().y();
+    assert!((0.0..220.0).contains(&anchor_before));
+    let scroll_before = adjustment.value();
+    let reads_before = fixture.membership.load(Ordering::Acquire);
+    click(window, id, &focused);
+    pump_until(|| {
+        !this.mutation_busy.get() && !feed.adjustment_guard.get() && removed.parent().is_none()
+    });
+    focused.emit_clicked();
+    assert!(
+        !this.mutation_busy.get(),
+        "a detached row cannot send another write"
+    );
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    assert_eq!(fixture.unlikes.load(Ordering::Acquire), 1);
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before + 1);
+    let after = adjustment.value();
+    let anchor_after = anchor.compute_bounds(&scroll).unwrap().y();
+    assert!(
+        (after - scroll_before).abs() <= 2.0 && (anchor_after - anchor_before).abs() <= 2.0,
+        "scroll {scroll_before} -> {after}, row {anchor_before} -> {anchor_after}",
+    );
+    assert_eq!(feed.rows.row_at_index(20), Some(retained.clone()));
+    let focus = gtk::prelude::GtkWindowExt::focus(window).unwrap();
+    assert!(focus == retained || focus.is_ancestor(&retained));
+    assert_eq!(this.model.borrow().queue.context(), Some(&played));
+    {
+        let data = feed.data.borrow();
+        assert!(data.context(20).is_none());
+        let next = data.context(21).unwrap();
+        assert_eq!(next.items()[next.current_index()].id, "100021");
+        assert_eq!(next.source_position(next.current_index()), Some(21));
+        assert!(feed.index.borrow().complete);
+    }
+
+    adjustment.set_value(0.0);
     query(window, id, &feed, "Original 102402");
     let position = feed.data.borrow().filter.visible()[0];
     assert_eq!(feed.data.borrow().items[position].id, "102402");
     assert_eq!(row_count(&feed.rows), 1);
     assert_eq!(fixture.batches.load(Ordering::Acquire), 49);
+
+    fixture.lose_unlike_response.store(true, Ordering::Release);
+    let row = feed.rows.row_at_index(0).unwrap();
+    let heart = like_button(&row);
+    let reads_before = fixture.membership.load(Ordering::Acquire);
+    click(window, id, &heart);
+    pump_until(|| feed.unconfirmed_likes.borrow().contains("102402"));
+    assert_eq!(row_count(&feed.rows), 1, "an uncertain write keeps the row");
+    assert_eq!(fixture.unlikes.load(Ordering::Acquire), 2);
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before);
+    click(window, id, &heart);
+    pump_until(|| !this.mutation_busy.get() && row.parent().is_none());
+    assert_eq!(
+        fixture.unlikes.load(Ordering::Acquire),
+        2,
+        "recovery uses only GET"
+    );
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before + 1);
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    assert!(feed.unconfirmed_likes.borrow().is_empty());
+    assert_eq!(
+        feed.filter_ui.as_ref().unwrap().search.text(),
+        "Original 102402"
+    );
+    assert_eq!(this.model.borrow().queue.context(), Some(&played));
     window.close();
     pump_until(|| !window.is_visible());
 }
@@ -540,8 +632,8 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
         ] {
             window.set_default_size(width, height);
             test_input::wait_for_layout(window, &bar.search);
+            pump_until(|| bar.status.is_mapped());
             assert!(bar.search.width() > 100 && bar.search.height() > 20);
-            assert!(bar.status.is_mapped());
             assert_eq!(row_count(&feed.rows), 1);
             capture_native(&format!(
                 "v08-library-{label}-{}",

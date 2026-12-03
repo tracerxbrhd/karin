@@ -211,6 +211,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(media_seconds: i32) -> Self {
+        Self::with_similar_tracks(media_seconds, false)
+    }
+
+    fn with_similar_tracks(media_seconds: i32, similar_tracks: bool) -> Self {
         let mut art = BTreeMap::new();
         for size in [200, 400, 1000] {
             for (index, color) in [
@@ -429,6 +433,9 @@ impl Fixture {
                             assert!(headers.starts_with("GET "));
                             json!({"result":{"tracks":tracks,"pager":{"page":0,"perPage":50,"total":8}}})
                         }
+                        "/tracks/1/similar" if similar_tracks => json!({"result": {
+                            "track": {"id": 1}, "similarTracks": [{"id": 2}, {"id": 3}, {"id": 4}]
+                        }}),
                         "/tracks" => {
                             let form = reqwest::Url::parse(&format!(
                                 "http://127.0.0.1/?{}",
@@ -3604,7 +3611,8 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     settings.set_gtk_enable_animations(false);
     let _manager = WindowManager::start();
     // Software HiDPI rendering and PNG capture also take time during playback.
-    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(30), true, true);
+    let (fixture, _app, ui, _, _) =
+        populated_window_with_fixture(Fixture::with_similar_tracks(30, true), true, true);
     let this = &ui.music.controller;
     let serial = this.music_serial();
     let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
@@ -3762,19 +3770,6 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     assert_eq!(play, named_widget(&now, "music-now-playing-play"));
     capture("personalized-now-playing-centered");
     let panel = named_widget(&now, "music-now-playing-panel");
-    native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
-    pump(|| panel.is_mapped() && cover.is_mapped());
-    if high_contrast {
-        assert!(backdrop.panel_blur_for_test().is_none());
-    } else {
-        pump(|| {
-            backdrop
-                .panel_blur_for_test()
-                .zip(panel.compute_bounds(&backdrop))
-                .is_some_and(|(node, bounds)| node.bounds() == bounds)
-        });
-        capture("personalized-now-playing-panel-blur");
-    }
     let panel_slot = panel.parent().unwrap();
     let split_body = panel_slot.parent().unwrap();
     let body_clamp = split_body.parent().unwrap();
@@ -3792,6 +3787,41 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
             details.x(),
         ]
     };
+    let info_tab = named_widget(&now, "music-now-playing-info");
+    let lyrics_tab = named_widget(&now, "music-now-playing-lyrics");
+    let player_tab = named_widget(&now, "music-now-playing-player");
+    let similar_rows = named_widget(&panel, "music-similar-rows");
+    let similar_insets = || {
+        if !similar_rows.is_mapped() || similar_rows.first_child().is_none() {
+            return None;
+        }
+        similar_rows.compute_bounds(&panel).map(|bounds| {
+            let left = bounds.x();
+            let right = panel.width() as f32 - left - bounds.width();
+            (left, right, bounds.width())
+        })
+    };
+    let filled_info = || {
+        similar_insets().is_some_and(|(left, right, _)| {
+            (16.0..=24.0).contains(&left) && (16.0..=24.0).contains(&right)
+        })
+    };
+    native_click(&ui, &info_tab);
+    pump(filled_info);
+    let original_info_split = split_geometry();
+    native_click(&ui, &lyrics_tab);
+    pump(|| panel.is_mapped() && cover.is_mapped());
+    if high_contrast {
+        assert!(backdrop.panel_blur_for_test().is_none());
+    } else {
+        pump(|| {
+            backdrop
+                .panel_blur_for_test()
+                .zip(panel.compute_bounds(&backdrop))
+                .is_some_and(|(node, bounds)| node.bounds() == bounds)
+        });
+        capture("personalized-now-playing-panel-blur");
+    }
     let panel_insets = || {
         panel.compute_bounds(&panel_slot).map(|bounds| {
             let top = bounds.y();
@@ -3840,6 +3870,12 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     ui.window.maximize();
     pump(|| ui.window.is_maximized() && panel_balanced());
     capture("personalized-now-playing-panel-maximized");
+    native_click(&ui, &info_tab);
+    pump(|| panel.width() >= 500 && filled_info());
+    assert_eq!(split_geometry(), original_info_split);
+    capture("personalized-now-playing-info-maximized");
+    native_click(&ui, &lyrics_tab);
+    pump(panel_balanced);
     ui.window.fullscreen();
     pump(|| ui.window.is_fullscreen() && panel_balanced());
     apply(
@@ -3863,7 +3899,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         NowPlayingLayout::Auto,
     );
     pump(|| panel.is_mapped() && cover.is_mapped() && panel_windowed());
-    native_click(&ui, &named_widget(&now, "music-now-playing-player"));
+    native_click(&ui, &player_tab);
     pump(|| !panel.is_mapped());
 
     // Only the active stack page receives a current allocation. The workspace
@@ -3920,6 +3956,15 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         NowPlayingLayout::Auto
     );
     capture("personalized-now-playing-narrow");
+    native_click(&ui, &info_tab);
+    pump(|| {
+        !cover.is_mapped()
+            && similar_insets().is_some_and(|(left, right, width)| {
+                left >= 19.0 && right >= 19.0 && (left - right).abs() <= 1.0 && width <= 345.0
+            })
+    });
+    native_click(&ui, &player_tab);
+    pump(|| cover.is_mapped() && !panel.is_mapped());
     resize_player(1280, 820);
     pump(|| layout.orientation() == gtk::Orientation::Vertical);
     assert_eq!(serial, this.music_serial());

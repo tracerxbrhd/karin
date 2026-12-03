@@ -565,7 +565,7 @@ fn assert_labels(this: &Controller, local: bool) {
     }
 }
 
-fn cache_row_columns(window: &adw::ApplicationWindow, row: &gtk::ListBoxRow) -> [f32; 5] {
+fn cache_row_columns(window: &adw::ApplicationWindow, row: &gtk::ListBoxRow) -> [f32; 4] {
     let column = find_named(row.upcast_ref(), "music-track-cache-column").unwrap();
     super::super::super::super::super::test_input::wait_for_layout(window, &column);
     assert_eq!(column.width(), 16);
@@ -574,16 +574,14 @@ fn cache_row_columns(window: &adw::ApplicationWindow, row: &gtk::ListBoxRow) -> 
     assert!(!indicator.is_focusable());
     let duration = column.next_sibling().unwrap();
     assert!(duration.has_css_class("music-track-duration"));
-    let play = duration.next_sibling().unwrap();
-    assert_eq!(play.widget_name(), "music-track-play");
-    let like = play.next_sibling().unwrap();
+    let like = duration.next_sibling().unwrap();
     assert_eq!(like.widget_name(), "music-loaded-liked-marker");
     let menu = like.next_sibling().unwrap();
     assert!(menu.is::<gtk::MenuButton>() && menu.next_sibling().is_none());
     let body = column.parent().unwrap();
     let body_bounds = body.compute_bounds(window).unwrap();
     let mut previous_right = column.compute_bounds(window).unwrap().x();
-    [column, duration, play, like, menu].map(|widget| {
+    [column, duration, like, menu].map(|widget| {
         let bounds = widget.compute_bounds(window).unwrap();
         assert!(bounds.x() >= previous_right);
         previous_right = bounds.x() + bounds.width();
@@ -591,7 +589,7 @@ fn cache_row_columns(window: &adw::ApplicationWindow, row: &gtk::ListBoxRow) -> 
     })
 }
 
-fn assert_stable_columns(before: &[f32; 5], after: &[f32; 5]) {
+fn assert_stable_columns(before: &[f32; 4], after: &[f32; 4]) {
     for (before, after) in before.iter().zip(after) {
         assert!(
             (before - after).abs() <= 1.0,

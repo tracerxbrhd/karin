@@ -434,14 +434,14 @@ impl Controller {
                     let marker_snapshot = snapshot.clone();
                     let marker_owner = weak.clone();
                     let marker: catalog_layout::CatalogMarker = Rc::new(move |current| {
-                        marker_owner
-                            .upgrade()
-                            .is_some_and(|this| this.model.borrow().generation == generation)
-                            && continuous_loading::liked_preview_matches_current(
-                                marker_snapshot.items(),
-                                index,
-                                current,
-                            )
+                        marker_owner.upgrade().is_some_and(|this| {
+                            this.model.borrow().generation == generation
+                                && this.liked_overview_matches_current(
+                                    marker_snapshot.items(),
+                                    index,
+                                    current,
+                                )
+                        })
                     });
                     let resolve = Rc::new(move || {
                         let this = weak.upgrade()?;

@@ -552,7 +552,6 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     assert_eq!(filter.index_action.label().as_deref(), Some("Продолжить"));
     capture_native("collection-filter-append");
     let row = liked.rows.row_at_index(2).unwrap();
-    let late_play = find_button(row.upcast_ref(), "music-track-play").unwrap();
     click(window, id, &row);
     pump_until(|| counts.offers.load(Ordering::Acquire) > 0 && !this.music_requested());
     {
@@ -568,7 +567,7 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     let original_serial = this.music_serial();
     let original_offers = counts.offers.load(Ordering::Acquire);
     query(window, id, &liked, "no-match");
-    late_play.emit_clicked();
+    row.activate_action("catalog-row.activate", None).unwrap();
     settle(150);
     assert_eq!(
         this.model.borrow().queue.context(),
@@ -797,7 +796,7 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     drain(this);
     let before = counts.all.load(Ordering::Acquire);
     artist.filter_ui.as_ref().unwrap().search.set_text("late");
-    late_play.emit_clicked();
+    row.activate_action("catalog-row.activate", None).unwrap();
     settle(150);
     assert_eq!(counts.all.load(Ordering::Acquire), before);
     assert!(this.model.borrow().queue.items().is_empty());

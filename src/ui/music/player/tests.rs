@@ -4588,17 +4588,16 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
             "retired Wave rows cannot offer playback"
         );
         let mut child = row.child().unwrap().first_child();
-        let mut play_checked = false;
+        let mut checked_menu = false;
         while let Some(widget) = child {
             child = widget.next_sibling();
-            if widget.widget_name() == "music-queue-play" {
-                assert!(!widget.is_sensitive());
-                play_checked = true;
-            } else if widget.widget_name() == "music-queue-more" {
+            assert_ne!(widget.widget_name(), "music-queue-play");
+            if widget.widget_name() == "music-queue-more" {
                 assert!(widget.is_sensitive(), "Details/remove remain available");
+                checked_menu = true;
             }
         }
-        assert!(play_checked);
+        assert!(checked_menu);
     }
 
     assert!(!modes_this.widgets.previous.is_sensitive());

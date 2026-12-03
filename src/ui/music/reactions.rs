@@ -643,15 +643,12 @@ impl Controller {
         let playback_target = self.reaction_playback_target();
         let detail_views = self.retire_detail_likes(&id);
         widgets.unknown("Сохраняем и проверяем отметки…", false);
-        for operation in [
-            Operation::CurrentLikeRead,
-            Operation::Library,
-            Operation::InitialLibrary,
-        ] {
-            self.requests.borrow_mut().invalidate(operation);
-        }
-        self.invalidate_liked_feeds();
+        self.requests
+            .borrow_mut()
+            .invalidate(Operation::CurrentLikeRead);
+        self.begin_liked_membership_edit();
         let cache = self.persistent_cache();
+        let changed_id = id.clone();
         self.run(
             Operation::Mutation,
             move |service, token| {
@@ -682,12 +679,6 @@ impl Controller {
                     },
                     result.as_ref().err().copied(),
                 );
-                this.model.borrow_mut().liked = None;
-                for operation in [Operation::Library, Operation::InitialLibrary] {
-                    this.requests.borrow_mut().invalidate(operation);
-                }
-                this.invalidate_liked_feeds();
-                this.render_collection_overview();
                 if let Err(InteractionError::Music(
                     error @ (MusicError::AccessDenied | MusicError::Unauthenticated),
                 )) = result
@@ -695,13 +686,16 @@ impl Controller {
                     this.show_error(error);
                     return;
                 }
-                detail_views.finish(
-                    result.map(|state| match state {
-                        ReactionRead::Both(state) => state.liked,
-                        ReactionRead::LikeOnly(liked, _) => liked,
-                    }),
-                    true,
+                let liked = result.map(|state| match state {
+                    ReactionRead::Both(state) => state.liked,
+                    ReactionRead::LikeOnly(liked, _) => liked,
+                });
+                this.finish_liked_membership_edit(
+                    &changed_id,
+                    liked,
+                    kind == TrackReaction::Like && enabled,
                 );
+                detail_views.finish(liked, true);
                 if this.current_reaction_group(&widgets) {
                     widgets.finish(result, true);
                 }

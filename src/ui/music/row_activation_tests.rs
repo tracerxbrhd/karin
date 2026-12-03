@@ -706,11 +706,6 @@ fn native_catalog_rows_mouse_keyboard_details_and_delivery() {
     assert!(contains_text(next.upcast_ref(), "Далее"));
     let unavailable = this.queue_row_at_physical(1).unwrap();
     assert!(!unavailable.is_activatable());
-    assert!(
-        !named_button(unavailable.upcast_ref(), "music-queue-play")
-            .unwrap()
-            .is_sensitive()
-    );
     let before_unavailable = counts.lock().unwrap().clone();
     click(window, id, &unavailable);
     assert_eq!(*counts.lock().unwrap(), before_unavailable);
@@ -721,11 +716,8 @@ fn native_catalog_rows_mouse_keyboard_details_and_delivery() {
             row.height() <= 72,
             "queue rows retain compact music density"
         );
-        for action in [
-            "music-queue-play",
-            "music-queue-details",
-            "music-queue-remove",
-        ] {
+        assert!(named_button(row.upcast_ref(), "music-queue-play").is_none());
+        for action in ["music-queue-details", "music-queue-remove"] {
             let button = named_button(row.upcast_ref(), action).unwrap();
             assert!(button.label().is_none(), "queue actions use native icons");
             assert!(

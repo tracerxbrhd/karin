@@ -2860,20 +2860,6 @@ mod tests {
         // Retiring its loaded snapshot must restart at page zero/new epoch,
         // never append the next cursor to the former membership snapshot.
         let old_epoch = liked_feed.data.borrow().epoch;
-        let old_play = first_row
-            .child()
-            .and_downcast::<gtk::Box>()
-            .and_then(|body| {
-                let mut child = body.first_child();
-                while let Some(widget) = child {
-                    child = widget.next_sibling();
-                    if widget.widget_name() == "music-track-play" {
-                        return widget.downcast::<gtk::Button>().ok();
-                    }
-                }
-                None
-            })
-            .expect("retained source row Play action");
         let old_menu = first_row
             .child()
             .unwrap()
@@ -2932,7 +2918,9 @@ mod tests {
             50
         );
         assert!(this.model.borrow().queue.items().is_empty());
-        old_play.emit_clicked();
+        first_row
+            .activate_action("catalog-row.activate", None)
+            .unwrap();
         assert!(
             this.model.borrow().queue.items().is_empty(),
             "retired-source actions cannot play against a new membership cursor"
