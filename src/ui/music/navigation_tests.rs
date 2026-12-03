@@ -608,7 +608,16 @@ fn native_catalog_navigation_latest_actions() {
                         .success()
                 );
             };
-            assert!(category.child_focus(gtk::DirectionType::TabForward));
+            super::test_input::wait_for_layout(&window, &category);
+            let category_focused = || {
+                gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|focus| {
+                    focus == *category.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&category)
+                })
+            };
+            if !category_focused() {
+                assert!(category.child_focus(gtk::DirectionType::TabForward));
+            }
+            assert!(category_focused());
             input("space");
             let popup = category.popover().unwrap();
             pump_until(|| popup.is_mapped());

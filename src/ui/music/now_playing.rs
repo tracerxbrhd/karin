@@ -185,7 +185,9 @@ impl NowPlaying {
         height_layout.set_child(Some(&body_clamp));
         width_layout.set_child(Some(&height_layout));
         width_layout.set_vexpand(true);
-        foreground.append(&width_layout);
+        let body_fade = layout::SectionFade::new(&width_layout, "music-now-playing-body-departing");
+        body_fade.widget().set_vexpand(true);
+        foreground.append(body_fade.widget());
 
         let cover = gtk::Overlay::new();
         cover.add_css_class("music-now-playing-cover");
@@ -340,6 +342,7 @@ impl NowPlaying {
             artwork_layout,
             player,
             panel,
+            body_fade,
             backdrop.clone(),
             tabs.clone(),
         ));
@@ -416,6 +419,14 @@ impl NowPlaying {
 
     pub(super) fn set_section(&self, section: Section) {
         self.layout.set_section(section);
+    }
+
+    pub(super) fn switch_section(&self, section: Section, update_content: impl FnOnce()) {
+        self.layout.switch_section(section, update_content);
+    }
+
+    pub(super) fn cancel_section_fade(&self) {
+        self.layout.cancel_section_fade();
     }
 
     pub(super) fn apply_preferences(

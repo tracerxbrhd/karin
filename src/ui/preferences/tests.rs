@@ -87,6 +87,7 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
         discord_presence: true,
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+        audio_quality: AudioQuality::Standard,
     };
     let state = State {
         values: RefCell::new(values.clone()),
@@ -482,6 +483,26 @@ fn preferences_named(view: &PreferencesView, name: &str) -> gtk::Widget {
     }
     find(view.dialog.upcast_ref(), name)
         .unwrap_or_else(|| panic!("preferences widget {name} is missing"))
+}
+
+fn mapped_combo_option(widget: &gtk::Widget, text: &str) -> Option<gtk::Widget> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    if widget
+        .downcast_ref::<gtk::Label>()
+        .is_some_and(|label| label.label() == text)
+    {
+        let mut item = widget.clone();
+        while let Some(parent) = item.parent() {
+            if parent.is::<gtk::ListView>() || parent.is::<gtk::ListBox>() {
+                return Some(item);
+            }
+            item = parent;
+        }
+    }
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+        .find_map(|child| mapped_combo_option(&child, text))
 }
 
 fn section(view: &PreferencesView, name: &str) -> gtk::ToggleButton {
@@ -1321,9 +1342,16 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     let design_changes = changes.borrow().len();
     capture(id, "preferences-personalization");
     let appearance_jump = preferences_named(&view, "preferences-category-appearance");
+    let appearance_group = preferences_named(&view, "preferences-group-appearance");
     click(&window, id, &appearance_jump);
     pump_until(|| {
-        coordinates(&window, view.personalization.scheme.button(0).upcast_ref()).is_some()
+        // The jump targets the group, whose header must be visible. GTK's
+        // focus scroll and center-point picking within the first preview
+        // button are independent from a successful category jump.
+        appearance_group.has_css_class(highlight)
+            && appearance_group
+                .compute_bounds(&view.personalization.page.widget)
+                .is_some_and(|bounds| (-1.0..64.0).contains(&bounds.y()))
     });
     assert!(!view.personalization.color_row.is_visible());
     view.personalization.accent.set_selected(2);
@@ -1333,7 +1361,6 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         crate::settings::AccentMode::Custom
     );
     let pink_preset = view.personalization.preset(4);
-    pump_until(|| coordinates(&window, pink_preset.upcast_ref()).is_some());
     click(&window, id, pink_preset);
     assert!(pink_preset.is_active());
     assert_eq!(
@@ -1472,6 +1499,31 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     click(&window, id, &external_switch);
     pump_until(|| changes.borrow().len() == before_external + 2);
     assert!(!changes.borrow().last().unwrap().lyrics_external_auto);
+
+    let compact_general = preferences_named(&view, "preferences-categories-general");
+    click(&window, id, &compact_general);
+    let quality_jump = preferences_named(&view, "preferences-compact-category-playback");
+    pump_until(|| quality_jump.is_mapped());
+    click(&window, id, &quality_jump);
+    pump_until(|| !quality_jump.is_mapped() && view.audio_quality.is_mapped());
+    assert_eq!(view.audio_quality.selected(), AudioQuality::High.index());
+    assert_eq!(view.audio_quality.model().unwrap().n_items(), 3);
+    click(&window, id, &view.audio_quality);
+    let mut option = None;
+    pump_until(|| {
+        option = mapped_combo_option(
+            view.audio_quality.upcast_ref(),
+            AudioQuality::Economy.label(),
+        );
+        option.is_some()
+    });
+    click(&window, id, &option.unwrap());
+    pump_until(|| view.audio_quality.selected() == AudioQuality::Economy.index());
+    assert_eq!(changes.borrow().len(), before_external + 3);
+    assert_eq!(
+        changes.borrow().last().unwrap().audio_quality,
+        AudioQuality::Economy
+    );
     input(&["key", "Escape"]);
     pump_until(|| !view.dialog.is_mapped());
     window.close();

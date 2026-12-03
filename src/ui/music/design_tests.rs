@@ -3084,6 +3084,7 @@ fn native_open_panel_mode(ui: &crate::ui::MainWindow, mode: workspace::PanelMode
 #[test]
 #[ignore = "requires real Gtk/X11 input and a local playback fixture"]
 fn native_now_playing_switches_shared_views_and_restores_workspace() {
+    use super::now_playing::Section;
     use crate::{playback::PlaybackState, queue::RepeatMode};
     use workspace::PanelMode;
 
@@ -3116,6 +3117,41 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     let now = named_widget(&ui.window, "music-now-playing");
     let part = |name| named_widget(&now, name);
     let click = |name| native_click(&ui, &part(name));
+    let outgoing_body = part("music-now-playing-body-departing")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let outgoing_details = part("music-now-playing-details-departing")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let observe_fade = |outgoing: &gtk::Picture| {
+        let starts = Rc::new(Cell::new(0));
+        let frames = Rc::new(Cell::new(0));
+        outgoing.connect_visible_notify({
+            let starts = Rc::clone(&starts);
+            move |outgoing| {
+                if outgoing.is_visible() {
+                    assert!(outgoing.paintable().is_some() && !outgoing.can_target());
+                    starts.set(starts.get() + 1);
+                }
+            }
+        });
+        outgoing.connect_opacity_notify({
+            let frames = Rc::clone(&frames);
+            move |outgoing| {
+                if outgoing.is_visible() && (0.0..1.0).contains(&outgoing.opacity()) {
+                    frames.set(frames.get() + 1);
+                }
+            }
+        });
+        (starts, frames)
+    };
+    let (body_fades, body_frames) = observe_fade(&outgoing_body);
+    let (detail_fades, detail_frames) = observe_fade(&outgoing_details);
+    let finish_section_fade = || {
+        pump(|| !outgoing_body.is_visible() && !outgoing_details.is_visible());
+        assert!(outgoing_body.paintable().is_none() && outgoing_details.paintable().is_none());
+    };
+    let animated = !adw::StyleManager::default().is_high_contrast();
     let presentation = now.parent().and_downcast::<gtk::Stack>().unwrap();
     let directions = Rc::new(RefCell::new(Vec::new()));
     let track_title = part("music-now-playing-title")
@@ -3257,6 +3293,33 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     );
     assert_eq!(this.track_pane.selected().unwrap().id, liked.items[0].id);
     assert!(cover.is_mapped());
+    finish_section_fade();
+    assert_eq!(body_fades.get(), usize::from(animated));
+
+    click("music-now-playing-queue");
+    pump(|| this.widgets.queue_rows.is_mapped());
+    // The pinned detail can switch pages while the wide player's controls
+    // remain active throughout the panel-only transition.
+    assert!(part("music-now-playing-play").is_sensitive() && cover.is_mapped());
+    finish_section_fade();
+    assert_eq!(detail_fades.get(), usize::from(animated));
+    click("music-now-playing-info");
+    pump(|| this.effective_panel_mode() == PanelMode::TrackInfo);
+    finish_section_fade();
+
+    this.show_now_playing_section(Section::Queue);
+    this.show_now_playing_section(Section::Info);
+    assert_eq!(this.effective_panel_mode(), PanelMode::TrackInfo);
+    if animated {
+        assert!(
+            !outgoing_details.is_visible(),
+            "a superseded section image is discarded"
+        );
+    }
+    finish_section_fade();
+    if animated {
+        assert!(body_frames.get() > 0 && detail_frames.get() > 0);
+    }
     click("music-now-playing-lyrics");
     pump(|| this.track_pane.extras.lyrics_widget.is_mapped());
     assert!(this.information_follows_current_playback());
@@ -3323,6 +3386,7 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         media_requests
     );
     click("music-now-playing-player");
+    finish_section_fade();
     click("music-now-playing-play");
     pump(|| {
         this.music_snapshot()
@@ -3395,11 +3459,24 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
             .success()
     );
     pump(|| !volume_popover.is_mapped());
+    let reduced_counts = (body_fades.get(), detail_fades.get());
     click("music-now-playing-lyrics");
     pump(|| lyrics.is_mapped() && !cover.is_mapped());
     assert!(part("music-lyrics-title").is_visible());
     click("music-now-playing-queue");
     pump(|| this.widgets.queue_rows.is_mapped() && !cover.is_mapped());
+    assert_eq!((body_fades.get(), detail_fades.get()), reduced_counts);
+    assert!(!outgoing_body.is_visible() && !outgoing_details.is_visible());
+    settings.set_gtk_enable_animations(true);
+    click("music-now-playing-info");
+    pump(|| this.effective_panel_mode() == PanelMode::TrackInfo && !cover.is_mapped());
+    finish_section_fade();
+    assert_eq!(detail_fades.get(), reduced_counts.1 + usize::from(animated));
+    click("music-now-playing-player");
+    pump(|| cover.is_mapped());
+    finish_section_fade();
+    assert_eq!(body_fades.get(), reduced_counts.0 + usize::from(animated));
+    settings.set_gtk_enable_animations(false);
     click("music-now-playing-back");
     pump(|| !now.is_mapped() && nav.is_mapped() && this.widgets.current_art_button.is_mapped());
     assert!(!presentation.is_transition_running());
@@ -3770,7 +3847,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     assert_eq!(play, named_widget(&now, "music-now-playing-play"));
     capture("personalized-now-playing-centered");
     let panel = named_widget(&now, "music-now-playing-panel");
-    let panel_slot = panel.parent().unwrap();
+    let panel_slot = named_widget(&now, "music-now-playing-panel-slot");
     let split_body = panel_slot.parent().unwrap();
     let body_clamp = split_body.parent().unwrap();
     let transport = named_widget(&now, "music-now-playing-transport-view");

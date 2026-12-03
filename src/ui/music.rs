@@ -487,6 +487,7 @@ impl MusicPane {
         // entire window even when the visible page fits a compact allocation.
         stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
+        stack.set_transition_duration(navigation::SECTION_FADE_MS);
         stack.set_widget_name("music-sections");
         // The window owns one adaptive navigation surface. Internal pages
         // expose this stack to that surface and to keyboard actions.

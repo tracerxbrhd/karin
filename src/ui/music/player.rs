@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::*;
+use crate::settings::AudioQuality;
 use crate::{
     playback::{
         PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackState,
@@ -101,6 +102,7 @@ pub(super) struct MusicPlayback {
     serial: u64,
     track: Option<String>,
     source_occurrence: Option<OccurrenceId>,
+    source_quality: AudioQuality,
     resolving: bool,
     requested: bool,
     cancellation: Option<DeliveryCancellation>,
@@ -138,6 +140,7 @@ impl Default for MusicPlayback {
             serial: 0,
             track: None,
             source_occurrence: None,
+            source_quality: AudioQuality::default(),
             resolving: false,
             requested: false,
             cancellation: None,
@@ -566,6 +569,7 @@ impl Controller {
                 model.queue.current_occurrence_id().cloned(),
             )
         };
+        let quality = self.persistence.borrow().values.audio_quality;
         self.allow_playback_continuation();
         self.stop_music_engine();
         self.widgets.status.set_title("Получаем источник аудио…");
@@ -575,6 +579,7 @@ impl Controller {
             player.serial = player.serial.wrapping_add(1);
             player.track = Some(track.clone());
             player.source_occurrence = occurrence;
+            player.source_quality = quality;
             player.play_intent = autoplay;
             player.requested_position = position;
             player.pending = Some(Intent {
@@ -594,7 +599,7 @@ impl Controller {
     }
 
     fn begin_music_resolution(self: &Rc<Self>) {
-        let (intent, cancellation, retired) = {
+        let (intent, cancellation, retired, quality) = {
             let mut player = self.player.borrow_mut();
             if player.resolving {
                 return;
@@ -605,7 +610,12 @@ impl Controller {
             let cancellation = DeliveryCancellation::new();
             player.cancellation = Some(cancellation.clone());
             player.resolving = true;
-            (intent, cancellation, player.retired.clone())
+            (
+                intent,
+                cancellation,
+                player.retired.clone(),
+                player.source_quality,
+            )
         };
         let (Some(app), Some(service), Some(token)) = (
             self.app.upgrade(),
@@ -645,7 +655,7 @@ impl Controller {
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
                 crate::audio_cache::bridge::resolve(
-                    resolver,
+                    resolver.with_audio_quality(quality),
                     &service,
                     &token,
                     &track,

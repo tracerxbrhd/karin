@@ -7,6 +7,7 @@ use gtk::glib::{Checksum, ChecksumType};
 
 use super::*;
 use crate::playback::{RemotePlaybackSource, permitted_media_host};
+use crate::settings::AudioQuality;
 
 // This fixed checksum prefix is part of the public legacy delivery protocol.
 const LEGACY_CHECKSUM_PREFIX: &[u8] = b"XGRlBW9FXlekgbPrRHuSiA";
@@ -309,6 +310,7 @@ fn logical_descriptor_object(url: &Url) -> Option<[u8; 32]> {
 pub struct StreamResolver {
     transport: DeliveryProbe,
     media_fixture_origin: Option<Url>,
+    quality: AudioQuality,
 }
 
 impl fmt::Debug for StreamResolver {
@@ -322,7 +324,13 @@ impl StreamResolver {
         Ok(Self {
             transport: DeliveryProbe::new()?,
             media_fixture_origin: None,
+            quality: AudioQuality::default(),
         })
+    }
+
+    pub(crate) fn with_audio_quality(mut self, quality: AudioQuality) -> Self {
+        self.quality = quality;
+        self
     }
 
     /// Resolve only after an explicit user playback action. Existing Music
@@ -608,10 +616,9 @@ impl StreamResolver {
                 }
             };
             let bitrate = option.bitrate_in_kbps.unwrap_or(0);
-            if selected
-                .as_ref()
-                .is_none_or(|(selected_bitrate, _, _)| bitrate > *selected_bitrate)
-            {
+            if selected.as_ref().is_none_or(|(selected_bitrate, _, _)| {
+                bitrate_rank(self.quality, bitrate) > bitrate_rank(self.quality, *selected_bitrate)
+            }) {
                 selected = Some((bitrate, url, option.gain));
             }
         }
@@ -657,7 +664,26 @@ impl StreamResolver {
                 metadata_fixture_origin: Some(fixture(metadata_origin)),
             },
             media_fixture_origin: Some(fixture(media_origin)),
+            quality: AudioQuality::default(),
         }
+    }
+}
+
+fn bitrate_rank(quality: AudioQuality, bitrate: u32) -> (u8, u32) {
+    if bitrate == 0 {
+        // Missing optional metadata remains playable as a last resort.
+        return (0, 0);
+    }
+    let ceiling = match quality {
+        AudioQuality::Economy => 128,
+        AudioQuality::Standard => 192,
+        AudioQuality::High => u32::MAX,
+    };
+    if bitrate <= ceiling {
+        (2, bitrate)
+    } else {
+        // If every known offer exceeds the preference, choose the smallest.
+        (1, u32::MAX - bitrate)
     }
 }
 

@@ -12,7 +12,7 @@ use adw::prelude::*;
 use crate::{
     cache::CacheStats,
     discord_presence::Status as DiscordStatus,
-    settings::{CacheLimit, Preferences, UiStyle},
+    settings::{AudioQuality, CacheLimit, Preferences, UiStyle},
 };
 
 mod navigation;
@@ -92,6 +92,7 @@ pub(super) struct PreferencesView {
     system_style_row: adw::ActionRow,
     personalization: PersonalizationPage,
     close_to_tray: adw::SwitchRow,
+    audio_quality: adw::ComboRow,
     remember: adw::SwitchRow,
     external_lyrics: adw::SwitchRow,
     discord: adw::SwitchRow,
@@ -208,6 +209,28 @@ impl PreferencesView {
         });
         window.add(&close_to_tray);
         page.add("window", &window);
+
+        let playback = adw::PreferencesGroup::builder()
+            .title("Воспроизведение")
+            .build();
+        let quality_options = gtk::StringList::new(&AudioQuality::ALL.map(AudioQuality::label));
+        let audio_quality = adw::ComboRow::builder()
+            .title("Качество звука")
+            .subtitle("Применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.")
+            .subtitle_lines(0)
+            .model(&quality_options)
+            .build();
+        audio_quality.set_widget_name("preferences-audio-quality");
+        audio_quality.connect_selected_notify({
+            let state = Rc::clone(&state);
+            move |row| {
+                if let Some(&quality) = AudioQuality::ALL.get(row.selected() as usize) {
+                    state.change(|values| values.audio_quality = quality);
+                }
+            }
+        });
+        playback.add(&audio_quality);
+        page.add("playback", &playback);
 
         let lyrics = adw::PreferencesGroup::builder()
             .title("Тексты песен")
@@ -487,6 +510,7 @@ impl PreferencesView {
             system_style_row,
             personalization,
             close_to_tray,
+            audio_quality,
             remember,
             external_lyrics,
             discord,
@@ -536,6 +560,9 @@ impl PreferencesView {
         self.personalization.render(&snapshot.values, ready);
         self.close_to_tray.set_active(snapshot.values.close_to_tray);
         self.close_to_tray.set_sensitive(ready);
+        self.audio_quality
+            .set_selected(snapshot.values.audio_quality.index());
+        self.audio_quality.set_sensitive(ready);
         self.external_lyrics
             .set_active(snapshot.values.lyrics_external_auto);
         self.external_lyrics.set_sensitive(ready);

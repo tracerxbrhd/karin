@@ -55,6 +55,8 @@
       <description>
         <p>Customize the accent, the Now Playing backdrop and layout, and the position and density of navigation and player controls.</p>
         <p xml:lang="ru">Настраивайте акцент, фон и компоновку экрана «Сейчас играет», положение навигации и плотность интерфейса.</p>
+        <p>Browse personalized recommendations and trends with smoother page and track list transitions. Choose MP3 quality in Playback settings for the next track.</p>
+        <p xml:lang="ru">Просматривайте рекомендации и тренды с плавными переходами между разделами и в списках треков. Выбирайте качество MP3 для следующего трека в настройках воспроизведения.</p>
       </description>
     </release>
     <release version="0.10.0" date="2026-11-29" type="stable">

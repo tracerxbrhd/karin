@@ -19,6 +19,7 @@ struct Counts {
     all: AtomicUsize,
     accounts: AtomicUsize,
     membership: AtomicUsize,
+    track_batches: AtomicUsize,
     owned: AtomicUsize,
     liked_playlists: AtomicUsize,
     posts: AtomicUsize,
@@ -143,6 +144,12 @@ fn serve(
             liked.store(true, Ordering::Release);
             json!({"result":{"revision":2}})
         }
+        ("POST", "/tracks") => {
+            assert_eq!(form, b"track-ids=42");
+            assert!(liked.load(Ordering::Acquire));
+            counts.track_batches.fetch_add(1, Ordering::AcqRel);
+            json!({"result":[{"id":42,"title":"Synthetic refresh track","available":true}]})
+        }
         ("GET", "/users/1234/playlists/list") => {
             counts.owned.fetch_add(1, Ordering::AcqRel);
             let (lock, changed) = &*release;
@@ -166,7 +173,7 @@ fn serve(
         {
             crate::ui::music::tests::empty_secondary_catalog_response(path).unwrap()
         }
-        _ => panic!("unexpected synthetic refresh/Like route"),
+        _ => panic!("unexpected synthetic refresh/Like route: {method} {path}"),
     };
     let body = response.to_string();
     write!(
@@ -302,6 +309,7 @@ pub(super) fn exercise_refresh_like_independence() {
 
     // The old shared Library lane would queue this unrelated Liked read behind
     // the blocked playlist response, then cancel that refresh's UI callback.
+    this.widgets.stack.set_visible_child_name("library");
     this.widgets.library_mode.set_selected(0);
     this.load_library_refresh(0);
     pump_until(|| {
@@ -324,7 +332,17 @@ pub(super) fn exercise_refresh_like_independence() {
             && like.is_sensitive()
     });
     assert!(contains_text(controls.upcast_ref(), "В любимом"));
-    assert_eq!(counts.membership.load(Ordering::Acquire), 3);
+    // The verified write also readmits the visible Liked Tracks page. Its
+    // membership and hydration must finish while the playlist read is held.
+    pump_until(|| {
+        this.model.borrow().liked.as_ref().is_some_and(|result| {
+            result.as_ref().is_ok_and(|page| {
+                page.items.len() == 1 && page.items[0].id == "42" && !page.has_more
+            })
+        })
+    });
+    assert_eq!(counts.membership.load(Ordering::Acquire), 4);
+    assert_eq!(counts.track_batches.load(Ordering::Acquire), 1);
     assert_eq!(this.playlist_refreshing.get(), [true, true]);
     assert!(this.model.borrow().account_valid);
     {
@@ -385,7 +403,7 @@ pub(super) fn exercise_refresh_like_independence() {
     assert_eq!(counts.owned.load(Ordering::Acquire), 1);
     assert_eq!(counts.liked_playlists.load(Ordering::Acquire), 1);
     assert_eq!(counts.posts.load(Ordering::Acquire), 1);
-    assert_eq!(counts.all.load(Ordering::Acquire), 7);
+    assert_eq!(counts.all.load(Ordering::Acquire), 9);
     ui.music.close();
     ui.window.close();
     server.finish();

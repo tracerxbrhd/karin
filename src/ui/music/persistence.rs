@@ -1453,6 +1453,7 @@ impl Controller {
             p.values.lyrics_external_auto = values.lyrics_external_auto;
             p.values.discord_presence = values.discord_presence;
             p.values.close_to_tray = values.close_to_tray;
+            p.values.audio_quality = values.audio_quality;
             p.values.cache_enabled = values.cache_enabled;
             p.values.cache_limit = values.cache_limit;
             if !values.remember_login || (p.supported && !p.values.forget_pending) {
@@ -1470,7 +1471,8 @@ impl Controller {
                 && previous.track_info_open == p.values.track_info_open
                 && previous.lyrics_external_auto == p.values.lyrics_external_auto
                 && previous.discord_presence == p.values.discord_presence
-                && previous.close_to_tray == p.values.close_to_tray;
+                && previous.close_to_tray == p.values.close_to_tray
+                && previous.audio_quality == p.values.audio_quality;
             if cache_changed {
                 if let Some(budget) = &p.cache_budget {
                     let _ =

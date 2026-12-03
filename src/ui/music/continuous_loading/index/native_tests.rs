@@ -106,6 +106,46 @@ fn row_count(rows: &gtk::ListBox) -> usize {
     count
 }
 
+fn assert_bounded_row_arrival(app: &adw::Application) {
+    let list = gtk::ListBox::new();
+    let scroll = gtk::ScrolledWindow::builder().child(&list).build();
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .default_width(360)
+        .default_height(220)
+        .content(&scroll)
+        .build();
+    window.present();
+    pump_until(|| list.is_mapped() && scroll.height() > 0);
+
+    let settings = list.settings();
+    let previous = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let high_contrast = adw::StyleManager::for_display(&list.display()).is_high_contrast();
+    let rows = (0..ROW_ARRIVAL_LIMIT + 3)
+        .map(|index| {
+            let row = gtk::ListBoxRow::builder()
+                .height_request(48)
+                .child(&gtk::Label::new(Some(&format!("Трек {index}"))))
+                .build();
+            list.append(&row);
+            row
+        })
+        .collect::<Vec<_>>();
+    let arrival = RowArrival::default();
+    arrival.show(&list, &scroll, rows.clone());
+    assert_eq!(row_count(&list), rows.len(), "the entire batch is mounted");
+    assert_eq!(rows[0].opacity() == 1.0, high_contrast);
+    assert_eq!(rows[ROW_ARRIVAL_LIMIT].opacity(), 1.0);
+    pump_until(|| rows.iter().all(|row| row.opacity() == 1.0));
+
+    settings.set_gtk_enable_animations(false);
+    arrival.show(&list, &scroll, rows.clone());
+    assert!(rows.iter().all(|row| row.opacity() == 1.0));
+    settings.set_gtk_enable_animations(previous);
+    window.close();
+}
+
 #[test]
 #[ignore = "requires isolated GTK/X11, xdotool and counted local HTTP"]
 fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
@@ -121,6 +161,7 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
+    assert_bounded_row_arrival(&app);
     let ui = crate::ui::build_with_music_pane(
         &app,
         crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),

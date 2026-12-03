@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A bounded, occurrence-preserving loaded view, separate from the live queue.
 
+use super::catalog_layout::{ROW_ARRIVAL_LIMIT, RowArrival};
 use super::*;
 use crate::music::interactions::InteractionError;
 use crate::music::library_index::{
@@ -447,6 +448,7 @@ pub(super) struct TrackFeed {
     windowed: Cell<bool>,
     window_start: Cell<usize>,
     rendered_positions: RefCell<Vec<usize>>,
+    arrival: RowArrival,
     unconfirmed_likes: RefCell<std::collections::BTreeSet<String>>,
     liked_edit_pending: Cell<bool>,
     index: RefCell<CollectionIndex>,
@@ -595,6 +597,7 @@ impl Controller {
             windowed: Cell::new(false),
             window_start: Cell::new(0),
             rendered_positions: RefCell::new(Vec::new()),
+            arrival: RowArrival::default(),
             unconfirmed_likes: RefCell::new(Default::default()),
             liked_edit_pending: Cell::new(false),
             index: RefCell::new(CollectionIndex::default()),
@@ -612,6 +615,7 @@ impl Controller {
             .iter()
             .filter(|old| old.rows == *rows)
         {
+            old.arrival.cancel();
             self.retire_collection_index(old);
             Self::remove_filter_bar(old);
         }
@@ -623,6 +627,7 @@ impl Controller {
         let weak_feed = Rc::downgrade(&feed);
         rows.connect_unmap(move |_| {
             if let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade()) {
+                feed.arrival.cancel();
                 this.retire_collection_index(&feed);
                 feed.window_turning.set(false);
                 feed.adjustment_guard.set(false);
@@ -1013,7 +1018,7 @@ impl Controller {
             .map(|feed| feed.origins.borrow().aggregate())
     }
 
-    fn append_feed_row(self: &Rc<Self>, feed: &Feed, index: usize) {
+    fn append_feed_row(self: &Rc<Self>, feed: &Feed, index: usize) -> gtk::ListBoxRow {
         let (track, source_key, removal) = {
             let data = feed.data.borrow();
             (
@@ -1058,7 +1063,7 @@ impl Controller {
             }
         });
         let liked_id = matches!(feed.source, FeedSource::Liked).then(|| track.id.clone());
-        self.track_row_bound(
+        let row = self.track_row_bound(
             &feed.rows,
             track,
             resolve,
@@ -1066,19 +1071,21 @@ impl Controller {
             removal.map(|removal| (Rc::downgrade(feed), removal)),
         );
         if let Some(id) = liked_id
-            && let Some(body) = feed
-                .rows
-                .last_child()
-                .and_downcast::<gtk::ListBoxRow>()
-                .and_then(|row| row.child())
-                .and_downcast::<gtk::Box>()
+            && let Some(body) = row.child().and_downcast::<gtk::Box>()
         {
             let heart = self.loaded_like_button(feed, id);
             let previous = body.last_child().and_then(|child| child.prev_sibling());
             body.insert_child_after(&heart, previous.as_ref());
         }
-        if let Some(row) = feed.rows.last_child().and_downcast::<gtk::ListBoxRow>() {
-            row.set_visible(feed.data.borrow().filter.rank(index).is_some());
+        row.set_visible(feed.data.borrow().filter.rank(index).is_some());
+        row
+    }
+
+    fn show_feed_arrivals(&self, feed: &Feed, rows: Vec<gtk::ListBoxRow>) {
+        if !rows.is_empty()
+            && let Some(scroll) = self.content_scroll.borrow().upgrade()
+        {
+            feed.arrival.show(&feed.rows, &scroll, rows);
         }
     }
 
@@ -1113,11 +1120,16 @@ impl Controller {
             .borrow_mut()
             .append_with_receipt(page, result, receipt);
         if feed.windowed.get() {
-            self.render_collection_window(feed);
+            self.render_collection_rows(feed, range);
         } else {
+            let mut arrived = Vec::new();
             for index in range {
-                self.append_feed_row(feed, index);
+                let row = self.append_feed_row(feed, index);
+                if arrived.len() < ROW_ARRIVAL_LIMIT && row.is_visible() {
+                    arrived.push(row);
+                }
             }
+            self.show_feed_arrivals(feed, arrived);
         }
         self.render_feed_status(feed);
         self.sync_catalog_rows();

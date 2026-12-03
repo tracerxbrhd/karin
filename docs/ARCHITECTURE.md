@@ -77,7 +77,11 @@ stop at 2,000 positions or 100 pages. Opening Liked Tracks displays the first
 page and continues through the collection index in batches of up to 50 tracks.
 A search in an eligible playlist can use the same 20,000-position and 4 MiB
 index. The UI mounts a bounded row window and sorts and filters the available
-index. Click or keyboard activation of a playable catalog or queue row starts
+index. A new batch updates the model and mounts its rows together. A short,
+capped opacity stagger applies to newly visible rows without changing their
+allocation, focus or interaction. Reduced Motion and High Contrast skip it
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Click or keyboard activation of a playable catalog or queue row starts
 its selected occurrence. Auxiliary row actions remain separately focusable.
 The Liked Tracks heart uses the same verified reaction as playback controls.
 Confirmed removals update the visible list and counts in place, retaining the
@@ -117,6 +121,14 @@ exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
 once for the same occurrence and then restore the confirmed position.
+
+The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
+is captured for each new playback occurrence and kept for retries and source
+renewal of that occurrence. High chooses the greatest available MP3 bitrate.
+Standard and Economy prefer the greatest known bitrate up to 192 and 128 kbit/s
+respectively, then the smallest higher known bitrate if needed. Unknown bitrate
+remains playable as a last resort. The selected MP3 bitrate remains part of
+cache admission even when playback falls back to another bitrate.
 
 My Wave starts on request and uses the same player and feedback for every source.
 Rotor receives a typed seed through `POST /rotor/session/new`.
@@ -273,6 +285,10 @@ before restoring the previous primary section and scroll position. The
 navigation history is bounded and cleared on account teardown. The main header
 keeps its Back icon at compact widths and includes the label when space allows.
 The top navigation adds spacing between its four labeled tabs at wide widths.
+Primary navigation and the two Discovery tabs blend their GTK stack pages
+briefly. The selected page owns focus, requests and navigation state as soon
+as it is selected. Reduced Motion and High Contrast select it immediately
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 
 The app menu and Ctrl+O accept public track and album links from
 `https://music.yandex.ru` and `https://music.yandex.com`. The explicit
@@ -295,7 +311,10 @@ side panel intent. The heading shows the admitted playback source across tabs,
 including the selected Wave preset. Restored queues recover their typed source
 without storing display titles. Now Playing borrows the existing Info, Lyrics
 and Queue surface in the expanded layout and follows the active synchronized
-lyric line. The cover always sits above the transport. Automatic layout can show
+lyric line. Section changes briefly fade a noninteractive image of the departing
+view while the live panel switches immediately. Reduced Motion and High Contrast
+apply the new section immediately ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+The cover always sits above the transport. Automatic layout can show
 a detail panel next to the player in a wide window. Single-section layout gives
 each view the full space. The former horizontal setting loads as single-section
 layout.

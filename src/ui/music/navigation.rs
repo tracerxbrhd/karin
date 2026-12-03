@@ -4,6 +4,7 @@
 use super::*;
 
 const HISTORY_LIMIT: usize = 24;
+pub(super) const SECTION_FADE_MS: u32 = 180;
 
 pub(super) type DetailHistory = Vec<(DetailRefresh, f64)>;
 
@@ -39,6 +40,20 @@ fn remember<T>(history: &RefCell<Vec<T>>, entry: T) {
     history.push(entry);
 }
 
+pub(super) fn select_stack_page(stack: &gtk::Stack, page: &str) {
+    let transition = if stack.is_mapped()
+        && stack.settings().is_gtk_enable_animations()
+        && !adw::StyleManager::for_display(&stack.display()).is_high_contrast()
+    {
+        gtk::StackTransitionType::Crossfade
+    } else {
+        gtk::StackTransitionType::None
+    };
+    // GTK retains the outgoing frame for painting while navigation, focus and
+    // request ownership advance to the live route immediately.
+    stack.set_visible_child_full(page, transition);
+}
+
 impl Controller {
     pub(super) fn navigate_music_section(self: &Rc<Self>, page: &'static str) {
         let current = self.widgets.stack.visible_child_name();
@@ -72,7 +87,7 @@ impl Controller {
     }
 
     fn show_music_section(self: &Rc<Self>, page: &str) {
-        self.widgets.stack.set_visible_child_name(page);
+        select_stack_page(&self.widgets.stack, page);
         if matches!(page, "library" | "playlists") {
             let mode = u32::from(page == "playlists");
             let selection = &self.widgets.library_mode;

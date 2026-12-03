@@ -370,6 +370,14 @@ impl TrackPane {
     }
 
     pub(super) fn set_mode(&self, mode: super::workspace::PanelMode) {
+        self.set_page(mode, gtk::StackTransitionType::Crossfade);
+    }
+
+    pub(super) fn set_mode_immediately(&self, mode: super::workspace::PanelMode) {
+        self.set_page(mode, gtk::StackTransitionType::None);
+    }
+
+    fn set_page(&self, mode: super::workspace::PanelMode, transition: gtk::StackTransitionType) {
         use super::workspace::PanelMode;
         if self.state.mode.replace(mode) == mode {
             return;
@@ -381,11 +389,14 @@ impl TrackPane {
             PanelMode::Queue => "Очередь",
             PanelMode::Closed | PanelMode::TrackInfo => "О треке",
         });
-        self.pages.set_visible_child_name(match mode {
-            PanelMode::Lyrics => "lyrics",
-            PanelMode::Queue => "queue",
-            PanelMode::Closed | PanelMode::TrackInfo => "track",
-        });
+        self.pages.set_visible_child_full(
+            match mode {
+                PanelMode::Lyrics => "lyrics",
+                PanelMode::Queue => "queue",
+                PanelMode::Closed | PanelMode::TrackInfo => "track",
+            },
+            transition,
+        );
         self.update_header();
     }
 

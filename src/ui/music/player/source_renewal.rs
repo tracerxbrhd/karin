@@ -320,7 +320,10 @@ impl Controller {
         } else {
             self.audio_cache_binding()
         };
-        let fixture = self.player.borrow().fixture_resolver.clone();
+        let (fixture, quality) = {
+            let player = self.player.borrow();
+            (player.fixture_resolver.clone(), player.source_quality)
+        };
         let weak = Rc::downgrade(self);
         let hold = app.hold();
         glib::spawn_future_local(async move {
@@ -331,7 +334,7 @@ impl Controller {
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
                 crate::audio_cache::bridge::resolve(
-                    resolver,
+                    resolver.with_audio_quality(quality),
                     &service,
                     &token,
                     &track,

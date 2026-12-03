@@ -386,6 +386,7 @@ impl Discovery {
         let sections = gtk::Stack::builder()
             .vhomogeneous(false)
             .hhomogeneous(false)
+            .transition_duration(navigation::SECTION_FADE_MS)
             .build();
         let personal_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
         let trends_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
@@ -455,11 +456,10 @@ impl Discovery {
                 {
                     let discovery = &this.widgets.discovery;
                     let trends = discovery.trends_tab.is_active();
-                    discovery.sections.set_visible_child_name(if trends {
-                        "trends"
-                    } else {
-                        "for-you"
-                    });
+                    navigation::select_stack_page(
+                        &discovery.sections,
+                        if trends { "trends" } else { "for-you" },
+                    );
                     discovery.load(&this, false);
                 }
             });

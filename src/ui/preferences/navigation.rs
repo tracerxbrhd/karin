@@ -415,7 +415,12 @@ impl CategoryJump {
     ) {
         let prior_focus = focus.as_ref().and_then(glib::WeakRef::upgrade);
         if focused_widget(viewport) == prior_focus {
+            // Moving focus into the group must not let GTK issue a competing
+            // scroll to an inner control after the category jump lands.
+            let scroll_to_focus = viewport.is_scroll_to_focus();
+            viewport.set_scroll_to_focus(false);
             group.child_focus(gtk::DirectionType::TabForward);
+            viewport.set_scroll_to_focus(scroll_to_focus);
         }
         group.add_css_class(HIGHLIGHT);
         if viewport.settings().is_gtk_enable_animations()

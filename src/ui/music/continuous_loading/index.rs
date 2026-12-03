@@ -41,6 +41,14 @@ enum IndexReply {
 
 impl Controller {
     pub(super) fn render_collection_window(self: &Rc<Self>, feed: &Feed) {
+        self.render_collection_rows(feed, 0..0);
+    }
+
+    pub(super) fn render_collection_rows(
+        self: &Rc<Self>,
+        feed: &Feed,
+        admitted: std::ops::Range<usize>,
+    ) {
         let data = feed.data.borrow();
         let count = data.filter.visible().len();
         let window = feed.result_window();
@@ -68,12 +76,18 @@ impl Controller {
         let kept = if reuse { rendered.len() } else { 0 };
         drop(rendered);
         if !reuse {
+            feed.arrival.cancel();
             clear_list(&feed.rows);
         }
-        for index in &positions[kept..] {
-            self.append_feed_row(feed, *index);
+        let mut arrived = Vec::new();
+        for &index in &positions[kept..] {
+            let row = self.append_feed_row(feed, index);
+            if arrived.len() < ROW_ARRIVAL_LIMIT && admitted.contains(&index) {
+                arrived.push(row);
+            }
         }
         feed.rendered_positions.replace(positions);
+        self.show_feed_arrivals(feed, arrived);
     }
 
     pub(super) fn reconcile_liked_rows(
@@ -504,6 +518,7 @@ impl Controller {
                 }
                 completed.index.borrow_mut().busy = false;
                 let mut browsing_page_finished = false;
+                let mut admitted = 0..0;
                 match result {
                     Ok(IndexReply::Manifest(snapshot)) => {
                         completed.restart_required.set(false);
@@ -593,6 +608,7 @@ impl Controller {
                         drop(index);
                         drop(data);
                         if remount_rows {
+                            completed.arrival.cancel();
                             completed.rendered_positions.borrow_mut().clear();
                             clear_list(&completed.rows);
                         }
@@ -600,7 +616,9 @@ impl Controller {
                     Ok(IndexReply::Batch(batch)) => {
                         let mut data = completed.data.borrow_mut();
                         let mut index = completed.index.borrow_mut();
+                        let previous = data.items.len();
                         data.append_indexed(&batch, index.snapshot.as_ref(), index.position_offset);
+                        admitted = previous..data.items.len();
                         index.cursor = batch.next_position;
                         let remaining = index
                             .snapshot
@@ -646,7 +664,7 @@ impl Controller {
                         }
                     }
                 }
-                this.render_collection_window(&completed);
+                this.render_collection_rows(&completed, admitted);
                 this.render_feed_status(&completed);
                 this.sync_catalog_rows();
                 if browsing_page_finished {

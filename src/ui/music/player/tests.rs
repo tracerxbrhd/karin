@@ -28,6 +28,8 @@ struct Counts {
     lookups: usize,
     offers: [usize; 4],
     descriptors: [usize; 4],
+    quality_offers: bool,
+    quality_descriptors: Vec<(usize, u32)>,
     media: [usize; 4],
     range_requests: usize,
     cache_reads: [usize; 4],
@@ -424,10 +426,13 @@ fn serve(
     } else if url.path().starts_with("/tracks/") && url.path().ends_with("/download-info") {
         let track: usize = url.path().split('/').nth(2).unwrap().parse().unwrap();
         assert!((42..=45).contains(&track));
-        let rejected = {
+        let (rejected, quality_offers) = {
             let mut counts = counts.lock().unwrap();
             counts.offers[track - 42] += 1;
-            counts.reject_delivery_track == Some(track)
+            (
+                counts.reject_delivery_track == Some(track),
+                counts.quality_offers,
+            )
         };
         if rejected {
             let _ = write!(
@@ -436,17 +441,38 @@ fn serve(
             );
             return;
         }
-        json_response(
-            &mut stream,
-            json!({"result":[{"codec":"mp3","bitrateInKbps":192,"preview":false,"direct":false,
-            "downloadInfoUrl":format!("{origin}download-info/{track}")}]}),
-        );
-    } else if let Some(track) = url.path().strip_prefix("/download-info/") {
+        let bitrates = match (quality_offers, track) {
+            (true, 44) => &[192, 320][..],
+            (true, _) => &[128, 192, 320][..],
+            (false, _) => &[192][..],
+        };
+        let offers = bitrates
+            .iter()
+            .map(|&bitrate| {
+                let object = if quality_offers {
+                    format!("{track}-{bitrate}")
+                } else {
+                    track.to_string()
+                };
+                json!({"codec":"mp3","bitrateInKbps":bitrate,"preview":false,"direct":false,
+                "downloadInfoUrl":format!("{origin}download-info/{object}")})
+            })
+            .collect::<Vec<_>>();
+        json_response(&mut stream, json!({"result":offers}));
+    } else if let Some(object) = url.path().strip_prefix("/download-info/") {
+        let (track, bitrate) = object
+            .split_once('-')
+            .map_or((object, None), |(track, bitrate)| {
+                (track, Some(bitrate.parse::<u32>().unwrap()))
+            });
         let track: usize = track.parse().unwrap();
         assert!((42..=45).contains(&track));
         {
             let mut state = counts.lock().unwrap();
             state.descriptors[track - 42] += 1;
+            if let Some(bitrate) = bitrate {
+                state.quality_descriptors.push((track, bitrate));
+            }
             if track == 45 {
                 state.slow_started = true;
             }
@@ -890,6 +916,7 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     gtk::init().unwrap();
     adw::init().unwrap();
     let fixture = Fixture::new();
+    fixture.counts.lock().unwrap().quality_offers = true;
     let (_app, ui) = player_window(&fixture);
     let pane = &ui.music;
     let this = &pane.controller;
@@ -1020,8 +1047,30 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
         "Stop/restart must resolve a fresh source"
     );
 
+    let currently_playing = this.music_snapshot().unwrap();
+    let mut preferences = this.persistence.borrow().values.clone();
+    preferences.audio_quality = AudioQuality::Economy;
+    this.preferences_changed(preferences);
+    assert_eq!(
+        this.persistence.borrow().values.audio_quality,
+        AudioQuality::Economy
+    );
+    assert_eq!(
+        this.music_snapshot().unwrap().source_revision,
+        currently_playing.source_revision
+    );
+    assert_eq!(this.player.borrow().source_quality, AudioQuality::High);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+
     this.widgets.next.emit_clicked();
     wait_playing(this, 1);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(43, 128))
+    );
     this.widgets.previous.emit_clicked();
     wait_playing(this, 0);
     this.widgets.next.emit_clicked();
@@ -1029,6 +1078,10 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     pump_until(|| this.widgets.progress.is_sensitive());
     change_range(&this.widgets.progress, 3.8);
     wait_playing(this, 2);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(44, 192))
+    );
     let settled = Instant::now() + Duration::from_millis(180);
     pump_until(|| Instant::now() >= settled);
     assert_eq!(fixture.offers(2), 1, "EOS must advance exactly once");

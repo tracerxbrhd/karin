@@ -4,6 +4,9 @@
 use super::*;
 use crate::music::wave::WaveSource;
 
+mod row_arrival;
+pub(super) use row_arrival::{ROW_ARRIVAL_LIMIT, RowArrival};
+
 pub(super) type CatalogMarker = Rc<dyn Fn(&PlaybackContext) -> bool>;
 
 pub(super) struct CatalogRow {

@@ -153,6 +153,32 @@ impl UiStyle {
     }
 }
 
+/// Preferred bitrate for a full, unprotected MP3 offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioQuality {
+    Economy,
+    Standard,
+    #[default]
+    High,
+}
+
+impl AudioQuality {
+    pub const ALL: [Self; 3] = [Self::Economy, Self::Standard, Self::High];
+
+    pub const fn index(self) -> u32 {
+        self as u32
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Economy => "Экономное · до 128 кбит/с",
+            Self::Standard => "Стандартное · до 192 кбит/с",
+            Self::High => "Высокое · максимум для трека",
+        }
+    }
+}
+
 pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +208,8 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_tray: bool,
     pub volume_percent: u8,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub audio_quality: AudioQuality,
 }
 
 impl Default for Preferences {
@@ -199,6 +227,7 @@ impl Default for Preferences {
             discord_presence: true,
             close_to_tray: false,
             volume_percent: DEFAULT_VOLUME_PERCENT,
+            audio_quality: AudioQuality::default(),
         }
     }
 }
@@ -313,6 +342,7 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                 discord_presence: false,
                 close_to_tray: false,
                 volume_percent: DEFAULT_VOLUME_PERCENT,
+                audio_quality: AudioQuality::default(),
             })
         }
         2 | FORMAT_VERSION => {

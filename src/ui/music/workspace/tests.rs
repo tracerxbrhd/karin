@@ -672,6 +672,47 @@ fn native_personalized_workspace_navigation_and_panel() {
         this.track_pane.widget.parent().as_ref(),
         Some(reveal.upcast_ref())
     );
+
+    values.personalization.navigation_position = NavigationPosition::Top;
+    this.preferences_changed(values);
+    pump_until(nav_in_header);
+    let stack = &this.widgets.stack;
+    pump_until(|| !stack.is_transition_running());
+    let settings = stack.settings();
+    let animations_before = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let high_contrast = adw::StyleManager::for_display(&stack.display()).is_high_contrast();
+    let fades = Rc::new(Cell::new(0));
+    let observer = stack.connect_transition_running_notify({
+        let fades = fades.clone();
+        move |stack| {
+            if stack.is_transition_running() {
+                fades.set(fades.get() + 1);
+            }
+        }
+    });
+    for (page, button) in [
+        ("home", &this.widgets.nav_wave),
+        ("discovery", &this.widgets.nav_discovery),
+        ("collection", &this.widgets.nav_liked),
+        ("playlists", &this.widgets.nav_playlists),
+    ] {
+        let before = fades.get();
+        click(&ui.window, id, button);
+        assert_eq!(stack.visible_child_name().as_deref(), Some(page));
+        assert!(button.is_active() && button.has_focus());
+        assert_eq!(fades.get() - before, usize::from(!high_contrast));
+        pump_until(|| !stack.is_transition_running());
+    }
+    settings.set_gtk_enable_animations(false);
+    let before = fades.get();
+    input(&["key", "--clearmodifiers", "ctrl+4"]);
+    pump_until(|| stack.visible_child_name().as_deref() == Some("discovery"));
+    assert_eq!(fades.get(), before);
+    assert!(!stack.is_transition_running());
+    stack.disconnect(observer);
+    settings.set_gtk_enable_animations(animations_before);
+
     drop(reveal);
     drop(content);
     drop(footer);

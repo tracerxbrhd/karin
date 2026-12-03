@@ -80,15 +80,31 @@ impl MusicPane {
         });
         let manager = adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(shell));
         let weak = Rc::downgrade(&self.controller);
-        let contrast = manager.connect_high_contrast_notify(move |_| {
+        let contrast = manager.connect_high_contrast_notify(move |manager| {
             if let Some(controller) = weak.upgrade() {
+                if manager.is_high_contrast() {
+                    controller.now_playing.view.cancel_section_fade();
+                }
                 controller.refresh_artwork_appearance();
             }
         });
         let contrast = Cell::new(Some(contrast));
+        let settings = shell.settings();
+        let weak = Rc::downgrade(&self.controller);
+        let reduced_motion = settings.connect_gtk_enable_animations_notify(move |settings| {
+            if !settings.is_gtk_enable_animations()
+                && let Some(controller) = weak.upgrade()
+            {
+                controller.now_playing.view.cancel_section_fade();
+            }
+        });
+        let reduced_motion = Cell::new(Some(reduced_motion));
         host.view.widget.connect_destroy(move |_| {
             if let Some(contrast) = contrast.take() {
                 manager.disconnect(contrast);
+            }
+            if let Some(reduced_motion) = reduced_motion.take() {
+                settings.disconnect(reduced_motion);
             }
         });
         shell.set_transition_duration(TRANSITION_MS);
@@ -213,6 +229,7 @@ impl Controller {
             gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         }
         self.track_pane.menu.popdown();
+        host.view.cancel_section_fade();
         host.closing.set(return_focus);
         if let Some(shell) = host.shell.upgrade() {
             let transition = if return_focus {
@@ -326,9 +343,10 @@ impl Controller {
             self.now_playing.inspected_current.set(true);
         }
         self.now_playing.section.set(Some(section));
-        self.now_playing.view.set_section(section);
-        self.sync_track_pane();
-        self.sync_track_extras_position();
+        self.now_playing.view.switch_section(section, || {
+            self.sync_track_pane();
+            self.sync_track_extras_position();
+        });
     }
 
     pub(super) fn sync_now_playing_panel(&self) {
@@ -339,7 +357,7 @@ impl Controller {
             .widget
             .set_visible(mode != PanelMode::Closed);
         if mode != PanelMode::Closed {
-            self.track_pane.set_mode(mode);
+            self.track_pane.set_mode_immediately(mode);
             let panel = &self.now_playing.view.panel_host;
             self.track_pane.set_split_details_width(
                 (mode == PanelMode::TrackInfo

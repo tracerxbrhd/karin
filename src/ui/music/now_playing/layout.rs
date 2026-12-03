@@ -11,14 +11,17 @@ use super::{Section, background::Backdrop};
 
 mod artwork;
 mod panel;
+mod section_fade;
 pub(super) use artwork::ArtworkLayout;
 pub(super) use panel::DetailPanel;
+pub(super) use section_fade::SectionFade;
 
 pub(super) struct Layout {
     cover: gtk::AspectFrame,
     artwork: ArtworkLayout,
     player: gtk::ScrolledWindow,
     panel: DetailPanel,
+    body_fade: SectionFade,
     backdrop: Backdrop,
     tabs: [gtk::ToggleButton; 4],
     preference: Cell<NowPlayingLayout>,
@@ -41,6 +44,7 @@ impl Layout {
                 if let Some(layout) = layout.upgrade()
                     && layout.narrow.replace(narrow) != narrow
                 {
+                    layout.cancel_section_fade();
                     layout.update();
                 }
             }
@@ -88,6 +92,7 @@ impl Layout {
 
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {
         if self.preference.replace(preference) != preference {
+            self.cancel_section_fade();
             self.update();
         }
     }
@@ -96,6 +101,34 @@ impl Layout {
         self.section.set(section);
         self.tabs[section as usize].set_active(true);
         self.update();
+    }
+
+    pub(super) fn switch_section(&self, section: Section, update_content: impl FnOnce()) {
+        let previous = self.section.get();
+        // Keep the live transport in place when only the pane's contents
+        // change. Lyrics can change the split layout's available width.
+        let panel_only = previous != Section::Player
+            && section != Section::Player
+            && (self.is_compact() || (previous != Section::Lyrics && section != Section::Lyrics));
+        let fade = if panel_only {
+            &self.panel.fade
+        } else {
+            &self.body_fade
+        };
+        let before = (!self.body_fade.is_running() && !self.panel.fade.is_running())
+            .then(|| fade.capture())
+            .flatten();
+        self.cancel_section_fade();
+        self.set_section(section);
+        update_content();
+        if let Some(before) = before {
+            fade.play(&before);
+        }
+    }
+
+    pub(super) fn cancel_section_fade(&self) {
+        self.body_fade.cancel();
+        self.panel.fade.cancel();
     }
 
     pub(super) fn is_compact(&self) -> bool {
@@ -139,6 +172,7 @@ impl Layout {
         artwork: ArtworkLayout,
         player: gtk::ScrolledWindow,
         panel: DetailPanel,
+        body_fade: SectionFade,
         backdrop: Backdrop,
         tabs: [gtk::ToggleButton; 4],
     ) -> Self {
@@ -147,6 +181,7 @@ impl Layout {
             artwork,
             player,
             panel,
+            body_fade,
             backdrop,
             tabs,
             preference: Cell::new(NowPlayingLayout::Auto),

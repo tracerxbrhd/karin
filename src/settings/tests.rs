@@ -78,6 +78,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         discord_presence: false,
         close_to_tray: true,
         volume_percent: 37,
+        audio_quality: AudioQuality::Economy,
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -88,6 +89,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
     assert_eq!(saved["preferences"]["discord_presence"], false);
     assert_eq!(saved["preferences"]["close_to_tray"], true);
     assert_eq!(saved["preferences"]["volume_percent"], 37);
+    assert_eq!(saved["preferences"]["audio_quality"], "economy");
     assert_eq!(
         saved["preferences"]["personalization"]["custom_accent"],
         "#bb4466"
@@ -197,6 +199,31 @@ fn omitted_new_preferences_use_safe_defaults_without_accepting_unknown_fields() 
 }
 
 #[test]
+fn audio_quality_roundtrips_and_invalid_values_preserve_other_preferences() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    for quality in AudioQuality::ALL {
+        let preferences = Preferences {
+            audio_quality: quality,
+            forget_pending: true,
+            ..Preferences::default()
+        };
+        store.save(&preferences).unwrap();
+        assert_eq!(store.load().unwrap().preferences, preferences);
+    }
+    for raw in [
+        br#"{"version":3,"preferences":{"forget_pending":true}}"#.as_slice(),
+        br#"{"version":3,"preferences":{"forget_pending":true,"audio_quality":"invalid"}}"#,
+    ] {
+        fixture.replace(raw);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.status, LoadStatus::Loaded);
+        assert!(loaded.preferences.forget_pending);
+        assert_eq!(loaded.preferences.audio_quality, AudioQuality::High);
+    }
+}
+
+#[test]
 fn stored_discord_choices_survive_default_change_and_resave() {
     let fixture = Fixture::new();
     let store = fixture.store();
@@ -271,6 +298,7 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     discord_presence: false,
                     close_to_tray: false,
                     volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                    audio_quality: AudioQuality::default(),
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -305,6 +333,7 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         discord_presence: false,
                         close_to_tray: false,
                         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                        audio_quality: AudioQuality::default(),
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -353,6 +382,7 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         discord_presence: true,
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+        audio_quality: AudioQuality::default(),
     };
     store.save(&expected).unwrap();
     for style in [
@@ -404,6 +434,7 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 discord_presence: true,
                 close_to_tray: false,
                 volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                audio_quality: AudioQuality::default(),
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);
@@ -1001,6 +1032,7 @@ fn restoring_appearance_leaves_nonvisual_preferences_intact() {
         discord_presence: false,
         close_to_tray: true,
         volume_percent: 19,
+        audio_quality: AudioQuality::Standard,
         ..Preferences::default()
     };
     let mut changed = nonvisual.clone();
