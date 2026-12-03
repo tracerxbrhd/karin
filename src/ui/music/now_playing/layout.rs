@@ -80,6 +80,12 @@ impl Layout {
         }
     }
 
+    pub(super) fn sync_panel_gutter(&self) {
+        if self.panel.sync_gutter() {
+            self.backdrop.position_changed();
+        }
+    }
+
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {
         if self.preference.replace(preference) != preference {
             self.update();

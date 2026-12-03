@@ -181,15 +181,19 @@ playback worker.
 Each analysis window is timestamped against the playback clock. Spectrum
 displays the three band levels. Wave maps short, consecutive segments of
 decoded audio to points on a single contour. A rolling energy envelope moves
-deformations along it and a broadband attack adds a brief pulse. GTK interpolates
-between measurements, and a fallback wakes the backdrop if the frame clock
-stalls. Legacy audio-reactive backgrounds still map to Wave, and configurations
-that stored separate Wave frequency accents load without those fields.
+deformations along it, while sustained energy drives the slower motion. The
+halo follows sustained sound, variations in the envelope, and gradual
+swells. A broadband attack adds a brief pulse. GTK interpolates between
+measurements, and a fallback wakes the backdrop if the frame clock stalls.
+Legacy audio-reactive backgrounds still map to Wave, and configurations that
+stored separate Wave frequency accents load without those fields.
 The effects can run over the system background or a cover-derived background.
 Now Playing fits the wave around the cover and adapts the spectrum to the
 available space. In a split layout the details pane blurs a bounded portion of
 the cached static backdrop behind its controls and text. When the window
 is maximized or fullscreen, equal vertical insets keep the pane centered.
+The detail surface can use spare space to the right of the centered layout
+without changing the original player allocation.
 High Contrast restores the untreated panel. An opt-in enables the compact
 Spectrum in Karin Mini for either active Now Playing visualization.
 Each presentation releases its analysis subscription on pause, eases to a

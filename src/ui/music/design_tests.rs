@@ -3776,30 +3776,67 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         capture("personalized-now-playing-panel-blur");
     }
     let panel_slot = panel.parent().unwrap();
+    let split_body = panel_slot.parent().unwrap();
+    let body_clamp = split_body.parent().unwrap();
+    let transport = named_widget(&now, "music-now-playing-transport-view");
+    let split_geometry = || {
+        let transport = transport.compute_bounds(&split_body).unwrap();
+        let cover = cover.compute_bounds(&split_body).unwrap();
+        let details = panel.compute_bounds(&split_body).unwrap();
+        [
+            split_body.width() as f32,
+            transport.x(),
+            transport.width(),
+            cover.x(),
+            cover.width(),
+            details.x(),
+        ]
+    };
     let panel_insets = || {
         panel.compute_bounds(&panel_slot).map(|bounds| {
             let top = bounds.y();
             let bottom = panel_slot.height() as f32 - top - bounds.height();
-            (top, bottom)
+            let right = panel_slot.width() as f32 - bounds.x() - bounds.width();
+            (top, bottom, right)
         })
     };
     let panel_windowed = || {
-        panel_insets()
-            .is_some_and(|(top, bottom)| top.abs() <= 1.0 && (11.0..=13.0).contains(&bottom))
+        panel_insets().is_some_and(|(top, bottom, right)| {
+            top.abs() <= 1.0 && (11.0..=13.0).contains(&bottom) && (11.0..=13.0).contains(&right)
+        })
+    };
+    pump(panel_windowed);
+    let original_split = split_geometry();
+    let panel_uses_right_gutter = || {
+        let clamp = body_clamp.compute_bounds(&ui.window).unwrap();
+        let slot = panel_slot.compute_bounds(&ui.window).unwrap();
+        let pane = panel.compute_bounds(&ui.window).unwrap();
+        let clamped_right = slot.x() + slot.width();
+        let expanded_right = pane.x() + pane.width();
+        let gutter = (clamp.x() + clamp.width() - clamped_right).min(192.0);
+        let closest_hit = ui.window.pick(
+            f64::from((clamped_right + expanded_right) / 2.0),
+            f64::from(pane.y() + pane.height() / 2.0),
+            gtk::PickFlags::DEFAULT,
+        );
+        expanded_right > clamped_right + 40.0
+            && (expanded_right - clamped_right + 12.0 - gutter).abs() <= 1.0
+            && closest_hit.is_some_and(|widget| widget == panel || widget.is_ancestor(&panel))
+            && split_geometry() == original_split
     };
     let panel_balanced = || {
         panel.is_mapped()
             && cover.is_mapped()
-            && panel_insets().is_some_and(|(top, bottom)| {
+            && panel_insets().is_some_and(|(top, bottom, _)| {
                 (16.0..=64.0).contains(&top) && (top - bottom).abs() <= 1.0
             })
+            && panel_uses_right_gutter()
             && (high_contrast
                 || backdrop
                     .panel_blur_for_test()
                     .zip(panel.compute_bounds(&backdrop))
                     .is_some_and(|(node, bounds)| node.bounds() == bounds))
     };
-    pump(panel_windowed);
     ui.window.maximize();
     pump(|| ui.window.is_maximized() && panel_balanced());
     capture("personalized-now-playing-panel-maximized");
@@ -3941,13 +3978,16 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         );
         capture("personalized-now-playing-wave");
         // Change the decoded signal's amplitude through the existing playback
-        // pipeline. A sustained tone should settle after its leading accent.
+        // pipeline. The leading accent should settle while the sustained tone
+        // still lights up the contour.
         let volume = this.music_volume();
         this.apply_music_volume(0.06);
         pump(|| {
             audio.sample().is_some_and(|sample| sample.energy < 0.1)
                 && backdrop.wave_pulse_for_test() < 0.015
+                && backdrop.wave_glow_for_test() < 0.10
         });
+        let quiet_glow = backdrop.wave_glow_for_test();
         this.apply_music_volume(1.0);
         pump(|| {
             audio.sample().is_some_and(|sample| sample.energy > 0.13)
@@ -3956,7 +3996,9 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         pump(|| {
             audio.sample().is_some_and(|sample| sample.energy > 0.13)
                 && backdrop.wave_pulse_for_test() < 0.015
+                && backdrop.wave_glow_for_test() > quiet_glow + 0.035
         });
+        capture("personalized-now-playing-wave-sustained");
         this.apply_music_volume(volume);
     }
     let wave = background();

@@ -286,6 +286,11 @@ impl Backdrop {
     }
 
     #[cfg(test)]
+    pub(in crate::ui::music) fn wave_glow_for_test(&self) -> f32 {
+        self.imp().audio_motion.get().glow
+    }
+
+    #[cfg(test)]
     pub(in crate::ui::music) fn audio_motion_idle_for_test(&self) -> bool {
         self.imp().audio_updates.borrow().is_none()
     }

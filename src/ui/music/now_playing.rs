@@ -332,7 +332,7 @@ impl NowPlaying {
         panel_host.add_css_class("music-now-playing-panel");
         panel_host.set_vexpand(true);
         backdrop.set_panel(&panel_host);
-        let panel = DetailPanel::mount(&panel_host);
+        let panel = DetailPanel::mount(&panel_host, &body_clamp);
         body.append(&panel.widget);
 
         let layout = Rc::new(Layout::new(
@@ -408,6 +408,10 @@ impl NowPlaying {
 
     pub(super) fn watch_window(&self, window: &impl IsA<gtk::Window>) {
         self.layout.watch_window(window);
+    }
+
+    pub(super) fn sync_panel_gutter(&self) {
+        self.layout.sync_panel_gutter();
     }
 
     pub(super) fn set_section(&self, section: Section) {

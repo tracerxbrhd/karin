@@ -107,6 +107,7 @@ impl MusicPane {
             let Some(controller) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            controller.now_playing.view.sync_panel_gutter();
             let measured = (widget.width(), widget.height());
             if extent.replace(Some(measured)) != Some(measured) {
                 controller.sync_now_playing_panel();

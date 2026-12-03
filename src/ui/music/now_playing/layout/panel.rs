@@ -6,6 +6,7 @@ use std::cell::Cell;
 use gtk::{glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 const WINDOWED_BOTTOM: i32 = 12;
+const MAX_GUTTER_EXPANSION: i32 = 192;
 
 pub(in crate::ui::music::now_playing) struct DetailPanel {
     pub(in crate::ui::music::now_playing) widget: gtk::Box,
@@ -14,9 +15,10 @@ pub(in crate::ui::music::now_playing) struct DetailPanel {
 }
 
 impl DetailPanel {
-    pub(in crate::ui::music::now_playing) fn mount(host: &gtk::Box) -> Self {
+    pub(in crate::ui::music::now_playing) fn mount(host: &gtk::Box, clamp: &adw::Clamp) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let layout: PanelLayout = glib::Object::new();
+        layout.imp().clamp.set(Some(clamp));
         widget.set_layout_manager(Some(layout.clone()));
         widget.append(host);
         Self {
@@ -31,6 +33,17 @@ impl DetailPanel {
             self.layout.layout_changed();
         }
     }
+
+    pub(super) fn sync_gutter(&self) -> bool {
+        let layout = self.layout.imp();
+        let gutter = layout.right_gutter(&self.widget, layout.balanced(&self.widget));
+        if gutter == layout.allocated_gutter.get() {
+            return false;
+        }
+        // A width-only window resize can leave the clamped slot's size intact.
+        self.widget.queue_allocate();
+        true
+    }
 }
 
 mod imp {
@@ -39,6 +52,8 @@ mod imp {
     #[derive(Default)]
     pub struct PanelLayout {
         pub(super) split: Cell<bool>,
+        pub(super) clamp: glib::WeakRef<adw::Clamp>,
+        pub(super) allocated_gutter: Cell<i32>,
     }
 
     #[glib::object_subclass]
@@ -87,7 +102,8 @@ mod imp {
             let Some(host) = widget.first_child() else {
                 return;
             };
-            let (top, bottom) = if self.balanced(widget) {
+            let balanced = self.balanced(widget);
+            let (top, bottom) = if balanced {
                 let minimum = host.measure(gtk::Orientation::Vertical, width).0;
                 let inset = balanced_inset(height, minimum);
                 (inset, inset)
@@ -101,17 +117,40 @@ mod imp {
             } else {
                 -1
             };
-            host.allocate(width, (height - top - bottom).max(0), baseline, transform);
+            let gutter = self.right_gutter(widget, balanced);
+            self.allocated_gutter.set(gutter);
+            // Only the detail content takes the spare width; its measured
+            // slot and the adjacent transport keep the original allocations.
+            host.allocate(
+                width + gutter,
+                (height - top - bottom).max(0),
+                baseline,
+                transform,
+            );
         }
     }
 
     impl PanelLayout {
-        fn balanced(&self, widget: &gtk::Widget) -> bool {
+        pub(super) fn balanced(&self, widget: &impl IsA<gtk::Widget>) -> bool {
             self.split.get()
                 && widget
                     .root()
                     .and_downcast::<gtk::Window>()
                     .is_some_and(|window| window.is_maximized() || window.is_fullscreen())
+        }
+
+        pub(super) fn right_gutter(&self, widget: &impl IsA<gtk::Widget>, expanded: bool) -> i32 {
+            if !expanded || widget.direction() == gtk::TextDirection::Rtl {
+                return 0;
+            }
+            self.clamp
+                .upgrade()
+                .and_then(|clamp| {
+                    clamp
+                        .child()
+                        .map(|body| right_expansion(clamp.width(), body.width()))
+                })
+                .unwrap_or(0)
         }
     }
 }
@@ -128,6 +167,12 @@ fn balanced_inset(height: i32, minimum: i32) -> i32 {
         .min((height - minimum).max(0) / 2)
 }
 
+fn right_expansion(viewport: i32, body: i32) -> i32 {
+    // AdwClamp rounds the left half down for an odd gap.
+    let spare = (viewport - body).max(0);
+    (spare.saturating_add(1) / 2).min(MAX_GUTTER_EXPANSION)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +184,14 @@ mod tests {
         assert_eq!(balanced_inset(1300, 180), 64);
         assert_eq!(balanced_inset(320, 300), 10);
         assert_eq!(balanced_inset(280, 300), 0);
+    }
+
+    #[test]
+    fn expanded_panel_uses_only_spare_right_width_up_to_its_limit() {
+        assert_eq!(right_expansion(735, 735), 0);
+        assert_eq!(right_expansion(1000, 1002), 0);
+        assert_eq!(right_expansion(1279, 1080), 100);
+        assert_eq!(right_expansion(1920, 1080), 192);
+        assert_eq!(right_expansion(3440, 1080), 192);
     }
 }

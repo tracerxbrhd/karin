@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Interpolates clocked measurements into a lightweight visual state.
 
+use std::f32::consts::TAU;
+
 use crate::playback::PresentedAudioSample;
 
 pub(super) use crate::playback::WAVE_SECTORS;
@@ -15,6 +17,8 @@ pub(super) struct Motion {
     pub(super) wave: [f32; WAVE_SECTORS],
     pub(super) pulse: f32,
     pub(super) energy: f32,
+    pub(super) glow: f32,
+    pub(super) flow_phase: f32,
 }
 
 #[derive(Default)]
@@ -45,6 +49,7 @@ pub(super) struct Animator {
     last_sample: Option<(u64, i64)>,
     wave_enabled: bool,
     onset: Onset,
+    glow_reference: f32,
     target: Motion,
     rest_started: Option<i64>,
     drawn: Motion,
@@ -62,8 +67,7 @@ impl Animator {
         if self.wave_enabled != wave_enabled {
             self.wave_enabled = wave_enabled;
             self.last_sample = None;
-            self.target = Motion::default();
-            self.onset = Onset::default();
+            self.release();
         }
         if self
             .last_sample
@@ -90,13 +94,26 @@ impl Animator {
                     .max(self.onset.observe(self.target.energy));
                 let local = levels.wave.map(|level| level.clamp(0.0, 1.0).sqrt());
                 let average = local.iter().sum::<f32>() / WAVE_SECTORS as f32;
+                let texture = local
+                    .iter()
+                    .map(|level| (level - average).abs())
+                    .sum::<f32>()
+                    / WAVE_SECTORS as f32;
                 self.target.wave = local.map(|level| ((level - average) * 2.8).clamp(-1.0, 1.0));
+                // A held note can light the contour on its own. Variation
+                // within the envelope and rises over several measurements
+                // add light independently of the short attack detector.
+                let difference = self.target.energy - self.glow_reference;
+                self.glow_reference += difference * 0.095;
+                self.target.glow =
+                    (0.80 * self.target.energy + 0.88 * difference.max(0.0) + 2.0 * texture)
+                        .min(1.0);
             } else {
                 self.target.bands =
                     [levels.bass, levels.mid, levels.treble].map(|level| level.clamp(0.0, 1.0));
             }
         }
-        self.draw(seconds, 0.14)
+        self.draw(seconds, 0.14, 0.29)
     }
 
     pub(super) fn rest(&mut self, frame_time: i64) -> Motion {
@@ -108,12 +125,13 @@ impl Animator {
             self.drawn = Motion::default();
             return self.drawn;
         }
-        self.draw(seconds, 0.075)
+        self.draw(seconds, 0.075, 0.078)
     }
 
     fn release(&mut self) {
         self.target = Motion::default();
         self.onset = Onset::default();
+        self.glow_reference = 0.0;
     }
 
     fn elapsed_seconds(&mut self, frame_time: i64) -> f32 {
@@ -124,7 +142,7 @@ impl Animator {
         elapsed.clamp(0, 100_000) as f32 * 0.000_001
     }
 
-    fn draw(&mut self, seconds: f32, release: f32) -> Motion {
+    fn draw(&mut self, seconds: f32, release: f32, glow_release: f32) -> Motion {
         let follow = |current: f32, target: f32, attack: f32, fall: f32| {
             let delta = target - current;
             if delta.abs() < SNAP_THRESHOLD {
@@ -136,6 +154,14 @@ impl Animator {
                 fall
             };
             current - delta * (-seconds / time_constant).exp_m1()
+        };
+        let energy = follow(self.drawn.energy, self.target.energy, 0.038, release);
+        let drive = (self.target.energy - 0.035).max(0.0);
+        let speed = 0.68 * drive.sqrt() + 2.35 * drive;
+        let flow_phase = if energy == 0.0 {
+            0.0
+        } else {
+            (self.drawn.flow_phase + seconds * speed).rem_euclid(TAU)
         };
         self.drawn = Motion {
             bands: std::array::from_fn(|i| {
@@ -149,8 +175,10 @@ impl Animator {
                     release.min(0.082),
                 )
             }),
-            energy: follow(self.drawn.energy, self.target.energy, 0.038, release),
+            energy,
             pulse: follow(self.drawn.pulse, self.target.pulse, 0.023, 0.062),
+            glow: follow(self.drawn.glow, self.target.glow, 0.12, glow_release),
+            flow_phase,
         };
         self.drawn
     }
@@ -203,6 +231,8 @@ mod tests {
         assert_eq!(spectrum.wave, [0.0; WAVE_SECTORS]);
         assert_eq!(spectrum.pulse, 0.0);
         assert_eq!(spectrum.energy, 0.0);
+        assert_eq!(spectrum.glow, 0.0);
+        assert_eq!(spectrum.flow_phase, 0.0);
         let wave = animator.frame(17_000, Some(sample), true);
         assert!(wave.wave[0] > 0.0 && wave.bands[0] < spectrum.bands[0]);
     }
@@ -247,6 +277,37 @@ mod tests {
         let fast = values(10_000);
         assert!((sixty.energy - fast.energy).abs() < 0.002);
         assert!((sixty.wave[3] - fast.wave[3]).abs() < 0.002);
+        assert!((sixty.flow_phase - fast.flow_phase).abs() < 0.002);
+    }
+
+    #[test]
+    fn sustained_tone_and_gradual_swell_move_and_light_the_wave_without_attacks() {
+        let mut animator = Animator::default();
+        let mut advance = |frame: i64, level| {
+            animator.frame(
+                frame * 40_000,
+                Some(measurement(frame as u64 + 1, level)),
+                true,
+            )
+        };
+        for frame in 0..31 {
+            advance(frame, 0.29);
+        }
+        let steady = advance(31, 0.29);
+        let later = advance(32, 0.29);
+        assert_eq!(later.pulse, 0.0);
+        assert!(later.glow > 0.22);
+        assert!(later.flow_phase > steady.flow_phase);
+        let mut swell = later;
+        for frame in 33..85 {
+            swell = advance(frame, 0.29 + (frame - 32) as f32 * 0.009);
+            assert_eq!(swell.pulse, 0.0);
+        }
+        assert!(swell.glow > later.glow + 0.30);
+        for frame in 85..145 {
+            swell = advance(frame, 0.0);
+        }
+        assert_eq!(swell, Motion::default());
     }
 
     #[test]
@@ -260,6 +321,8 @@ mod tests {
             if wave_enabled {
                 assert!(easing.wave[4] < active.wave[4] && easing.wave[4] > 0.0);
                 assert!(easing.pulse < active.pulse && easing.pulse > 0.0);
+                assert!(easing.glow < active.glow && easing.glow > 0.0);
+                assert_eq!(easing.flow_phase, active.flow_phase);
             } else {
                 assert!(easing.bands[0] < active.bands[0] && easing.bands[0] > 0.0);
             }
