@@ -13,7 +13,7 @@ use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
 use crate::{
     artwork::ArtworkPalette,
     playback::{AudioVisualization, AudioVisualizationSubscription},
-    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization, NowPlayingWaveSync},
+    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization},
 };
 
 use super::super::mini::VisualizationPlayback;
@@ -112,10 +112,8 @@ mod imp {
         pub(super) compact: Cell<bool>,
         pub(super) mode: Cell<NowPlayingBackground>,
         pub(super) visualization: Cell<NowPlayingVisualization>,
-        pub(super) wave_sync: Cell<NowPlayingWaveSync>,
         pub(super) palette: Cell<Option<ArtworkPalette>>,
         pub(super) artwork: glib::WeakRef<gtk::Widget>,
-        pub(super) compact_wave_area: glib::WeakRef<gtk::Widget>,
         pub(super) player: glib::WeakRef<gtk::Widget>,
         pub(super) metadata: glib::WeakRef<gtk::Widget>,
         pub(super) panel: glib::WeakRef<gtk::Widget>,
@@ -206,10 +204,6 @@ impl Backdrop {
         self.imp().artwork.set(Some(artwork.as_ref()));
     }
 
-    pub(in crate::ui) fn set_compact_wave_area(&self, area: &impl IsA<gtk::Widget>) {
-        self.imp().compact_wave_area.set(Some(area.as_ref()));
-    }
-
     pub(super) fn set_player(
         &self,
         player: &gtk::ScrolledWindow,
@@ -248,12 +242,10 @@ impl Backdrop {
         &self,
         mode: NowPlayingBackground,
         visualization: NowPlayingVisualization,
-        wave_sync: NowPlayingWaveSync,
     ) {
         let state = self.imp();
         let changed_mode = state.mode.replace(mode) != mode;
         let changed_visualization = state.visualization.replace(visualization) != visualization;
-        state.wave_sync.set(wave_sync);
         if changed_mode || changed_visualization {
             self.refresh();
         }
@@ -290,12 +282,7 @@ impl Backdrop {
 
     #[cfg(test)]
     pub(in crate::ui::music) fn wave_pulse_for_test(&self) -> f32 {
-        self.imp()
-            .audio_motion
-            .get()
-            .pulses
-            .into_iter()
-            .fold(0.0, f32::max)
+        self.imp().audio_motion.get().pulse
     }
 
     #[cfg(test)]
@@ -474,14 +461,13 @@ impl Backdrop {
                 }
                 return;
             }
-            let wave_sync = (state.visualization.get() == NowPlayingVisualization::Wave)
-                .then(|| state.wave_sync.get());
+            let wave_enabled = state.visualization.get() == NowPlayingVisualization::Wave;
             let sample = state
                 .subscription
                 .borrow()
                 .as_ref()
                 .and_then(AudioVisualizationSubscription::presented_sample);
-            view.set_audio_motion(animator.frame(now, sample, wave_sync));
+            view.set_audio_motion(animator.frame(now, sample, wave_enabled));
         });
         let last_frame = Rc::new(Cell::new(glib::monotonic_time()));
         let frame = self.add_tick_callback({
@@ -651,19 +637,7 @@ impl Backdrop {
                 gdk::RGBA::new(r, g, b, 1.0)
             });
             if state.compact.get() {
-                let compact_wave_area = state
-                    .compact_wave_area
-                    .upgrade()
-                    .filter(|area| area.is_mapped())
-                    .and_then(|area| area.compute_bounds(self));
-                motion.snapshot_compact(
-                    snapshot,
-                    state.visualization.get(),
-                    &bounds,
-                    &artwork,
-                    compact_wave_area.as_ref(),
-                    colors,
-                );
+                motion.snapshot_compact_spectrum(snapshot, &bounds, &artwork, colors);
                 return;
             }
             if let (Some(artwork), Some(area)) = (cover, self.visualization_area(&bounds))

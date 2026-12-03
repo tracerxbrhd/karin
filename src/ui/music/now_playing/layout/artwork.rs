@@ -75,7 +75,7 @@ impl ArtworkLayout {
 
 fn inscribed_square(diameter: i32) -> i32 {
     // Leave a radial gap between the picture's corners and the outer edge
-    // for the three contours, including their inward bends.
+    // for the wave and its inward bends.
     let diameter = diameter as f32;
     let clearance = (diameter * 0.08 + 14.0).clamp(29.0, 52.0);
     ((diameter - clearance).max(0.0) * FRAC_1_SQRT_2).floor() as i32

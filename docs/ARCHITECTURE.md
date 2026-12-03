@@ -176,22 +176,24 @@ their Libadwaita treatment. Now Playing rasterizes album-derived gradients off
 the GTK thread and dithers color before 8-bit quantization to reduce banding.
 A cached GSK node keeps the texture across audio frames. While the latest
 texture is prepared, smooth GTK gradients cover the view. The independent
-visualizer is off by default. Wave and Spectrum use the decoded track's energy
-and three overlapping frequency envelopes from the existing playback worker.
-Each analysis window is timestamped against the playback clock. Wave assigns
-one contour to each frequency band and tracks its level and attacks
-independently. The optional frequency emphasis strengthens the selected
-contour's response while all three still react. GTK interpolates levels and
-contours between measurements. A fallback wakes the backdrop if the frame
-clock stalls. Migration maps the former audio-reactive background to Wave.
+visualizer is off by default. Both modes use measurements from the existing
+playback worker.
+Each analysis window is timestamped against the playback clock. Spectrum
+displays the three band levels. Wave maps short, consecutive segments of
+decoded audio to points on a single contour. A rolling energy envelope moves
+deformations along it and a broadband attack adds a brief pulse. GTK interpolates
+between measurements, and a fallback wakes the backdrop if the frame clock
+stalls. Legacy audio-reactive backgrounds still map to Wave, and configurations
+that stored separate Wave frequency accents load without those fields.
 The effects can run over the system background or a cover-derived background.
 Now Playing fits the wave around the cover and adapts the spectrum to the
 available space. In a split layout the details pane blurs a bounded portion of
-the cached static backdrop behind its controls and text. High Contrast restores
-the untreated panel. Karin Mini can use the same analysis through an opt-in
-preference. Its wave appears as three horizontal traces beside the track title.
-Each presentation releases its analysis subscription on pause and eases to a
-visible, steady resting state. It then stops requesting animation frames.
+the cached static backdrop behind its controls and text. When the window
+is maximized or fullscreen, equal vertical insets keep the pane centered.
+High Contrast restores the untreated panel. An opt-in enables the compact
+Spectrum in Karin Mini for either active Now Playing visualization.
+Each presentation releases its analysis subscription on pause, eases to a
+visible, steady resting state, then stops requesting animation frames.
 Muting audio, hiding or minimizing the presentation, enabling Reduced Motion,
 or enabling High Contrast also releases the subscription and hides the effect.
 

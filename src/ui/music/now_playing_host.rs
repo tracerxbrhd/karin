@@ -114,6 +114,7 @@ impl MusicPane {
             glib::ControlFlow::Continue
         });
         if let Some(window) = self.controller.window.upgrade() {
+            host.view.watch_window(&window);
             let keys = gtk::EventControllerKey::new();
             let weak = Rc::downgrade(&self.controller);
             keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -140,7 +141,6 @@ impl Controller {
         self.now_playing.view.apply_preferences(
             values.personalization.now_playing_background,
             values.personalization.now_playing_visualization,
-            values.personalization.now_playing_wave_sync,
             values.personalization.now_playing_layout,
         );
         self.sync_now_playing_panel();

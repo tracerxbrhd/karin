@@ -37,7 +37,7 @@ mod visualization;
 #[cfg(test)]
 pub(crate) use visualization::AudioVisualizationSample;
 pub(crate) use visualization::{
-    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample,
+    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample, WAVE_SECTORS,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);

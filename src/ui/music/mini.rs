@@ -13,7 +13,7 @@ use crate::{
     artwork::ArtworkPalette,
     playback::{AudioVisualization, PlaybackState},
     queue::RepeatMode,
-    settings::{NowPlayingVisualization, NowPlayingWaveSync},
+    settings::NowPlayingVisualization,
 };
 
 #[derive(Clone, Copy)]
@@ -46,7 +46,7 @@ pub(in crate::ui) struct MiniSnapshot {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub can_change_order: bool,
-    pub visualization: MiniVisualization,
+    pub visualization: Option<MiniVisualization>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -74,11 +74,9 @@ impl MiniSnapshot {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(in crate::ui) struct MiniVisualization {
-    pub mode: NowPlayingVisualization,
-    pub wave_sync: NowPlayingWaveSync,
-    pub audio: Option<AudioVisualization>,
+    pub audio: AudioVisualization,
     pub palette: Option<ArtworkPalette>,
 }
 
@@ -106,12 +104,13 @@ impl MiniPlayback {
             if design.mini_player_visualization
                 && design.now_playing_visualization != NowPlayingVisualization::Off
             {
-                snapshot.visualization = MiniVisualization {
-                    mode: design.now_playing_visualization,
-                    wave_sync: design.now_playing_wave_sync,
-                    audio: controller.music_audio_visualization(),
-                    palette: controller.mini_visualization_palette(),
-                };
+                snapshot.visualization =
+                    controller
+                        .music_audio_visualization()
+                        .map(|audio| MiniVisualization {
+                            audio,
+                            palette: controller.mini_visualization_palette(),
+                        });
             }
         }
         Some(snapshot)

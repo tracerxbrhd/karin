@@ -3775,18 +3775,57 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         });
         capture("personalized-now-playing-panel-blur");
     }
+    let panel_slot = panel.parent().unwrap();
+    let panel_insets = || {
+        panel.compute_bounds(&panel_slot).map(|bounds| {
+            let top = bounds.y();
+            let bottom = panel_slot.height() as f32 - top - bounds.height();
+            (top, bottom)
+        })
+    };
+    let panel_windowed = || {
+        panel_insets()
+            .is_some_and(|(top, bottom)| top.abs() <= 1.0 && (11.0..=13.0).contains(&bottom))
+    };
+    let panel_balanced = || {
+        panel.is_mapped()
+            && cover.is_mapped()
+            && panel_insets().is_some_and(|(top, bottom)| {
+                (16.0..=64.0).contains(&top) && (top - bottom).abs() <= 1.0
+            })
+            && (high_contrast
+                || backdrop
+                    .panel_blur_for_test()
+                    .zip(panel.compute_bounds(&backdrop))
+                    .is_some_and(|(node, bounds)| node.bounds() == bounds))
+    };
+    pump(panel_windowed);
+    ui.window.maximize();
+    pump(|| ui.window.is_maximized() && panel_balanced());
+    capture("personalized-now-playing-panel-maximized");
+    ui.window.fullscreen();
+    pump(|| ui.window.is_fullscreen() && panel_balanced());
     apply(
         ColorScheme::Dark,
         NowPlayingBackground::Atmosphere,
         NowPlayingLayout::Vertical,
     );
-    pump(|| panel.is_mapped() && !cover.is_mapped() && backdrop.panel_blur_for_test().is_none());
+    pump(|| {
+        panel.is_mapped()
+            && !cover.is_mapped()
+            && panel_windowed()
+            && backdrop.panel_blur_for_test().is_none()
+    });
+    ui.window.unfullscreen();
+    pump(|| !ui.window.is_fullscreen());
+    ui.window.unmaximize();
+    pump(|| !ui.window.is_maximized());
     apply(
         ColorScheme::Dark,
         NowPlayingBackground::Atmosphere,
         NowPlayingLayout::Auto,
     );
-    pump(|| panel.is_mapped() && cover.is_mapped());
+    pump(|| panel.is_mapped() && cover.is_mapped() && panel_windowed());
     native_click(&ui, &named_widget(&now, "music-now-playing-player"));
     pump(|| !panel.is_mapped());
 

@@ -6,7 +6,7 @@ use adw::prelude::*;
 
 use crate::settings::{
     AccentColor, AccentMode, NavigationPresentation, NowPlayingLayout, NowPlayingVisualization,
-    NowPlayingWaveSync, Personalization, Preferences,
+    Personalization, Preferences,
 };
 
 use super::{Page, State};
@@ -37,7 +37,6 @@ pub(super) struct PersonalizationPage {
     footer: PreviewChoice,
     density: PreviewChoice,
     visualization: TextChoice<NowPlayingVisualization, 3>,
-    wave_sync: TextChoice<NowPlayingWaveSync, 4>,
     mini_visualization: adw::SwitchRow,
     pub(super) background: PreviewChoice,
     now_playing: PreviewChoice,
@@ -244,42 +243,8 @@ impl PersonalizationPage {
             |values, selected| values.personalization.now_playing_visualization = selected,
         );
         player_controls.append(&visualization.row);
-        let wave_sync = TextChoice::new(
-            state,
-            ("now-playing-wave-sync", "wave-sync", "Акценты волны"),
-            [
-                ("all", "Все частоты", NowPlayingWaveSync::All),
-                ("bass", "Низкие", NowPlayingWaveSync::Bass),
-                ("mid", "Средние", NowPlayingWaveSync::Mid),
-                ("treble", "Высокие", NowPlayingWaveSync::Treble),
-            ],
-            |values, selected| values.personalization.now_playing_wave_sync = selected,
-        );
-        for (band, description) in [
-            (
-                NowPlayingWaveSync::All,
-                "Подчёркивать акценты каждого диапазона",
-            ),
-            (
-                NowPlayingWaveSync::Bass,
-                "Сильнее подчёркивать низкие частоты",
-            ),
-            (
-                NowPlayingWaveSync::Mid,
-                "Сильнее подчёркивать средние частоты",
-            ),
-            (
-                NowPlayingWaveSync::Treble,
-                "Сильнее подчёркивать высокие частоты",
-            ),
-        ] {
-            let button = wave_sync.button(band);
-            button.set_tooltip_text(Some(description));
-            button.update_property(&[gtk::accessible::Property::Description(description)]);
-        }
-        player_controls.append(&wave_sync.row);
         let mini_visualization = adw::SwitchRow::builder()
-            .title("Также использовать в Karin Mini")
+            .title("Показывать спектр в Karin Mini")
             .title_lines(0)
             .use_markup(false)
             .build();
@@ -335,7 +300,6 @@ impl PersonalizationPage {
             footer,
             density,
             visualization,
-            wave_sync,
             mini_visualization,
             background,
             now_playing,
@@ -349,12 +313,6 @@ impl PersonalizationPage {
         let preview_changed = self.preview_context.replace(design) != design;
         let mode = design.now_playing_visualization;
         self.visualization.render(mode, ready);
-        self.wave_sync.render(design.now_playing_wave_sync, ready);
-        let wave_active = mode == NowPlayingVisualization::Wave;
-        if !wave_active && crate::ui::disclosure::contains_focus(self.wave_sync.row.upcast_ref()) {
-            self.visualization.button(mode).grab_focus();
-        }
-        self.wave_sync.row.set_visible(wave_active);
         self.mini_visualization
             .set_active(design.mini_player_visualization);
         self.mini_visualization

@@ -647,20 +647,27 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let backdrop = find("karin-mini-backdrop")
         .downcast::<crate::ui::music::MiniBackdrop>()
         .unwrap();
+    let mini_size = (mini.width(), mini.height());
+    let title_width = find("karin-mini-title").width();
+    let backdrop_node = || {
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
+            &snapshot,
+            f64::from(backdrop.width()),
+            f64::from(backdrop.height()),
+        );
+        snapshot.to_node().map(|node| node.serialize())
+    };
+    let configure = |mode, mini_enabled| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.personalization.now_playing_visualization = mode;
+        values.personalization.mini_player_visualization = mini_enabled;
+        this.preferences_changed(values);
+    };
     let settings = mini.settings();
     let animations = settings.is_gtk_enable_animations();
     settings.set_gtk_enable_animations(true);
-    let mut values = this.persistence.borrow().values.clone();
-    values.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
-    values.personalization.mini_player_visualization = true;
-    this.preferences_changed(values);
-    pump_until(|| {
-        this.persistence
-            .borrow()
-            .values
-            .personalization
-            .mini_player_visualization
-    });
+    configure(NowPlayingVisualization::Wave, true);
     assert_eq!(visualization.subscriber_count(), 0, "paused and muted Mini");
     this.seek_music(std::time::Duration::ZERO);
     this.set_music_volume(0.35);
@@ -668,19 +675,20 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let high_contrast =
         adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(&mini)).is_high_contrast();
     if !high_contrast {
-        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
-        let wave_area = find("karin-mini-wave-area");
-        let title = find("karin-mini-title");
-        let area = wave_area.compute_bounds(&backdrop).unwrap();
-        let title = title.compute_bounds(&backdrop).unwrap();
-        assert!(wave_area.is_mapped() && area.x() >= title.x() + title.width());
+        pump_until(|| {
+            visualization.subscriber_count() == 1
+                && !backdrop.audio_motion_is_neutral()
+                && backdrop_node().is_some()
+        });
+        assert_eq!((mini.width(), mini.height()), mini_size);
+        assert!(find("karin-mini-title").width() >= title_width);
         let capture_mini = |label| {
             if let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") {
                 let paintable = gtk::WidgetPaintable::new(Some(&mini));
                 let snapshot = gtk::Snapshot::new();
                 paintable.snapshot(&snapshot, f64::from(mini.width()), f64::from(mini.height()));
                 let output = std::path::PathBuf::from(directory)
-                    .join(format!("personalization-mini-wave-{label}.png"));
+                    .join(format!("personalization-mini-spectrum-{label}.png"));
                 mini.renderer()
                     .unwrap()
                     .render_texture(snapshot.to_node().unwrap(), None)
@@ -689,15 +697,6 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
             }
         };
         capture_mini("playing");
-        let backdrop_node = || {
-            let snapshot = gtk::Snapshot::new();
-            gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
-                &snapshot,
-                f64::from(backdrop.width()),
-                f64::from(backdrop.height()),
-            );
-            snapshot.to_node().map(|node| node.serialize())
-        };
         this.toggle_music();
         pump_until(|| visualization.subscriber_count() == 0);
         pump_until(|| {
@@ -705,18 +704,28 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
                 && backdrop.audio_motion_idle_for_test()
                 && backdrop_node().is_some()
         });
-        assert!(wave_area.is_mapped(), "paused Mini keeps the quiet trace");
+        let resting_spectrum = backdrop_node().unwrap();
         capture_mini("paused");
-        let resting_wave = backdrop_node().unwrap();
-        let mut values = this.persistence.borrow().values.clone();
-        values.personalization.now_playing_visualization = NowPlayingVisualization::Spectrum;
-        this.preferences_changed(values);
-        pump_until(|| {
-            !wave_area.is_mapped() && backdrop_node().is_some_and(|node| node != resting_wave)
-        });
+
+        configure(NowPlayingVisualization::Spectrum, true);
+        wait_for_layout(&mini, &backdrop);
+        assert_eq!(backdrop_node().as_ref(), Some(&resting_spectrum));
         assert_eq!(visualization.subscriber_count(), 0);
         assert!(backdrop.audio_motion_idle_for_test());
+        assert_eq!((mini.width(), mini.height()), mini_size);
+        assert_eq!(find("karin-mini-title").width(), title_width);
+
+        configure(NowPlayingVisualization::Off, true);
+        pump_until(|| backdrop_node().is_none());
+        assert_eq!(visualization.subscriber_count(), 0);
+        configure(NowPlayingVisualization::Spectrum, true);
+        pump_until(|| backdrop_node().as_ref() == Some(&resting_spectrum));
         this.toggle_music();
+        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
+
+        configure(NowPlayingVisualization::Spectrum, false);
+        pump_until(|| visualization.subscriber_count() == 0 && backdrop_node().is_none());
+        configure(NowPlayingVisualization::Spectrum, true);
         pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
         this.open_now_playing();
         pump_until(|| visualization.subscriber_count() == 2);
@@ -738,6 +747,7 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
         pump_until(|| playing.snapshot().state == PlaybackState::Playing);
         assert_eq!(visualization.subscriber_count(), 0);
         assert!(backdrop.audio_motion_is_neutral());
+        assert!(backdrop_node().is_none());
     }
     settings.set_gtk_enable_animations(animations);
     drop(volume_subscription);

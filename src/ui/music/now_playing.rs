@@ -9,9 +9,7 @@ use gtk::glib;
 use crate::{
     artwork::ArtworkPalette,
     playback::AudioVisualization,
-    settings::{
-        NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization, NowPlayingWaveSync,
-    },
+    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
 };
 
 mod background;
@@ -21,7 +19,7 @@ use background::Backdrop;
 pub(in crate::ui) use background::Backdrop as MiniBackdrop;
 #[cfg(test)]
 pub(super) use background::Backdrop as TestBackdrop;
-use layout::{ArtworkLayout, Layout};
+use layout::{ArtworkLayout, DetailPanel, Layout};
 
 use super::{
     icon_button,
@@ -334,13 +332,14 @@ impl NowPlaying {
         panel_host.add_css_class("music-now-playing-panel");
         panel_host.set_vexpand(true);
         backdrop.set_panel(&panel_host);
-        body.append(&panel_host);
+        let panel = DetailPanel::mount(&panel_host);
+        body.append(&panel.widget);
 
         let layout = Rc::new(Layout::new(
             cover_frame,
             artwork_layout,
             player,
-            panel_host.clone(),
+            panel,
             backdrop.clone(),
             tabs.clone(),
         ));
@@ -407,6 +406,10 @@ impl NowPlaying {
         view
     }
 
+    pub(super) fn watch_window(&self, window: &impl IsA<gtk::Window>) {
+        self.layout.watch_window(window);
+    }
+
     pub(super) fn set_section(&self, section: Section) {
         self.layout.set_section(section);
     }
@@ -415,11 +418,10 @@ impl NowPlaying {
         &self,
         background: NowPlayingBackground,
         visualization: NowPlayingVisualization,
-        wave_sync: NowPlayingWaveSync,
         layout: NowPlayingLayout,
     ) {
         self.layout.set_visualization(visualization);
-        self.backdrop.set_mode(background, visualization, wave_sync);
+        self.backdrop.set_mode(background, visualization);
         self.layout.set_preference(layout);
     }
 

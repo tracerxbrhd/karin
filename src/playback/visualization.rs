@@ -16,13 +16,17 @@ const MAX_SINK_LEAD: Duration = Duration::from_millis(400);
 const HISTORY_LIMIT: usize = 16;
 const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 const CHANNELS_MEASURED: usize = 2;
+const WAVE_BLOCKS_PER_WINDOW: usize = 4;
+pub(crate) const WAVE_SECTORS: usize = 12;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AudioVisualizationSample {
     pub(crate) energy: f32,
     pub(crate) bass: f32,
     pub(crate) mid: f32,
     pub(crate) treble: f32,
+    /// Energy in consecutive short pieces of the decoded signal, oldest first.
+    pub(crate) wave: [f32; WAVE_SECTORS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -375,19 +379,30 @@ struct Analysis {
     band_coefficient: f32,
     channels: [Channel; CHANNELS_MEASURED],
     sums: [f32; 4],
+    wave_ends: [usize; WAVE_BLOCKS_PER_WINDOW],
+    wave_sums: [f32; WAVE_BLOCKS_PER_WINDOW],
+    wave_block: usize,
+    wave: [f32; WAVE_SECTORS],
 }
 
 impl Analysis {
     fn new(pcm: Pcm) -> Self {
         let coefficient = |hz| 1.0 - f32::exp(-std::f32::consts::TAU * hz / pcm.rate as f32);
+        let window_frames = (pcm.rate * WINDOW_MS / 1000) as usize;
         Self {
             pcm,
-            window_frames: (pcm.rate * WINDOW_MS / 1000) as usize,
+            window_frames,
             frames: 0,
             low_coefficient: coefficient(180.0),
             band_coefficient: coefficient(2_000.0),
             channels: [Channel::default(); CHANNELS_MEASURED],
             sums: [0.0; 4],
+            wave_ends: std::array::from_fn(|index| {
+                ((index + 1) * window_frames).div_ceil(WAVE_BLOCKS_PER_WINDOW)
+            }),
+            wave_sums: [0.0; WAVE_BLOCKS_PER_WINDOW],
+            wave_block: 0,
+            wave: [0.0; WAVE_SECTORS],
         }
     }
 
@@ -400,6 +415,7 @@ impl Analysis {
         let channels_measured = self.pcm.channels.min(CHANNELS_MEASURED);
         let frame_width = self.pcm.sample_width * self.pcm.channels;
         for (index, frame) in bytes.chunks_exact(frame_width).enumerate() {
+            let mut energy = 0.0;
             for (state, sample) in self.channels[..channels_measured]
                 .iter_mut()
                 .zip(frame.chunks_exact(self.pcm.sample_width))
@@ -420,12 +436,17 @@ impl Analysis {
                 let residual = value - state.low;
                 state.band += self.band_coefficient * (residual - state.band);
                 let high = residual - state.band;
-                self.sums[0] += value * value;
+                energy += value * value;
                 self.sums[1] += state.low * state.low;
                 self.sums[2] += state.band * state.band;
                 self.sums[3] += high * high;
             }
+            self.sums[0] += energy;
+            self.wave_sums[self.wave_block] += energy;
             self.frames += 1;
+            if self.frames == self.wave_ends[self.wave_block] {
+                self.wave_block += 1;
+            }
             if self.frames == self.window_frames {
                 emit(self.finish_window(channels_measured), index + 1);
             }
@@ -438,6 +459,17 @@ impl Analysis {
             let rms = (sum / count).sqrt();
             (rms.sqrt() * 1.5).min(1.0)
         });
+        self.wave.rotate_left(WAVE_BLOCKS_PER_WINDOW);
+        let mut start = 0;
+        let new_blocks = std::array::from_fn::<_, WAVE_BLOCKS_PER_WINDOW, _>(|index| {
+            let end = self.wave_ends[index];
+            let samples = ((end - start) * channels) as f32;
+            start = end;
+            (self.wave_sums[index] / samples).sqrt()
+        });
+        self.wave[WAVE_SECTORS - WAVE_BLOCKS_PER_WINDOW..].copy_from_slice(&new_blocks);
+        self.wave_sums = [0.0; WAVE_BLOCKS_PER_WINDOW];
+        self.wave_block = 0;
         self.frames = 0;
         self.sums = [0.0; 4];
         AudioVisualizationSample {
@@ -445,6 +477,7 @@ impl Analysis {
             bass,
             mid,
             treble,
+            wave: self.wave,
         }
     }
 }
@@ -474,6 +507,7 @@ mod tests {
             bass: 0.3,
             mid: 0.2,
             treble: 0.1,
+            ..AudioVisualizationSample::default()
         };
         output.publish(epoch, now, sample);
         let first = output.presented_at(now).unwrap();
@@ -519,6 +553,27 @@ mod tests {
     }
 
     #[test]
+    fn waveform_keeps_an_attack_in_its_time_sector_across_buffers() {
+        let pcm = test_pcm();
+        let bytes_per_block =
+            (pcm.rate * WINDOW_MS / 1000) as usize * pcm.sample_width / WAVE_BLOCKS_PER_WINDOW;
+        let mut bytes = vec![0; 3 * WAVE_BLOCKS_PER_WINDOW * bytes_per_block];
+        let start = 2 * bytes_per_block;
+        let (samples, _) = bytes[start..start + bytes_per_block].as_chunks_mut::<2>();
+        samples.fill(i16::MIN.to_le_bytes());
+        let mut frames = Vec::new();
+        let mut analysis = Analysis::new(pcm);
+        for buffer in bytes.chunks(bytes_per_block + 10) {
+            analysis.observe(buffer, false, |sample, _| frames.push(sample.wave));
+        }
+        assert_eq!(frames.len(), 3);
+        for (frame, peak) in frames.iter().zip([10, 6, 2]) {
+            assert_eq!(frame.iter().filter(|&&value| value != 0.0).count(), 1);
+            assert_eq!(frame[peak], 1.0);
+        }
+    }
+
+    #[test]
     fn window_center_can_precede_the_buffer_that_completes_it() {
         let pcm = test_pcm();
         let mut analysis = Analysis::new(pcm);
@@ -558,6 +613,7 @@ mod tests {
             bass: 0.55,
             mid: 0.3,
             treble: 0.2,
+            ..AudioVisualizationSample::default()
         };
         assert_eq!(output.epoch(), None);
         let subscription = output.subscribe();

@@ -3,20 +3,22 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use adw::prelude::*;
+use adw::{glib, prelude::*};
 
 use crate::settings::{NowPlayingLayout, NowPlayingVisualization};
 
 use super::{Section, background::Backdrop};
 
 mod artwork;
+mod panel;
 pub(super) use artwork::ArtworkLayout;
+pub(super) use panel::DetailPanel;
 
 pub(super) struct Layout {
     cover: gtk::AspectFrame,
     artwork: ArtworkLayout,
     player: gtk::ScrolledWindow,
-    panel: gtk::Box,
+    panel: DetailPanel,
     backdrop: Backdrop,
     tabs: [gtk::ToggleButton; 4],
     preference: Cell<NowPlayingLayout>,
@@ -57,6 +59,27 @@ impl Layout {
             .set_wave_clearance(visualization == NowPlayingVisualization::Wave);
     }
 
+    pub(super) fn watch_window(&self, window: &impl IsA<gtk::Window>) {
+        for signal in ["notify::maximized", "notify::fullscreened"] {
+            let widget = self.panel.widget.clone();
+            let backdrop = self.backdrop.clone();
+            window.connect_closure(
+                signal,
+                false,
+                glib::closure_local!(
+                    #[watch]
+                    widget,
+                    #[weak]
+                    backdrop,
+                    move |_: gtk::Window, _: glib::ParamSpec| {
+                        widget.queue_resize();
+                        backdrop.position_changed();
+                    }
+                ),
+            );
+        }
+    }
+
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {
         if self.preference.replace(preference) != preference {
             self.update();
@@ -80,7 +103,7 @@ impl Layout {
         let player_visible = !detail || !compact;
         let tab = &self.tabs[section as usize];
         let hidden = if !detail {
-            Some(self.panel.upcast_ref::<gtk::Widget>())
+            Some(self.panel.host.upcast_ref::<gtk::Widget>())
         } else if !player_visible {
             Some(self.player.upcast_ref())
         } else {
@@ -95,9 +118,12 @@ impl Layout {
             tab.grab_focus();
         }
         let lyrics = section == Section::Lyrics;
-        self.panel.set_width_request(if compact { -1 } else { 350 });
-        self.panel.set_hexpand(compact || lyrics);
-        self.panel.set_visible(detail);
+        self.panel
+            .host
+            .set_width_request(if compact { -1 } else { 350 });
+        self.panel.widget.set_hexpand(compact || lyrics);
+        self.panel.set_split(!compact);
+        self.panel.widget.set_visible(detail);
         self.player.set_visible(player_visible);
         self.backdrop.position_changed();
     }
@@ -106,7 +132,7 @@ impl Layout {
         cover: gtk::AspectFrame,
         artwork: ArtworkLayout,
         player: gtk::ScrolledWindow,
-        panel: gtk::Box,
+        panel: DetailPanel,
         backdrop: Backdrop,
         tabs: [gtk::ToggleButton; 4],
     ) -> Self {

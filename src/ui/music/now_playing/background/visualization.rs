@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Paints decor from three measured band envelopes and overall energy.
+//! Paints a continuous waveform contour or the three measured spectrum bands.
 
 use std::f32::consts::TAU;
 
@@ -7,7 +7,7 @@ use gtk::{gdk, graphene, gsk, prelude::*};
 
 use crate::settings::NowPlayingVisualization;
 
-use super::motion::Motion;
+use super::motion::{Motion, WAVE_SECTORS};
 
 impl Motion {
     pub(super) fn snapshot(
@@ -44,14 +44,35 @@ impl Motion {
         let Some(fit) = WaveFit::new(bounds, artwork) else {
             return;
         };
-        for (index, color) in colors.into_iter().enumerate() {
-            let contour = fit.contour(self, index);
-            let path = contour.path(fit.center);
-            let halo = gsk::Stroke::new(contour.halo_width);
-            let outline = gsk::Stroke::new(contour.outline_width);
-            snapshot.append_stroke(&path, &halo, &with_alpha(color, contour.halo_opacity));
-            snapshot.append_stroke(&path, &outline, &with_alpha(color, contour.outline_opacity));
+        let appearance = WaveAppearance::new(self, fit.radius);
+        let path = fit.path(self.wave, appearance.expansion);
+        for (width, opacity) in [(1.0, 0.105), (0.73, 0.19), (0.42, 0.31)] {
+            let halo = gsk::Stroke::new(appearance.halo_width * width);
+            snapshot.append_stroke(
+                &path,
+                &halo,
+                &with_alpha(colors[1], appearance.glow * opacity),
+            );
         }
+
+        // All layers use the same path. Palette transitions run through a
+        // single illuminated edge even when a short audio peak widens the halo.
+        let radius = fit.radius * 0.76;
+        let start = graphene::Point::new(fit.center.x() - radius, fit.center.y() - radius);
+        let end = graphene::Point::new(fit.center.x() + radius, fit.center.y() + radius);
+        let core = gsk::Stroke::new(appearance.core_width);
+        snapshot.push_stroke(&path, &core);
+        snapshot.append_linear_gradient(
+            bounds,
+            &start,
+            &end,
+            &[
+                gsk::ColorStop::new(0.0, with_alpha(colors[0], appearance.core_opacity)),
+                gsk::ColorStop::new(0.54, with_alpha(colors[1], appearance.core_opacity)),
+                gsk::ColorStop::new(1.0, with_alpha(colors[2], appearance.core_opacity)),
+            ],
+        );
+        snapshot.pop();
     }
 
     pub(super) fn bars(
@@ -168,44 +189,89 @@ fn spectrum_level(amplitude: f32) -> f32 {
     0.07 + 0.93 * amplitude.sqrt()
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct WaveContour {
-    radius: f32,
-    resting_deformation: f32,
-    deformation: f32,
-    outline_depth: f32,
-    harmonic: f32,
-    offset: f32,
-    phase: f32,
+struct WaveAppearance {
+    expansion: f32,
     halo_width: f32,
-    halo_opacity: f32,
-    outline_width: f32,
-    outline_opacity: f32,
+    glow: f32,
+    core_width: f32,
+    core_opacity: f32,
 }
 
-impl WaveContour {
-    fn radius_at(self, angle: f32) -> f32 {
-        // A shared organic silhouette keeps the curves related. Each contour
-        // deforms within its own strip using just the corresponding band.
-        let silhouette = 0.51
-            + 0.22 * (2.0 * angle + 0.55).cos()
-            + 0.17 * (3.0 * angle - 0.75).sin()
-            + 0.11 * (5.0 * angle + 0.40).cos();
-        let ridge = self.harmonic * angle + self.offset;
-        let ripple = 0.73 * (ridge + self.phase).sin()
-            + 0.27 * ((self.harmonic - 1.0) * angle - self.offset - self.phase).cos();
-        self.radius - self.outline_depth * silhouette
-            + self.resting_deformation * ridge.sin()
-            + self.deformation * ripple
+impl WaveAppearance {
+    fn new(motion: Motion, radius: f32) -> Self {
+        let level = motion.energy.sqrt();
+        let pulse = motion.pulse;
+        Self {
+            expansion: 0.11 * level + 0.26 * pulse,
+            halo_width: (radius * 0.11).clamp(8.0, 21.0) * (0.72 + 0.28 * pulse),
+            glow: 0.19 + 0.38 * level + 0.43 * pulse,
+            core_width: 1.4 + 1.2 * level + 1.0 * pulse,
+            core_opacity: 0.42 + 0.34 * level + 0.22 * pulse,
+        }
+    }
+}
+
+struct WaveFit {
+    center: graphene::Point,
+    available_width: f32,
+    available_height: f32,
+    radius: f32,
+}
+
+impl WaveFit {
+    fn new(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<Self> {
+        // Reserve the broadest halo and keep the original artwork center even
+        // when the artwork sits near the edge of a narrow or split view.
+        let margin = 14.0;
+        let center = graphene::Point::new(
+            artwork.x() + artwork.width() / 2.0,
+            artwork.y() + artwork.height() / 2.0,
+        );
+        let available_width =
+            (center.x() - bounds.x()).min(bounds.x() + bounds.width() - center.x()) - margin;
+        let available_height =
+            (center.y() - bounds.y()).min(bounds.y() + bounds.height() - center.y()) - margin;
+        let cover_radius = artwork.width().hypot(artwork.height()) / 2.0;
+        let radius = available_width
+            .min(available_height)
+            .min(cover_radius + 54.0);
+        (radius >= 18.0).then_some(Self {
+            center,
+            available_width,
+            available_height,
+            radius,
+        })
     }
 
-    fn path(self, center: graphene::Point) -> gsk::Path {
-        const POINTS: usize = 32;
+    fn point(&self, angle: f32, sample: f32, expansion: f32) -> (f32, f32) {
+        let (sin, cos) = angle.sin_cos();
+        let edge = (self.available_width / cos.abs()).min(self.available_height / sin.abs());
+        let bend = (self.radius * 0.15).clamp(7.0, 34.0);
+        // The gentle diagonal bulge lets the soft organic outline clear more
+        // of a square cover without borrowing space above neighboring text.
+        let diagonal = (2.0 * sin * cos).powi(2) * (self.radius * 0.08).min(18.0);
+        let silhouette = 0.44 * (2.0 * angle + 0.70).cos()
+            + 0.37 * (3.0 * angle - 0.85).sin()
+            + 0.19 * (5.0 * angle + 0.70).cos();
+        let resting = (self.radius * 0.91 + diagonal + 0.46 * bend * silhouette).min(edge);
+        let reading = expansion + 0.63 * sample;
+        let depth = if reading < 0.0 {
+            bend
+        } else {
+            (edge - resting).min(bend)
+        };
+        let radius = resting + depth * reading;
+        (
+            self.center.x() + radius * cos,
+            self.center.y() + radius * sin,
+        )
+    }
+
+    fn path(&self, wave: [f32; WAVE_SECTORS], expansion: f32) -> gsk::Path {
+        const POINTS: usize = WAVE_SECTORS * 3;
         let points: [(f32, f32); POINTS] = std::array::from_fn(|index| {
-            let angle = index as f32 * TAU / POINTS as f32;
-            let (sin, cos) = angle.sin_cos();
-            let radius = self.radius_at(angle);
-            (center.x() + radius * cos, center.y() + radius * sin)
+            let cycle = index as f32 / POINTS as f32;
+            self.point(cycle * TAU, waveform_at(&wave, cycle), expansion)
         });
         let builder = gsk::PathBuilder::new();
         builder.move_to(points[0].0, points[0].1);
@@ -227,61 +293,13 @@ impl WaveContour {
     }
 }
 
-struct WaveFit {
-    center: graphene::Point,
-    inner_radius: f32,
-    spacing: f32,
-    outline_depth: f32,
-}
-
-impl WaveFit {
-    fn new(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<Self> {
-        // Reserve space for the outer stroke and spline controls even when the
-        // loudest band takes up its entire range of movement.
-        let margin = 10.0;
-        let cover_radius = artwork.width().hypot(artwork.height()) / 2.0;
-        let center = graphene::Point::new(
-            artwork.x() + artwork.width() / 2.0,
-            artwork.y() + artwork.height() / 2.0,
-        );
-        let available = (center.x() - bounds.x())
-            .min(bounds.x() + bounds.width() - center.x())
-            .min(center.y() - bounds.y())
-            .min(bounds.y() + bounds.height() - center.y());
-        let limit = (available - margin).min(cover_radius + 65.0);
-        if limit < 18.0 {
-            return None;
-        }
-        let inner_radius = (cover_radius + 1.0).min(limit * 0.82);
-        Some(Self {
-            center,
-            inner_radius,
-            spacing: (limit - inner_radius) / 3.0,
-            outline_depth: (limit * 0.13).clamp(4.0, 28.0),
-        })
-    }
-
-    fn contour(&self, motion: Motion, index: usize) -> WaveContour {
-        let band = motion.bands[index].sqrt();
-        let pulse = motion.pulses[index];
-        let phase = motion.phases[index];
-        let index = index as f32;
-        let expansion = 0.37 + 0.06 * band + 0.12 * pulse;
-        let outline_width = (1.0 + 0.75 * band + 0.90 * pulse).min(self.spacing * 0.31);
-        WaveContour {
-            radius: self.inner_radius + self.spacing * (index + expansion),
-            resting_deformation: self.spacing * 0.14,
-            deformation: self.spacing * (0.12 * band + 0.31 * pulse),
-            outline_depth: self.outline_depth,
-            harmonic: 3.0 + index,
-            offset: index * 1.55,
-            phase,
-            halo_width: (outline_width + 1.7 + 2.2 * pulse).min(self.spacing * 0.75),
-            halo_opacity: 0.045 + 0.10 * band + 0.13 * pulse,
-            outline_width,
-            outline_opacity: 0.31 + 0.025 * index + 0.28 * band + 0.26 * pulse,
-        }
-    }
+fn waveform_at(wave: &[f32; WAVE_SECTORS], cycle: f32) -> f32 {
+    let position = (cycle * WAVE_SECTORS as f32).rem_euclid(WAVE_SECTORS as f32);
+    let first = position.floor() as usize % WAVE_SECTORS;
+    let next = (first + 1) % WAVE_SECTORS;
+    let t = position.fract();
+    let blend = t * t * (3.0 - 2.0 * t);
+    wave[first] + (wave[next] - wave[first]) * blend
 }
 
 pub(super) fn with_alpha(mut color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
@@ -294,35 +312,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_wave_contour_responds_to_its_own_band() {
+    fn a_waveform_peak_deforms_only_the_surrounding_arc() {
         let area = graphene::Rect::new(20.0, 90.0, 420.0, 245.0);
         let cover = graphene::Rect::new(159.0, 133.0, 142.0, 142.0);
         let fit = WaveFit::new(&area, &cover).unwrap();
-        let quiet: [_; 3] = std::array::from_fn(|index| fit.contour(Motion::default(), index));
-        for (index, baseline) in quiet.into_iter().enumerate() {
-            assert!(baseline.outline_opacity >= 0.30);
-            let (smallest, largest) = (0..32)
-                .map(|step| baseline.radius_at(step as f32 * TAU / 32.0))
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), radius| {
-                    (low.min(radius), high.max(radius))
-                });
-            assert!(largest - smallest > 2.0);
-            let mut beat = Motion::default();
-            beat.bands[index] = 0.8;
-            beat.pulses[index] = 0.9;
-            beat.phases[index] = 2.0;
-            let active = fit.contour(beat, index);
-            assert!(active.radius - baseline.radius > 0.9);
-            assert!(active.deformation > baseline.deformation);
-            assert!(active.outline_opacity - baseline.outline_opacity > 0.40);
-            for (other, quiet) in quiet
-                .into_iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-            {
-                assert_eq!(fit.contour(beat, other), quiet);
-            }
-        }
+        let mut wave = [0.0; WAVE_SECTORS];
+        let cycle = 1.0 / WAVE_SECTORS as f32;
+        let radius = |position: f32, wave| {
+            let (x, y) = fit.point(position * TAU, waveform_at(&wave, position), 0.0);
+            (x - fit.center.x()).hypot(y - fit.center.y())
+        };
+        let rest = radius(cycle, wave);
+        let distant = radius(0.5, wave);
+        wave[1] = 0.85;
+        assert!(radius(cycle, wave) > rest + 2.0);
+        assert_eq!(radius(0.5, wave), distant);
+        wave[1] = -0.85;
+        assert!(radius(cycle, wave) < rest - 2.0);
+        assert_eq!(radius(0.5, wave), distant);
+    }
+
+    #[test]
+    fn louder_music_brightens_and_expands_the_same_contour() {
+        let area = graphene::Rect::new(20.0, 90.0, 420.0, 245.0);
+        let cover = graphene::Rect::new(159.0, 133.0, 142.0, 142.0);
+        let fit = WaveFit::new(&area, &cover).unwrap();
+        let rest = WaveAppearance::new(Motion::default(), fit.radius);
+        let peak = WaveAppearance::new(
+            Motion {
+                energy: 0.7,
+                pulse: 0.8,
+                ..Motion::default()
+            },
+            fit.radius,
+        );
+        assert!(rest.core_opacity > 0.35);
+        assert!(peak.halo_width > rest.halo_width);
+        assert!(peak.core_opacity > rest.core_opacity + 0.33);
+        assert!(
+            fit.point(0.0, 0.0, peak.expansion).0 > fit.point(0.0, 0.0, rest.expansion).0 + 2.0
+        );
     }
 
     #[test]
@@ -364,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn wave_outlines_keep_their_spacing_and_stay_inside_the_player() {
+    fn the_wave_halo_stays_inside_narrow_and_split_player_bounds() {
         let player = graphene::Rect::new(21.0, 112.0, 414.0, 245.0);
         let narrow_cover = graphene::Rect::new(155.0, 164.0, 145.0, 145.0);
         let split = graphene::Rect::new(15.0, 105.0, 530.0, 370.0);
@@ -373,85 +402,32 @@ mod tests {
             let fit = WaveFit::new(&bounds, &cover).unwrap();
             assert_eq!(fit.center.x(), cover.x() + cover.width() / 2.0);
             assert_eq!(fit.center.y(), cover.y() + cover.height() / 2.0);
-            for mask in 0..8 {
-                let bands = std::array::from_fn(|index| ((mask >> index) & 1) as f32);
-                for frame in 0..64 {
-                    let phase = frame as f32 * TAU / 64.0;
-                    let motion = Motion {
-                        bands,
-                        pulses: bands,
-                        phases: [phase, phase + 1.0, phase + 2.0],
-                    };
-                    let contours =
-                        std::array::from_fn::<_, 3, _>(|index| fit.contour(motion, index));
-                    let mut visible_gaps = 0;
-                    for point in 0..64 {
-                        let angle = point as f32 * TAU / 64.0;
-                        let (sin, cos) = angle.sin_cos();
-                        for contour in contours {
-                            let radius = contour.radius_at(angle);
-                            let x = fit.center.x() + radius * cos;
-                            let y = fit.center.y() + radius * sin;
-                            let halo = contour.halo_width / 2.0;
-                            let stroke =
-                                graphene::Rect::new(x - halo, y - halo, halo * 2.0, halo * 2.0);
-                            assert!(bounds.contains_rect(&stroke));
-                        }
-                        for pair in contours.windows(2) {
-                            let gap = pair[1].radius_at(angle) - pair[0].radius_at(angle);
-                            visible_gaps += i32::from(
-                                gap > (pair[0].outline_width + pair[1].outline_width) / 2.0,
-                            );
-                        }
-                    }
-                    assert!(visible_gaps >= if mask == 0 { 128 } else { 114 });
-                }
+            let peak = Motion {
+                wave: [1.0; WAVE_SECTORS],
+                energy: 1.0,
+                pulse: 1.0,
+                ..Motion::default()
+            };
+            let appearance = WaveAppearance::new(peak, fit.radius);
+            let halo = appearance.halo_width / 2.0;
+            for point in 0..144 {
+                let angle = point as f32 * TAU / 144.0;
+                let (x, y) = fit.point(angle, 1.0, appearance.expansion);
+                let stroke = graphene::Rect::new(x - halo, y - halo, halo * 2.0, halo * 2.0);
+                assert!(bounds.contains_rect(&stroke));
             }
         }
     }
 
     #[test]
-    fn the_contours_move_continuously_across_a_phase_wrap() {
-        let bounds = graphene::Rect::new(0.0, 0.0, 342.0, 206.0);
-        let cover = graphene::Rect::new(84.0, 49.0, 108.0, 108.0);
-        let fit = WaveFit::new(&bounds, &cover).unwrap();
-        let motion = Motion {
-            bands: [1.0; 3],
-            pulses: [1.0; 3],
-            phases: [0.0; 3],
-        };
-        let wrapped = Motion {
-            phases: [TAU; 3],
-            ..motion
-        };
-        for index in 0..3 {
-            for step in 0..64 {
-                let angle = step as f32 * TAU / 64.0;
-                let before = fit.contour(motion, index).radius_at(angle);
-                let after = fit.contour(wrapped, index).radius_at(angle);
-                assert!((before - after).abs() < 0.001);
-            }
-        }
-    }
-
-    #[test]
-    fn resetting_the_audio_phase_does_not_change_the_resting_contour() {
-        let bounds = graphene::Rect::new(0.0, 0.0, 342.0, 206.0);
-        let cover = graphene::Rect::new(84.0, 49.0, 108.0, 108.0);
-        let fit = WaveFit::new(&bounds, &cover).unwrap();
-        let rest = Motion::default();
-        let last_phase = Motion {
-            phases: [0.7, 2.1, 4.2],
-            ..rest
-        };
-        for index in 0..3 {
-            for step in 0..64 {
-                let angle = step as f32 * TAU / 64.0;
-                assert_eq!(
-                    fit.contour(rest, index).radius_at(angle),
-                    fit.contour(last_phase, index).radius_at(angle)
-                );
-            }
-        }
+    fn waveform_interpolation_joins_the_first_and_last_sectors_smoothly() {
+        let mut wave = [0.0; WAVE_SECTORS];
+        wave[WAVE_SECTORS - 1] = 1.0;
+        wave[0] = -1.0;
+        assert_eq!(waveform_at(&wave, 0.0), -1.0);
+        assert_eq!(waveform_at(&wave, 1.0), -1.0);
+        let between = 1.0 - 0.5 / WAVE_SECTORS as f32;
+        assert!(waveform_at(&wave, between).abs() < 0.0001);
+        assert!((waveform_at(&wave, 0.9999) - waveform_at(&wave, 0.0001)).abs() < 0.0001);
     }
 }

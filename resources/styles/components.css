@@ -284,7 +284,7 @@
     font-size: .8em;
     font-weight: 600;
 }
-.karin-presentation-root .music-now-playing-panel { margin: 0 12px 12px; }
+.karin-presentation-root .music-now-playing-panel { margin: 0 12px; }
 .karin-presentation-root .music-now-playing-panel .music-information-view,
 .karin-presentation-root.karin-high-contrast .music-now-playing-panel .music-information-view {
     background: transparent;
