@@ -4372,6 +4372,16 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
                 && static_layer().is_some()
                 && !backdrop.audio_motion_is_neutral()
         });
+        // The worker can make the prepared gradient available between painted
+        // frames. Wait for the blur to pick it up before checking node reuse.
+        let frame_clock = backdrop.frame_clock().unwrap();
+        let painted = Rc::new(Cell::new(0));
+        let observe = frame_clock.connect_after_paint({
+            let painted = Rc::clone(&painted);
+            move |_| painted.set(painted.get() + 1)
+        });
+        pump(|| painted.get() >= 2);
+        frame_clock.disconnect(observe);
         capture("personalized-now-playing-split-spectrum");
         let panel_layer = backdrop.panel_blur_for_test().unwrap();
         settle();
