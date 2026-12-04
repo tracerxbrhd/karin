@@ -517,6 +517,7 @@ impl Controller {
                 previous.invalidate();
             }
             model.account_valid = false;
+            model.offline = false;
             model.auth_busy = false;
             model.busy = false;
             model.queue.clear();
@@ -553,7 +554,7 @@ impl Controller {
                     );
                     this.can_create_playlist.set(true);
                     this.widgets.stack.set_visible_child_name("home");
-                    this.session_validated(scope);
+                    this.session_validated(scope, &account.display_name);
                     this.dismiss_login();
                     this.render_controls();
                     this.load_initial_library();
@@ -562,6 +563,9 @@ impl Controller {
                     }
                 }
                 Err(error) => {
+                    if this.restore_offline_on_connection_failure(error) {
+                        return;
+                    }
                     this.session_validation_failed(error);
                     let (title, message) = music_error_message(error);
                     {

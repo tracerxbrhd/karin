@@ -29,11 +29,13 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod cache_tests;
+mod format;
 mod remote;
 #[cfg(test)]
 mod remote_tests;
 mod visualization;
 
+pub use format::{PlaybackBitrate, PlaybackFormat};
 #[cfg(test)]
 pub(crate) use visualization::AudioVisualizationSample;
 pub(crate) use visualization::{
@@ -76,11 +78,13 @@ pub enum PlaybackSourceKind {
     CachedFile,
 }
 
-/// Deliberately excludes source names, URLs, native debug strings and metadata.
+/// Deliberately excludes source names, URLs, native debug strings and media tags.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackSnapshot {
     pub state: PlaybackState,
     pub source_kind: PlaybackSourceKind,
+    /// Whitelisted encoding and numeric bitrate of the admitted source.
+    pub format: Option<PlaybackFormat>,
     /// Memory-only age of the current source admission. It does not interrupt
     /// Playing or Pause and carries no resource identity or URL.
     pub source_expired: bool,
@@ -117,6 +121,7 @@ impl Default for PlaybackSnapshot {
         Self {
             state: PlaybackState::Idle,
             source_kind: PlaybackSourceKind::None,
+            format: None,
             source_expired: false,
             playing_time: Duration::ZERO,
             paused_since: None,
@@ -135,6 +140,11 @@ impl Default for PlaybackSnapshot {
 }
 
 impl PlaybackSnapshot {
+    fn clear_source(&mut self) {
+        self.source_kind = PlaybackSourceKind::None;
+        self.format = None;
+    }
+
     fn confirm_state(&mut self, state: PlaybackState) {
         self.state = state;
         if state == PlaybackState::Paused {
@@ -193,6 +203,7 @@ pub enum PlaybackError {
 pub struct PlaybackSource {
     path: PathBuf,
     remote: Option<RemotePlaybackSource>,
+    format: Option<PlaybackFormat>,
     // Keeps the verified inode alive across cache Clear/eviction. GStreamer
     // opens this descriptor through /proc, never the replaceable cache path.
     cached_file: Option<Arc<File>>,
@@ -235,6 +246,7 @@ impl PlaybackSource {
         Ok(Self {
             path,
             remote: None,
+            format: None,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,
@@ -244,9 +256,11 @@ impl PlaybackSource {
     /// Only an opaque, short-lived source issued by the service resolver can
     /// reach this path. In particular this is not a URL/token entry point.
     pub fn remote(source: RemotePlaybackSource) -> Self {
+        let format = source.format();
         Self {
             path: PathBuf::new(),
             remote: Some(source),
+            format,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,
@@ -266,6 +280,7 @@ impl PlaybackSource {
             return Err(PlaybackError::SourceExpired);
         }
         let mut source = Self::cached_file_local(hit)?;
+        source.format = fallback.format();
         source.cache_fallback = Some(fallback);
         Ok(source)
     }
@@ -282,10 +297,16 @@ impl PlaybackSource {
         Ok(Self {
             path: PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())),
             remote: None,
+            format: None,
             cached_file: Some(file),
             cache_admission: Some(Arc::new(hit)),
             cache_fallback: None,
         })
+    }
+
+    pub(crate) fn with_selected_mp3_bitrate(mut self, bitrate: u32) -> Self {
+        self.format = Some(PlaybackFormat::selected_mp3(bitrate));
+        self
     }
 
     /// Memory-only final admission, also repeated before the native open. This
@@ -361,6 +382,12 @@ pub(crate) fn permitted_media_host(host: &str) -> bool {
 }
 
 impl RemotePlaybackSource {
+    fn format(&self) -> Option<PlaybackFormat> {
+        self.http_resource
+            .as_ref()
+            .map(|identity| PlaybackFormat::selected_mp3(identity.bitrate()))
+    }
+
     pub(crate) fn from_resolver(uri: &str, expires_at: Instant) -> Result<Self, PlaybackError> {
         let url = checked_remote_url(uri)?;
         if url.scheme() != "https"
@@ -757,7 +784,7 @@ impl Drop for WorkerLifecycle {
             // This also covers an unexpected worker unwind. Declared before
             // Worker, this guard runs after its pipeline has been dropped.
             snapshot.confirm_state(PlaybackState::Error);
-            snapshot.source_kind = PlaybackSourceKind::None;
+            snapshot.clear_source();
             snapshot.source_expired = false;
             snapshot.last_error = Some(PlaybackError::WorkerUnavailable);
             snapshot.seekable = false;
@@ -865,7 +892,7 @@ impl Worker {
         worker.source = None;
         let mut snapshot = worker.shared.snapshot();
         snapshot.confirm_state(PlaybackState::Stopped);
-        snapshot.source_kind = PlaybackSourceKind::None;
+        snapshot.clear_source();
         snapshot.source_expired = false;
         snapshot.seekable = false;
         snapshot.worker_running = false;
@@ -892,7 +919,7 @@ impl Worker {
                         snapshot.source_revision = snapshot.source_revision.saturating_add(1);
                         snapshot.playing_time = Duration::ZERO;
                         snapshot.confirm_state(PlaybackState::Loading);
-                        snapshot.source_kind = PlaybackSourceKind::None;
+                        snapshot.clear_source();
                         snapshot.source_expired = false;
                         snapshot.position = None;
                         snapshot.duration = None;
@@ -961,7 +988,7 @@ impl Worker {
                     }
                     let mut snapshot = self.shared.snapshot();
                     snapshot.confirm_state(PlaybackState::Stopped);
-                    snapshot.source_kind = PlaybackSourceKind::None;
+                    snapshot.clear_source();
                     snapshot.source_expired = false;
                     snapshot.position = Some(Duration::ZERO);
                     snapshot.seekable = false;
@@ -1120,7 +1147,11 @@ impl Worker {
             transport_refused,
             audio_tap: visualization::AudioTap::new(self.shared.visualization.clone()),
         });
-        self.shared.snapshot().source_kind = source_kind;
+        {
+            let mut snapshot = self.shared.snapshot();
+            snapshot.source_kind = source_kind;
+            snapshot.format = source.format;
+        }
         let target = if result == PlaybackState::Playing {
             gst::State::Playing
         } else {
@@ -1234,6 +1265,7 @@ impl Worker {
         }
         let mut eos = false;
         let mut failure = None;
+        let mut observed_format = None;
         if let Some(pipeline) = &self.pipeline {
             if pipeline
                 .transport_refused
@@ -1248,6 +1280,11 @@ impl Worker {
                     break;
                 };
                 match message.view() {
+                    gst::MessageView::Tag(message) => {
+                        if let Some(format) = PlaybackFormat::observed_mp3(&message.tags()) {
+                            observed_format = Some(format.with_known_bitrate(observed_format));
+                        }
+                    }
                     gst::MessageView::Error(error) => {
                         failure = Some(
                             if pipeline
@@ -1306,7 +1343,7 @@ impl Worker {
             }
             let mut snapshot = self.shared.snapshot();
             snapshot.confirm_state(PlaybackState::Ended);
-            snapshot.source_kind = PlaybackSourceKind::None;
+            snapshot.clear_source();
             snapshot.source_expired = false;
             snapshot.position = snapshot.duration;
             snapshot.seekable = false;
@@ -1344,6 +1381,9 @@ impl Worker {
             .query_duration::<gst::ClockTime>()
             .map(|value| Duration::from_nanos(value.nseconds()));
         let mut snapshot = self.shared.snapshot();
+        if let Some(format) = observed_format {
+            snapshot.format = Some(format.with_known_bitrate(snapshot.format));
+        }
         if let Some(state) = completed_state {
             snapshot.confirm_state(state);
         }
@@ -1471,7 +1511,7 @@ impl Worker {
         }
         let mut snapshot = self.shared.snapshot();
         snapshot.confirm_state(PlaybackState::Error);
-        snapshot.source_kind = PlaybackSourceKind::None;
+        snapshot.clear_source();
         snapshot.last_error = Some(error);
         snapshot.source_expired = error == PlaybackError::SourceExpired;
         snapshot.seekable = false;
@@ -1537,6 +1577,7 @@ impl DiagnosticMedia {
         let source = PlaybackSource {
             path,
             remote: None,
+            format: None,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,

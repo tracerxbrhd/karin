@@ -347,10 +347,11 @@ impl Controller {
                     .as_ref()
                     .is_some_and(|current| current.id == selection.track.id)
         });
+        let playback = is_current.then(|| self.music_snapshot()).flatten();
         let status = if !is_current {
             "Выбранный трек"
         } else {
-            match self.music_snapshot().map(|snapshot| snapshot.state) {
+            match playback.as_ref().map(|snapshot| snapshot.state) {
                 Some(PlaybackState::Playing) => "Сейчас играет",
                 Some(PlaybackState::Paused | PlaybackState::Ready) => "Пауза",
                 Some(PlaybackState::Loading) => "Подготовка воспроизведения…",
@@ -364,6 +365,20 @@ impl Controller {
             ready && track.is_some_and(|track| track.available),
             ready && track.is_some() && !queue_full && !self.is_wave_queue(),
         );
+        let format = playback
+            .filter(|snapshot| {
+                matches!(
+                    snapshot.state,
+                    PlaybackState::Playing | PlaybackState::Paused | PlaybackState::Ready
+                )
+            })
+            .filter(|_| {
+                observed
+                    .as_ref()
+                    .is_some_and(|CurrentOccurrence(id)| self.music_matches_occurrence(Some(id)))
+            })
+            .and_then(|snapshot| snapshot.format);
+        self.track_pane.set_playback_format(format);
         let context_label = selected
             .and_then(|selection| selection.context.as_ref())
             .map(|context| {

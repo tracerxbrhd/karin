@@ -1597,6 +1597,60 @@ fn activate_design_player_observed(ui: &crate::ui::MainWindow, fixture: &Fixture
 }
 
 #[test]
+#[ignore = "requires real GTK/X11 collection input and a synthetic Music account"]
+fn native_collection_downloads_and_dislikes_open_from_the_collection() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let _manager = WindowManager::start();
+    let (_fixture, _app, ui, _, _) = populated_window(false);
+    set_panel(&ui, workspace::PanelMode::Closed);
+    let this = &ui.music.controller;
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-collection", None).unwrap();
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("collection")
+            && !this.model.borrow().busy
+    });
+    let overview = &this.collection_overview.widget;
+    let target_at_bottom = |name| {
+        let target = named_widget(overview, name);
+        let scroll = this.content_scroll.borrow().upgrade().unwrap();
+        let adjustment = scroll.vadjustment();
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+        settle();
+        target
+    };
+    native_click(&ui, &target_at_bottom("music-collection-open-disliked"));
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("detail")
+            && !this.model.borrow().busy
+            && super::tests::contains_text(this.widgets.detail.upcast_ref(), "Треков пока нет.")
+    });
+    assert!(super::tests::contains_text(
+        this.widgets.detail.upcast_ref(),
+        "Мои дизлайки"
+    ));
+    native_click(
+        &ui,
+        &named_widget(&this.widgets.detail, "music-detail-back"),
+    );
+    pump(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
+    native_click(&ui, &target_at_bottom("music-collection-open-downloads"));
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("detail")
+            && super::tests::contains_text(
+                this.widgets.detail.upcast_ref(),
+                "Нет треков в доступном кеше.",
+            )
+    });
+    assert!(super::tests::contains_text(
+        this.widgets.detail.upcast_ref(),
+        "Скачанное"
+    ));
+    ui.music.close();
+    ui.window.close();
+}
+
+#[test]
 #[ignore = "isolated GTK/X11 design evidence; run under Xvfb with GDK_SCALE=1 and2"]
 fn native_design_matched_matrix_and_populated_surfaces() {
     gtk::init().unwrap();

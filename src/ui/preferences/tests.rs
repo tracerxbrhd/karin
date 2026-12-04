@@ -88,6 +88,7 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
         audio_quality: AudioQuality::Standard,
+        auto_audio_cache: Default::default(),
     };
     let state = State {
         values: RefCell::new(values.clone()),

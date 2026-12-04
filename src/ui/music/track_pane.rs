@@ -14,6 +14,7 @@ use super::wrap_row::{RowAlignment, WrapRow};
 use crate::{
     artwork::ArtworkLoader,
     music::{Artist, Track, wave::WaveSource},
+    playback::{PlaybackBitrate, PlaybackFormat},
 };
 
 mod transition;
@@ -80,6 +81,8 @@ pub(super) struct TrackPane {
     credits: gtk::Box,
     album_title: gtk::Label,
     status: gtk::Label,
+    playback_format: gtk::Label,
+    displayed_format: Cell<Option<PlaybackFormat>>,
     next_action: gio::SimpleAction,
     wave_action: gio::SimpleAction,
     enqueue_action: gio::SimpleAction,
@@ -293,6 +296,13 @@ impl TrackPane {
         separator.set_margin_bottom(4);
         content.append(&separator);
         content.append(&extras.widget);
+        let playback_format = gtk::Label::new(None);
+        playback_format.set_widget_name("music-track-pane-format");
+        playback_format.add_css_class("caption");
+        playback_format.add_css_class("dim-label");
+        playback_format.set_xalign(0.5);
+        playback_format.set_visible(false);
+        content.append(&playback_format);
         body.append(&content);
         // The same musical cluster remains bounded and centered when the
         // pinned sidebar becomes a dedicated compact information view.
@@ -352,6 +362,8 @@ impl TrackPane {
             credits,
             album_title,
             status,
+            playback_format,
+            displayed_format: Cell::new(None),
             next_action,
             wave_action,
             enqueue_action,
@@ -544,6 +556,7 @@ impl TrackPane {
         self.extras.set_track(track, loader);
         if track_changed {
             self.cache_indicator.set_visible(false);
+            self.set_playback_format(None);
         }
         clear(&self.cover);
         self.empty.set_visible(track.is_none());
@@ -690,6 +703,24 @@ impl TrackPane {
         self.enqueue_action.set_enabled(can_enqueue && selected);
         self.next_action.set_enabled(can_enqueue && available);
         self.update_description();
+    }
+
+    pub(super) fn set_playback_format(&self, format: Option<PlaybackFormat>) {
+        if self.displayed_format.replace(format) == format {
+            return;
+        }
+        let text = match format {
+            Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Selected(kbps)))) => {
+                format!("MP3 · {kbps} кбит/с")
+            }
+            Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Approximate(kbps)))) => {
+                format!("MP3 · ≈{kbps} кбит/с")
+            }
+            Some(PlaybackFormat::Mp3(None)) => "MP3".into(),
+            None => String::new(),
+        };
+        self.playback_format.set_text(&text);
+        self.playback_format.set_visible(format.is_some());
     }
 
     pub fn set_context(&self, context: Option<&str>) {

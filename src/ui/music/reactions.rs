@@ -699,6 +699,9 @@ impl Controller {
                 if this.current_reaction_group(&widgets) {
                     widgets.finish(result, true);
                 }
+                if matches!(result, Ok(ReactionRead::Both(_))) {
+                    this.refresh_disliked_if_visible();
+                }
                 // `run` admits this FnOnce completion only for the original
                 // session and live Mutation ticket. Confirm presentation before
                 // using the shared Next path, which owns queue/MPRIS and Wave

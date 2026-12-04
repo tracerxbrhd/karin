@@ -181,6 +181,79 @@ impl AudioQuality {
 
 pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoCacheSource {
+    Collection,
+    Wave,
+    Search,
+    Catalog,
+    Other,
+}
+
+impl AutoCacheSource {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Collection,
+        Self::Wave,
+        Self::Search,
+        Self::Catalog,
+        Self::Other,
+    ];
+
+    pub(crate) fn option(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Collection => ("collection", "Моя коллекция"),
+            Self::Wave => ("wave", "Моя волна"),
+            Self::Search => ("search", "Поиск"),
+            Self::Catalog => ("catalog", "Альбомы, исполнители и другие плейлисты"),
+            Self::Other => ("other", "Вручную добавленные и отдельные треки"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoAudioCache {
+    collection: bool,
+    wave: bool,
+    search: bool,
+    catalog: bool,
+    other: bool,
+}
+
+impl Default for AutoAudioCache {
+    fn default() -> Self {
+        Self {
+            collection: true,
+            wave: false,
+            search: false,
+            catalog: false,
+            other: false,
+        }
+    }
+}
+
+impl AutoAudioCache {
+    pub(crate) fn enabled(self, source: AutoCacheSource) -> bool {
+        match source {
+            AutoCacheSource::Collection => self.collection,
+            AutoCacheSource::Wave => self.wave,
+            AutoCacheSource::Search => self.search,
+            AutoCacheSource::Catalog => self.catalog,
+            AutoCacheSource::Other => self.other,
+        }
+    }
+
+    pub(crate) fn set(&mut self, source: AutoCacheSource, value: bool) {
+        *match source {
+            AutoCacheSource::Collection => &mut self.collection,
+            AutoCacheSource::Wave => &mut self.wave,
+            AutoCacheSource::Search => &mut self.search,
+            AutoCacheSource::Catalog => &mut self.catalog,
+            AutoCacheSource::Other => &mut self.other,
+        } = value;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
@@ -199,6 +272,8 @@ pub struct Preferences {
     pub forget_pending: bool,
     pub cache_enabled: bool,
     pub cache_limit: CacheLimit,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub auto_audio_cache: AutoAudioCache,
     pub track_info_open: bool,
     /// Explicit permission to share public track metadata with LRCLIB when
     /// Lyrics is opened and Yandex supplies no synchronized text.
@@ -222,6 +297,7 @@ impl Default for Preferences {
             forget_pending: false,
             cache_enabled: true,
             cache_limit: CacheLimit::default(),
+            auto_audio_cache: AutoAudioCache::default(),
             track_info_open: true,
             lyrics_external_auto: false,
             discord_presence: true,
@@ -337,6 +413,7 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
                 forget_pending: legacy.forget_pending,
                 cache_enabled: legacy.cache_enabled.as_bool().unwrap_or(true),
                 cache_limit,
+                auto_audio_cache: AutoAudioCache::default(),
                 track_info_open: legacy.track_info_open,
                 lyrics_external_auto: false,
                 discord_presence: false,

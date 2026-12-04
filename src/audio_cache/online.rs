@@ -15,6 +15,7 @@ pub struct OnlineStreamAuthority {
 }
 #[derive(Default)]
 struct OnlineState {
+    revision: u64,
     sequence: u64,
     pending: Option<(ResourceIdentity, bool)>,
     current: Option<(StorageGrant, StorageGrant)>, // presented admission, delegate grant
@@ -28,6 +29,8 @@ struct RegisteredWrite {
     permission: StorageGrant,
     deadline: Instant,
     active: bool,
+    explicit: bool,
+    revoked: bool,
 }
 
 fn same_grant(left: &StorageGrant, right: &StorageGrant) -> bool {
@@ -41,6 +44,42 @@ fn same_context(left: &ResourceIdentity, right: &ResourceIdentity) -> bool {
     left.account == right.account
         && left.namespace == right.namespace
         && left.admission == right.admission
+}
+
+impl OnlineState {
+    fn next_revision(&mut self) -> Result<u64> {
+        self.revision = self.revision.checked_add(1).ok_or(CacheError::Limit)?;
+        Ok(self.revision)
+    }
+
+    fn register_write(
+        &mut self,
+        presented: StorageGrant,
+        permission: StorageGrant,
+        explicit: bool,
+    ) -> Result<()> {
+        let now = Instant::now();
+        self.writes
+            .retain(|_, registered| registered.deadline > now);
+        if self.writes.len() >= MAX_REQUESTS {
+            return Err(CacheError::Limit);
+        }
+        let deadline = now
+            .checked_add(QUEUED_WRITE_LIMIT)
+            .ok_or(CacheError::Limit)?;
+        self.writes.insert(
+            presented.revision,
+            RegisteredWrite {
+                presented,
+                permission,
+                deadline,
+                active: false,
+                explicit,
+                revoked: false,
+            },
+        );
+        Ok(())
+    }
 }
 
 impl Default for OnlineStreamAuthority {
@@ -68,7 +107,9 @@ impl OnlineStreamAuthority {
         let registered = state
             .writes
             .get(&candidate.revision)
-            .filter(|registered| same_grant(&registered.presented, candidate))
+            .filter(|registered| {
+                !registered.revoked && same_grant(&registered.presented, candidate)
+            })
             .copied()
             .ok_or(CacheError::Revoked)?;
         if registered.deadline <= Instant::now() {
@@ -83,6 +124,7 @@ impl OnlineStreamAuthority {
         }
         if !registered.active
             && !allow_queued
+            && !registered.explicit
             && !state
                 .current
                 .is_some_and(|(current, _)| same_grant(&current, candidate))
@@ -93,6 +135,31 @@ impl OnlineStreamAuthority {
     }
 }
 impl StorageAuthority for OnlineStreamAuthority {
+    fn authorize_offline(&self, identity: &ResourceIdentity) -> Result<StorageGrant> {
+        self.permission.authorize_offline(identity)
+    }
+
+    fn check_offline(&self, grant: &StorageGrant) -> Result<()> {
+        self.permission.check_offline(grant)
+    }
+
+    fn register_explicit_write(&self, identity: &ResourceIdentity) -> Result<StorageGrant> {
+        let permission = self.permission.authorize(identity)?;
+        if permission.identity != *identity {
+            return Err(CacheError::Cancelled);
+        }
+        self.permission.check(&permission)?;
+        let mut state = self.state.lock().map_err(|_| CacheError::Unavailable)?;
+        let presented = StorageGrant {
+            identity: *identity,
+            revision: state.next_revision()?,
+            content: permission.content,
+            basis: permission.basis,
+        };
+        state.register_write(presented, permission, true)?;
+        Ok(presented)
+    }
+
     fn private_http(&self) -> bool {
         self.permission.private_http()
     }
@@ -108,7 +175,7 @@ impl StorageAuthority for OnlineStreamAuthority {
         state.current = None;
         state.pending = None;
         state.consumed_write = None;
-        state.sequence = state.sequence.checked_add(1).ok_or(CacheError::Limit)?;
+        state.sequence = state.next_revision()?;
         state.pending = Some((identity, false));
         Ok(OnlineCheck {
             identity,
@@ -227,25 +294,7 @@ impl StorageAuthority for OnlineStreamAuthority {
             }
             return Err(CacheError::Duplicate);
         }
-        state
-            .writes
-            .retain(|_, registered| registered.deadline > now);
-        if state.writes.len() >= MAX_REQUESTS {
-            return Err(CacheError::Limit);
-        }
-        let deadline = now
-            .checked_add(QUEUED_WRITE_LIMIT)
-            .ok_or(CacheError::Limit)?;
-        state.writes.insert(
-            grant.revision,
-            RegisteredWrite {
-                presented: *grant,
-                permission,
-                deadline,
-                active: false,
-            },
-        );
-        Ok(())
+        state.register_write(*grant, permission, false)
     }
 
     fn check_write(&self, grant: &StorageGrant) -> Result<()> {
@@ -264,7 +313,7 @@ impl StorageAuthority for OnlineStreamAuthority {
         let registered = state
             .writes
             .get_mut(&grant.revision)
-            .filter(|registered| same_grant(&registered.presented, grant))
+            .filter(|registered| !registered.revoked && same_grant(&registered.presented, grant))
             .ok_or(CacheError::Revoked)?;
         let now = Instant::now();
         if registered.deadline <= now {
@@ -301,6 +350,23 @@ impl StorageAuthority for OnlineStreamAuthority {
 
     fn revoke_writes(&self, identity: &ResourceIdentity, sequence: u64) -> bool {
         if let Ok(mut state) = self.state.lock() {
+            // An explicit transfer may retire its own refused data. Do not
+            // treat it as a new foreground access check, including if newer
+            // playback of this exact resource has superseded the refusal.
+            let newer_playback = state.sequence > sequence
+                && (state
+                    .pending
+                    .is_some_and(|(pending, _)| pending == *identity)
+                    || state
+                        .current
+                        .is_some_and(|(current, _)| current.identity == *identity));
+            if let Some(write) = state.writes.get_mut(&sequence)
+                && write.explicit
+                && write.presented.identity == *identity
+            {
+                write.revoked = true;
+                return !newer_playback;
+            }
             if state.sequence != sequence
                 || !(state
                     .pending

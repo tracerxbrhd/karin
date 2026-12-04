@@ -19,6 +19,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+mod offline;
+
 #[cfg(test)]
 use crate::settings::Appearance;
 
@@ -96,6 +98,9 @@ pub(super) struct State {
     discord_allowed: bool,
     started: bool,
     retry_connected: bool,
+    network_watch: Option<(gio::NetworkMonitor, glib::SignalHandlerId)>,
+    #[cfg(test)]
+    network_disconnected_for_test: Option<bool>,
     pub(super) closed: bool,
     settings: Option<SettingsStore>,
     manager: Option<SessionPersistence>,
@@ -214,6 +219,9 @@ impl State {
             discord_allowed: false,
             started: false,
             retry_connected: false,
+            network_watch: None,
+            #[cfg(test)]
+            network_disconnected_for_test: None,
             closed: false,
             settings: None,
             manager: None,
@@ -488,6 +496,7 @@ impl Controller {
                 p.audio_permission.clone(),
             )
         };
+        self.watch_offline_connectivity();
         if !self.persistence.borrow().retry_connected {
             self.persistence.borrow_mut().retry_connected = true;
             let weak = Rc::downgrade(self);
@@ -742,7 +751,13 @@ impl Controller {
             },
         );
     }
-    pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope) {
+    pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope, display_name: &str) {
+        let saved_account = crate::credentials::SavedAccount::new(scope.clone(), display_name);
+        let migrate_identity = self.model.borrow_mut().token.as_mut().is_some_and(|token| {
+            let changed = token.saved_account() != Some(&saved_account);
+            token.set_saved_account(saved_account);
+            changed
+        });
         let home_store = self.persistence.borrow().settings.clone();
         self.bind_home_account(scope.clone(), home_store);
         let playback_scope = scope.clone();
@@ -770,6 +785,15 @@ impl Controller {
         if let Some((Some(manager), ticket)) = restored {
             let mut p = self.persistence.borrow_mut();
             if manager.accept_restored(&ticket).is_ok() {
+                if migrate_identity {
+                    // Upgrade a legacy token only after the account has been
+                    // freshly validated by Music with that exact token.
+                    drop(p);
+                    self.persist_current_session();
+                    self.reload_cache_stats();
+                    self.start_playback_restore(playback_scope);
+                    return;
+                }
                 p.status = "Вход восстановлен и проверен Яндекс Музыкой.".into();
             } else {
                 p.status = "Текущий вход проверен; сохранение сессии не подтверждено.".into();
@@ -846,7 +870,7 @@ impl Controller {
     fn persist_current_session(self: &Rc<Self>) {
         let token = {
             let model = self.model.borrow();
-            if !model.account_valid || model.closed {
+            if !model.account_valid || model.offline || model.closed {
                 return;
             }
             let Some(token) = model.token.as_ref().filter(|token| !token.is_expired()) else {
@@ -1208,6 +1232,10 @@ impl Controller {
         );
     }
     fn retry_persistence(self: &Rc<Self>) {
+        if self.offline_session() {
+            self.retry_offline_session();
+            return;
+        }
         let action = {
             let p = self.persistence.borrow();
             if p.critical || p.phase != Phase::Idle {
@@ -1440,7 +1468,7 @@ impl Controller {
         self.reload_cache_stats();
     }
     pub(super) fn preferences_changed(self: &Rc<Self>, values: Preferences) {
-        let (remember_changed, cache_changed, limit_only, enabled) = {
+        let (remember_changed, cache_changed, automatic_cache_changed, limit_only, enabled) = {
             let mut p = self.persistence.borrow_mut();
             if p.closed || p.critical || !p.ready || values.validate().is_err() {
                 return;
@@ -1456,12 +1484,14 @@ impl Controller {
             p.values.audio_quality = values.audio_quality;
             p.values.cache_enabled = values.cache_enabled;
             p.values.cache_limit = values.cache_limit;
+            p.values.auto_audio_cache = values.auto_audio_cache;
             if !values.remember_login || (p.supported && !p.values.forget_pending) {
                 p.values.remember_login = values.remember_login;
             }
             p.settings_dirty = p.enabled;
             let cache_changed = previous.cache_limit != p.values.cache_limit
                 || previous.cache_enabled != p.values.cache_enabled;
+            let automatic_cache_changed = previous.auto_audio_cache != p.values.auto_audio_cache;
             let limit_only = previous.cache_limit != p.values.cache_limit
                 && previous.cache_enabled == p.values.cache_enabled
                 && previous.appearance == p.values.appearance
@@ -1472,7 +1502,8 @@ impl Controller {
                 && previous.lyrics_external_auto == p.values.lyrics_external_auto
                 && previous.discord_presence == p.values.discord_presence
                 && previous.close_to_tray == p.values.close_to_tray
-                && previous.audio_quality == p.values.audio_quality;
+                && previous.audio_quality == p.values.audio_quality
+                && !automatic_cache_changed;
             if cache_changed {
                 if let Some(budget) = &p.cache_budget {
                     let _ =
@@ -1496,6 +1527,7 @@ impl Controller {
             (
                 previous.remember_login != p.values.remember_login,
                 cache_changed,
+                automatic_cache_changed,
                 limit_only,
                 p.enabled,
             )
@@ -1503,11 +1535,16 @@ impl Controller {
         if cache_changed && !self.persistence.borrow().values.cache_enabled {
             self.clear_cache_presence();
             self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::CacheDisabled);
+        } else if automatic_cache_changed {
+            self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::PolicyChanged);
         }
         self.apply_window_preferences();
         // Admission changes are memory-only and immediate; no in-flight writer
         // may bypass Disable while the latest disk maintenance is debounced.
         self.apply_persistence_policy();
+        if cache_changed {
+            self.refresh_downloads_if_visible();
+        }
         self.sync_info_visibility();
         if !enabled {
             self.render_persistence();
@@ -1518,7 +1555,11 @@ impl Controller {
         }
         let remember = self.persistence.borrow().values.remember_login;
         if remember_changed && !remember {
-            self.forget_persistent_session(false);
+            if self.offline_session() {
+                self.logout();
+            } else {
+                self.forget_persistent_session(false);
+            }
         } else {
             if !limit_only {
                 self.flush_preferences();
@@ -1768,6 +1809,9 @@ impl Controller {
                 drop(p);
                 this.apply_persistence_policy();
                 this.render_persistence();
+                if matches!(kind, CacheTask::Clear | CacheTask::Trim) {
+                    this.refresh_downloads_if_visible();
+                }
                 if clear {
                     this.clear_persistent_cache();
                 } else if trim {
@@ -1813,6 +1857,9 @@ impl Controller {
                 return;
             }
             p.closed = true;
+            if let Some((monitor, watch)) = p.network_watch.take() {
+                monitor.disconnect(watch);
+            }
             if let Some(cache) = p.audio_cache.take() {
                 let _ = cache.fence();
             }

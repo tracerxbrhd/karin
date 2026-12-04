@@ -2,19 +2,23 @@
 //! Scoped secure storage. Call the synchronous operations on a bounded worker,
 //! never on GTK's main thread. No password, cookie or media URI belongs here.
 
-use crate::session::AccessToken;
+use crate::{cache::AccountScope, session::AccessToken};
 use gtk::{gio, glib};
 use std::{
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
 
 mod portal;
 mod secret_service;
 
-pub(crate) const MAX_TOKEN: usize = 8192;
+const MAX_TOKEN: usize = 8192;
+const MAX_ACCOUNT_NAME: usize = 512;
+const ACCOUNT_HEADER: &[u8] = b"\0Karin account credential v1\0";
+const MAX_CREDENTIAL: usize = MAX_TOKEN + ACCOUNT_HEADER.len() + 32 + 8 + 2 + MAX_ACCOUNT_NAME;
 const CALL_TIMEOUT_MS: i32 = 10_000;
 const INTERACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -97,6 +101,31 @@ impl fmt::Debug for Cancellation {
         f.debug_struct("Cancellation")
             .field("cancelled", &self.is_cancelled())
             .finish()
+    }
+}
+
+/// Cached identity bound to a credential inside the same protected record.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SavedAccount {
+    pub(crate) scope: AccountScope,
+    pub(crate) display_name: String,
+}
+
+impl SavedAccount {
+    pub(crate) fn new(scope: AccountScope, display_name: &str) -> Self {
+        let display_name = display_name
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(MAX_ACCOUNT_NAME / 4)
+            .collect::<String>();
+        Self {
+            scope,
+            display_name: if display_name.trim().is_empty() {
+                "Аккаунт Яндекс Музыки".into()
+            } else {
+                display_name
+            },
+        }
     }
 }
 
@@ -247,10 +276,88 @@ fn validate_token(value: &[u8]) -> Result<(), StorageError> {
     Ok(())
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+struct CredentialRecord<'a> {
+    token: &'a str,
+    account: Option<SavedAccount>,
+    expiry_unix: u64,
+}
+
+fn credential_payload(token: &AccessToken) -> Zeroizing<Vec<u8>> {
+    let Some(account) = token.saved_account() else {
+        return Zeroizing::new(token.expose().as_bytes().to_vec());
+    };
+    let name = account.display_name.as_bytes();
+    let mut payload = Zeroizing::new(Vec::with_capacity(
+        ACCOUNT_HEADER.len() + 32 + 8 + 2 + name.len() + token.expose().len(),
+    ));
+    payload.extend_from_slice(ACCOUNT_HEADER);
+    payload.extend_from_slice(account.scope.protected_identity());
+    let expiry = token.remaining_lifetime().map_or(0, |remaining| {
+        unix_now().saturating_add(remaining.as_secs()).max(1)
+    });
+    payload.extend_from_slice(&expiry.to_be_bytes());
+    payload.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    payload.extend_from_slice(name);
+    payload.extend_from_slice(token.expose().as_bytes());
+    payload
+}
+
+fn parse_credential(value: &[u8]) -> Result<CredentialRecord<'_>, StorageError> {
+    let (token, account, expiry_unix) = if let Some(record) = value.strip_prefix(ACCOUNT_HEADER) {
+        let (key, rest) = record
+            .split_first_chunk::<32>()
+            .ok_or(StorageError::Corrupt)?;
+        let (expiry, rest) = rest.split_first_chunk::<8>().ok_or(StorageError::Corrupt)?;
+        let (size, rest) = rest.split_first_chunk::<2>().ok_or(StorageError::Corrupt)?;
+        let size = usize::from(u16::from_be_bytes(*size));
+        if size == 0 || size > MAX_ACCOUNT_NAME {
+            return Err(StorageError::Corrupt);
+        }
+        let (name, token) = rest.split_at_checked(size).ok_or(StorageError::Corrupt)?;
+        let name = std::str::from_utf8(name).map_err(|_| StorageError::Corrupt)?;
+        if name.trim().is_empty() || name.chars().any(char::is_control) {
+            return Err(StorageError::Corrupt);
+        }
+        let account = SavedAccount {
+            scope: AccountScope::from_protected_identity(*key),
+            display_name: name.to_owned(),
+        };
+        (token, Some(account), u64::from_be_bytes(*expiry))
+    } else {
+        (value, None, 0)
+    };
+    validate_token(token)?;
+    let token = std::str::from_utf8(token).map_err(|_| StorageError::Corrupt)?;
+    Ok(CredentialRecord {
+        token,
+        account,
+        expiry_unix,
+    })
+}
+
 fn restored_token(value: Zeroizing<Vec<u8>>) -> Result<AccessToken, StorageError> {
-    validate_token(&value)?;
-    let token = std::str::from_utf8(&value).map_err(|_| StorageError::Corrupt)?;
-    Ok(AccessToken::new(Zeroizing::new(token.to_owned()), None))
+    let record = parse_credential(&value)?;
+    let expiry = if record.expiry_unix == 0 {
+        None
+    } else {
+        let remaining = Duration::from_secs(record.expiry_unix.saturating_sub(unix_now()));
+        Some(
+            Instant::now()
+                .checked_add(remaining)
+                .ok_or(StorageError::Corrupt)?,
+        )
+    };
+    let mut token = AccessToken::new(Zeroizing::new(record.token.to_owned()), expiry);
+    if let Some(account) = record.account {
+        token.set_saved_account(account);
+    }
+    Ok(token)
 }
 
 /// Private connection: unrelated application portal replies are not observed.

@@ -251,6 +251,11 @@ pub(super) fn run_child(original: &Input, phase: &str) {
         capture_native(&ui.window, "audio-cache-saved-queue");
         this.set_panel_mode(PanelMode::Closed);
         // A second real selected source leaves track 42 off the fixed targets.
+        this.persistence
+            .borrow_mut()
+            .values
+            .auto_audio_cache
+            .set(crate::settings::AutoCacheSource::Search, true);
         this.skip_music(true, false);
         // Next preserves the paused user's intent. Explicit Play arms the
         // newly selected source and its otherwise deliberately unarmed fill.

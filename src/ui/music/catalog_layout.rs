@@ -808,9 +808,11 @@ impl Controller {
             "Длительность неизвестна"
         }));
         body.append(&label);
-        let menu = self.track_menu_source(&track, context.clone(), false, removal);
-        body.append(&menu);
-        bind_context_menu(&row, &menu);
+        if !self.offline_session() {
+            let menu = self.track_menu_source(&track, context.clone(), false, removal);
+            body.append(&menu);
+            bind_context_menu(&row, &menu);
+        }
         let binding = CatalogRow {
             row: row.downgrade(),
             context: context.clone(),
@@ -985,7 +987,9 @@ impl Controller {
                 self.widgets.search.grab_focus();
             }
             "collection" => {
-                self.collection_overview.open_playlists.grab_focus();
+                if !self.restore_saved_collection_focus() {
+                    self.collection_overview.open_playlists.grab_focus();
+                }
             }
             "playlists" => {
                 self.widgets.nav_playlists.grab_focus();
@@ -1245,6 +1249,9 @@ impl Controller {
     }
 
     pub(super) fn open_album(self: &Rc<Self>, id: String) {
+        if self.offline_session() {
+            return;
+        }
         self.home_visit_album(&id);
         self.remember_detail();
         self.open_album_policy(id, false, 0);
@@ -1357,6 +1364,9 @@ impl Controller {
     }
 
     pub(super) fn open_artist(self: &Rc<Self>, artist: Artist, page: u32) {
+        if self.offline_session() {
+            return;
+        }
         self.remember_detail();
         self.open_artist_policy(artist, page, false);
     }

@@ -12,7 +12,7 @@ use adw::prelude::*;
 use crate::{
     cache::CacheStats,
     discord_presence::Status as DiscordStatus,
-    settings::{AudioQuality, CacheLimit, Preferences, UiStyle},
+    settings::{AudioQuality, AutoCacheSource, CacheLimit, Preferences, UiStyle},
 };
 
 mod navigation;
@@ -101,6 +101,7 @@ pub(super) struct PreferencesView {
     session_retry: gtk::Button,
     session_spinner: gtk::Spinner,
     cache_enabled: adw::SwitchRow,
+    auto_audio_cache: [adw::SwitchRow; AutoCacheSource::ALL.len()],
     cache_limit: gtk::Scale,
     cache_limit_label: gtk::Label,
     cache_usage: adw::ActionRow,
@@ -381,6 +382,21 @@ impl PreferencesView {
             }
         });
         storage.add(&cache_enabled);
+        let auto_audio_cache = AutoCacheSource::ALL.map(|source| {
+            let (id, label) = source.option();
+            let row = adw::SwitchRow::builder()
+                .title(label)
+                .use_markup(false)
+                .build();
+            row.set_widget_name(&format!("preferences-auto-audio-cache-{id}"));
+            row.connect_active_notify({
+                let state = Rc::clone(&state);
+                move |row| {
+                    state.change(|values| values.auto_audio_cache.set(source, row.is_active()))
+                }
+            });
+            row
+        });
         let limit_row = adw::PreferencesRow::new();
         limit_row.set_title("Лимит кеша");
         let limit_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -507,6 +523,14 @@ impl PreferencesView {
         });
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
+        let auto_cache = adw::PreferencesGroup::builder()
+            .title("Автоматическое сохранение аудио")
+            .description("Сохранять прослушанные треки из выбранных источников. Плейлист можно сохранить в кеш вручную с его страницы.")
+            .build();
+        for row in &auto_audio_cache {
+            auto_cache.add(row);
+        }
+        page.add("automatic-audio-cache", &auto_cache);
         page.add("cache", &storage);
         let personalization = PersonalizationPage::new(&state, &styles);
         navigation::mount(&dialog, [&page, &personalization.page, &integrations]);
@@ -538,6 +562,7 @@ impl PreferencesView {
             session_retry,
             session_spinner,
             cache_enabled,
+            auto_audio_cache,
             cache_limit,
             cache_limit_label,
             cache_usage,
@@ -609,6 +634,10 @@ impl PreferencesView {
             .set_sensitive(!snapshot.session_busy && snapshot.can_retry_session);
         self.cache_enabled.set_active(snapshot.values.cache_enabled);
         self.cache_enabled.set_sensitive(ready);
+        for (row, source) in self.auto_audio_cache.iter().zip(AutoCacheSource::ALL) {
+            row.set_active(snapshot.values.auto_audio_cache.enabled(source));
+            row.set_sensitive(ready && snapshot.values.cache_enabled);
+        }
         self.cache_enabled.set_subtitle(if snapshot.values.cache_enabled {
             "Повторно использует загруженные данные в пределах общего лимита."
         } else {

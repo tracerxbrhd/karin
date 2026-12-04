@@ -155,15 +155,34 @@ the same source. Manual future-order editing is unavailable during Wave.
 One default-on 2 GiB budget coordinates metadata, artwork and audio. Private
 staging, atomic publication, integrity checks and shared LRU protect stored
 data. Unlimited retains disk headroom and bounds on work. Clear, Disable,
-logout and account changes fence pending admission. Eligible, selected audio
-can be saved independently after online playback starts. Storage failure
-preserves admitted playback.
+logout and account changes fence pending admission. Automatic audio writes
+default to Favorites and playlists in My Collection. Wave, search, other
+catalog sources, and manually selected tracks each have an opt-in preference.
+The Save to cache action on an owned playlist uses a bounded catalog snapshot,
+the selected quality and the same MP3 admission and quota. It reports the
+records still present after the operation. Storage errors leave admitted
+online playback usable.
 
 Audio reuse requires current Music access, a matching offer, complete MP3
 integrity and a fresh HTTP lease or positive revalidation. Validators apply to
 the exact compatible media URI. `no-store` retires retained data,
 `no-cache` requires validation and an inconclusive comparison plays online.
-A stored file indicates local presence. Offline playback is unavailable.
+A completed audio record can include bounded normalized Track metadata in an
+optional header attribute, published atomically with the media and counted by
+the same budget. Downloads in My Collection lists verified records for the
+bound account and can recover names from saved collection pages when the audio
+record has no description. My Dislikes
+reads the account-bound reaction library through the existing membership and
+track metadata requests.
+
+A remembered credential in protected storage can carry the account scope
+and display name established during a successful online account validation.
+Offline entry requires that protected identity and a connectivity failure.
+Browsing is restricted to account-scoped saved collection metadata and cached
+artwork. Local audio requires an independent offline grant for the exact
+verified bytes. The current Yandex private HTTP admission permits only online
+reuse. Reconnect revalidates the account before enabling online actions, and
+an access denial retires the saved session. See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 
 ## Presentation and desktop
@@ -173,6 +192,10 @@ resize. Lyrics follows the actual position of the current occurrence. Yandex
 plain text requires an explicit rights indication. Synchronized lookup in
 LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
+The track pane shows the admitted MP3 bitrate below similar tracks for the
+current occurrence, including on pause and on a verified cache hit. When
+only decoder bitrate is available for a local file, the pane marks it as
+approximate.
 When a different track replaces visible details, the pane can keep one
 noninteractive snapshot of the old viewport while the new cover loads. It
 releases the snapshot on completion or after a short maximum wait. Selection

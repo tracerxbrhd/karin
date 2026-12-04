@@ -144,7 +144,7 @@ impl Envelope {
             .map_err(|_| StorageError::Corrupt)?;
         let length = plaintext.len();
         self.ciphertext.truncate(length);
-        validate_token(&self.ciphertext)?;
+        parse_credential(&self.ciphertext)?;
         Ok(self.ciphertext)
     }
 }
@@ -181,7 +181,7 @@ fn seal(
     master: &PortalKey,
     scope: CredentialScope,
 ) -> Result<Zeroizing<Vec<u8>>, StorageError> {
-    validate_token(value)?;
+    parse_credential(value)?;
     let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce)
@@ -598,7 +598,7 @@ impl CredentialBackend for PortalBackend {
                 return Err(StorageError::Cancelled);
             }
             directory.write(
-                &seal(token.expose().as_bytes(), &master, self.scope)?,
+                &seal(&credential_payload(token), &master, self.scope)?,
                 cancel,
             )
         })

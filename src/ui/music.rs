@@ -19,6 +19,7 @@ mod catalog_view;
 mod collection_filter;
 mod collection_hero;
 mod collection_overview;
+mod collection_saved;
 mod continuous_loading;
 #[cfg(test)]
 mod design_tests;
@@ -39,6 +40,7 @@ mod persistence;
 mod playback_restore;
 mod player;
 mod player_bar;
+mod playlist_cache;
 mod playlist_creation;
 mod playlist_grid;
 mod playlist_management;
@@ -108,6 +110,7 @@ pub(super) struct MusicPane {
 struct Model {
     token: Option<AccessToken>,
     account_valid: bool,
+    offline: bool,
     busy: bool,
     auth_busy: bool,
     closed: bool,
@@ -255,6 +258,7 @@ struct Controller {
     catalog: RefCell<Option<crate::catalog_cache::CachedCatalog>>,
     playlist_dialog: RefCell<Option<adw::Dialog>>,
     playlist_management: RefCell<playlist_management::State>,
+    playlist_cache: playlist_cache::State,
     can_create_playlist: Cell<bool>,
     detail_refresh: RefCell<Option<DetailRefresh>>,
     refreshing_detail: Cell<bool>,
@@ -792,6 +796,7 @@ impl MusicPane {
             model: RefCell::new(Model {
                 token: None,
                 account_valid: false,
+                offline: false,
                 busy: false,
                 auth_busy: false,
                 closed: false,
@@ -845,6 +850,7 @@ impl MusicPane {
             catalog: RefCell::new(None),
             playlist_dialog: RefCell::new(None),
             playlist_management: RefCell::new(playlist_management::State::default()),
+            playlist_cache: playlist_cache::State::default(),
             can_create_playlist: Cell::new(true),
             detail_refresh: RefCell::new(None),
             refreshing_detail: Cell::new(false),
@@ -1324,6 +1330,10 @@ impl Controller {
     fn render_controls(&self) {
         let model = self.model.borrow();
         let ready = model.account_valid && !model.closed;
+        let offline = model.offline;
+        if let Some(artwork) = &self.artwork {
+            artwork.set_offline(offline);
+        }
         let restoring = !ready && self.persistence.borrow().checking_saved_session();
         let signing_in = model.auth_busy || (model.busy && self.login_dialog.borrow().is_some());
         self.widgets.welcome.render(
@@ -1343,22 +1353,26 @@ impl Controller {
         self.widgets.player_surface.set_visible(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
+        self.collection_overview.set_offline(offline);
+        self.widgets.nav_wave.set_visible(!offline);
+        self.widgets.nav_playlists.set_visible(!offline);
+        self.widgets.nav_discovery.set_visible(!offline);
+        self.widgets.nav_search.set_visible(!offline);
         self.widgets.nav_liked.set_sensitive(ready);
         self.widgets.nav_playlists.set_sensitive(ready);
-        self.widgets.nav_discovery.set_sensitive(ready);
-        self.widgets.nav_search.set_sensitive(ready);
+        self.widgets.nav_discovery.set_sensitive(ready && !offline);
+        self.widgets.nav_search.set_sensitive(ready && !offline);
         self.widgets.library_refresh.set_sensitive(ready);
         // Independent lanes accept actions during unrelated work. Repeated
         // requests in one lane retain only the latest pending action.
-        self.widgets
-            .search
-            .set_sensitive(model.account_valid && !model.closed);
+        self.widgets.search.set_sensitive(ready && !offline);
         self.widgets.library_next.set_sensitive(ready);
         self.widgets.library_previous.set_sensitive(ready);
         self.widgets.search_next.set_sensitive(ready);
         self.widgets.search_previous.set_sensitive(ready);
         if let Some(window) = self.window.upgrade() {
             for name in [
+                "music-home",
                 "music-collection",
                 "music-library",
                 "music-playlists",
@@ -1369,7 +1383,11 @@ impl Controller {
                     .lookup_action(name)
                     .and_downcast::<gio::SimpleAction>()
                 {
-                    action.set_enabled(ready);
+                    action.set_enabled(match name {
+                        "music-home" => !offline,
+                        "music-discovery" | "music-search" => ready && !offline,
+                        _ => ready,
+                    });
                 }
             }
         }
@@ -1410,6 +1428,7 @@ impl Controller {
         self.close_playback_restore();
         self.retire_playlist_management();
         self.cancel_radio();
+        self.cancel_playlist_cache();
         self.close_persistence();
         self.apply_discord_presence_preference(false);
         self.clear_cache_presence();
@@ -1490,6 +1509,7 @@ impl Controller {
                 token.invalidate();
             }
             model.account_valid = false;
+            model.offline = false;
             model.auth_busy = false;
             model.busy = false;
             model.queue.clear();
@@ -1527,6 +1547,7 @@ impl Controller {
         self.clear_search_feedback();
         clear_box(&self.widgets.library_feedback);
         clear_box(&self.widgets.library_hero);
+        self.collection_overview.set_offline(false);
         self.render_collection_overview();
         clear_box(&self.widgets.detail);
         self.widgets.library_next.set_visible(false);
@@ -1588,6 +1609,13 @@ impl Controller {
         work: impl FnOnce(MusicService, AccessToken) -> Result<R, MusicError> + Send + 'static,
         done: impl FnOnce(&Rc<Self>, Result<R, MusicError>) + 'static,
     ) {
+        if !matches!(operation, Operation::Account | Operation::SavedCollection)
+            && self.offline_session()
+        {
+            done(self, Err(MusicError::Network));
+            self.finish_job(operation, serial);
+            return;
+        }
         let (Some(app), Some(service)) = (self.app.upgrade(), self.service.clone()) else {
             done(self, Err(MusicError::Configuration));
             self.finish_job(operation, serial);

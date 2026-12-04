@@ -409,6 +409,7 @@ impl PreparedSelection {
             permit,
             file,
             admission_deadline,
+            offline: false,
         });
         if hit.is_some()
             && let Some(touch) = touch

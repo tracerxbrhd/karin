@@ -247,6 +247,7 @@ impl Controller {
         let model = self.model.borrow();
         let authenticated = !model.closed
             && model.account_valid
+            && !model.offline
             && model
                 .token
                 .as_ref()

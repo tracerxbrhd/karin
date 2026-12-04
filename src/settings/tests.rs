@@ -79,6 +79,7 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         close_to_tray: true,
         volume_percent: 37,
         audio_quality: AudioQuality::Economy,
+        auto_audio_cache: AutoAudioCache::default(),
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -224,6 +225,47 @@ fn audio_quality_roundtrips_and_invalid_values_preserve_other_preferences() {
 }
 
 #[test]
+fn automatic_audio_cache_defaults_to_collection_and_persists_source_choices() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store.save(&Preferences::default()).unwrap();
+    assert_eq!(
+        AutoCacheSource::ALL.map(|source| AutoAudioCache::default().enabled(source)),
+        [true, false, false, false, false]
+    );
+
+    for raw in [
+        br#"{"version":1,"preferences":{"appearance":"light"}}"#.as_slice(),
+        br#"{"version":3,"preferences":{"appearance":"light","auto_audio_cache":{"wave":"invalid"}}}"#,
+    ] {
+        fixture.replace(raw);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.status, LoadStatus::Loaded);
+        assert_eq!(loaded.preferences.appearance, Appearance::Light);
+        assert_eq!(loaded.preferences.auto_audio_cache, AutoAudioCache::default());
+    }
+    store
+        .update(|preferences| {
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Collection, false);
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Wave, true);
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Search, true);
+        })
+        .unwrap();
+    let saved = fixture.store().load().unwrap().preferences;
+    assert_eq!(saved.appearance, Appearance::Light);
+    assert_eq!(
+        AutoCacheSource::ALL.map(|source| saved.auto_audio_cache.enabled(source)),
+        [false, true, true, false, false]
+    );
+}
+
+#[test]
 fn stored_discord_choices_survive_default_change_and_resave() {
     let fixture = Fixture::new();
     let store = fixture.store();
@@ -299,6 +341,7 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     close_to_tray: false,
                     volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                     audio_quality: AudioQuality::default(),
+                    auto_audio_cache: AutoAudioCache::default(),
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -334,6 +377,7 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         close_to_tray: false,
                         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                         audio_quality: AudioQuality::default(),
+                        auto_audio_cache: AutoAudioCache::default(),
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -383,6 +427,7 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
         audio_quality: AudioQuality::default(),
+        auto_audio_cache: AutoAudioCache::default(),
     };
     store.save(&expected).unwrap();
     for style in [
@@ -435,6 +480,7 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 close_to_tray: false,
                 volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
                 audio_quality: AudioQuality::default(),
+                auto_audio_cache: AutoAudioCache::default(),
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);

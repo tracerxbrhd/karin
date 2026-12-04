@@ -21,6 +21,7 @@ pub struct AccessToken {
     value: Zeroizing<String>,
     expires_at: Option<Instant>,
     invalidated: Arc<AtomicBool>,
+    saved_account: Option<crate::credentials::SavedAccount>,
 }
 
 impl AccessToken {
@@ -35,6 +36,11 @@ impl AccessToken {
             || self.expires_at.is_some_and(|end| Instant::now() >= end)
     }
 
+    pub(crate) fn remaining_lifetime(&self) -> Option<std::time::Duration> {
+        self.expires_at
+            .map(|end| end.saturating_duration_since(Instant::now()))
+    }
+
     /// Local cancellation across worker clones; this does not revoke a provider grant.
     pub(crate) fn invalidate(&self) {
         self.invalidated.store(true, Ordering::Release);
@@ -45,7 +51,19 @@ impl AccessToken {
     /// clones while this required write finishes, but provider expiry remains
     /// authoritative and logout still cancels the storage operation's ticket.
     pub(crate) fn clone_for_storage(&self) -> Option<Self> {
-        (!self.is_expired()).then(|| Self::new(self.value.clone(), self.expires_at))
+        (!self.is_expired()).then(|| {
+            let mut token = Self::new(self.value.clone(), self.expires_at);
+            token.saved_account = self.saved_account.clone();
+            token
+        })
+    }
+
+    pub(crate) fn saved_account(&self) -> Option<&crate::credentials::SavedAccount> {
+        self.saved_account.as_ref()
+    }
+
+    pub(crate) fn set_saved_account(&mut self, account: crate::credentials::SavedAccount) {
+        self.saved_account = Some(account);
     }
 
     pub(crate) fn new(value: Zeroizing<String>, expires_at: Option<Instant>) -> Self {
@@ -53,6 +71,7 @@ impl AccessToken {
             value,
             expires_at,
             invalidated: Arc::new(AtomicBool::new(false)),
+            saved_account: None,
         }
     }
 

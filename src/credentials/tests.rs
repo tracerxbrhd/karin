@@ -24,6 +24,46 @@ fn stored_tokens_are_bounded_opaque_and_redacted() {
 }
 
 #[test]
+fn protected_account_payload_roundtrips_with_its_token_and_legacy_load_has_no_identity() {
+    let legacy = Zeroizing::new(b"synthetic-original-token".to_vec());
+    let mut token = restored_token(legacy).unwrap();
+    assert!(token.saved_account().is_none());
+    let account = SavedAccount::new(
+        AccountScope::from_account_id("42").unwrap(),
+        "Аккаунт для теста",
+    );
+    token.set_saved_account(account.clone());
+    let encoded = credential_payload(&token.clone_for_storage().unwrap());
+    assert!(encoded.starts_with(ACCOUNT_HEADER));
+    let restored = restored_token(encoded.clone()).unwrap();
+    assert_eq!(restored.expose(), token.expose());
+    assert!(restored.saved_account() == Some(&account));
+    assert_ne!(
+        restored.saved_account().unwrap().scope.protected_identity(),
+        AccountScope::from_account_id("43")
+            .unwrap()
+            .protected_identity(),
+    );
+    for bad in [
+        &encoded[..ACCOUNT_HEADER.len() + 2],
+        &encoded[..encoded.len() - token.expose().len()],
+    ] {
+        assert!(matches!(
+            restored_token(Zeroizing::new(bad.to_vec())),
+            Err(StorageError::Corrupt)
+        ));
+    }
+    let expired = credentials_with_known_elapsed_lifetime(account);
+    assert!(restored_token(expired).unwrap().is_expired());
+}
+
+fn credentials_with_known_elapsed_lifetime(account: SavedAccount) -> Zeroizing<Vec<u8>> {
+    let mut token = AccessToken::for_test("synthetic-expired-credential", Duration::ZERO);
+    token.set_saved_account(account);
+    credential_payload(&token)
+}
+
+#[test]
 fn backend_errors_never_retain_service_payloads_or_secrets() {
     for (name, expected) in [
         (

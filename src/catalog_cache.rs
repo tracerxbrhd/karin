@@ -96,6 +96,46 @@ impl CachedCatalog {
     pub fn cache(&self) -> &Cache {
         &self.cache
     }
+
+    pub(crate) fn saved_liked_tracks(&self, lease: &CacheLease, page: u32) -> Option<Page<Track>> {
+        tracks(self.saved(lease, EntryKind::LikedTracks, "liked", page)?).ok()
+    }
+
+    pub(crate) fn saved_playlists(
+        &self,
+        lease: &CacheLease,
+        liked: bool,
+        page: u32,
+    ) -> Option<Page<Playlist>> {
+        let (kind, selector) = if liked {
+            (EntryKind::LikedPlaylists, "liked")
+        } else {
+            (EntryKind::Playlists, "owned")
+        };
+        playlists(self.saved(lease, kind, selector, page)?).ok()
+    }
+
+    pub(crate) fn saved_playlist_tracks(
+        &self,
+        lease: &CacheLease,
+        id: &PlaylistId,
+        page: u32,
+    ) -> Option<Page<Track>> {
+        let selector = format!("{}:{}", id.owner, id.kind);
+        tracks(self.saved(lease, EntryKind::PlaylistTracks, &selector, page)?).ok()
+    }
+
+    fn saved(
+        &self,
+        lease: &CacheLease,
+        kind: EntryKind,
+        selector: &str,
+        page: u32,
+    ) -> Option<MetadataRecord> {
+        let key = CacheKey::new(kind, selector, page).ok()?;
+        let entry = self.cache.get(lease, &key).ok().flatten()?;
+        cache_codec::decode(kind, &entry.bytes).ok()
+    }
     pub fn liked_tracks(
         &self,
         service: &MusicService,

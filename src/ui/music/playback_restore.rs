@@ -115,7 +115,7 @@ impl Controller {
     pub(super) fn start_playback_restore(self: &Rc<Self>, scope: AccountScope) {
         {
             let model = self.model.borrow();
-            if !model.account_valid || !model.queue.items().is_empty() {
+            if !model.account_valid || model.offline || !model.queue.items().is_empty() {
                 return;
             }
         }
@@ -435,6 +435,7 @@ impl Controller {
         if !self.model.borrow().account_valid {
             return;
         }
+        let offline_startup = self.offline_startup_pending();
         let Ok(snapshot) = self.snapshot_for_save() else {
             self.persistence.borrow_mut().playback.message =
                 Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
@@ -452,6 +453,7 @@ impl Controller {
                 || p.playback.loading
                 || p.playback.suppressed
                 || p.playback.retry
+                || (offline_startup && snapshot.is_none())
             {
                 return;
             }
@@ -501,6 +503,7 @@ impl Controller {
     /// fence keep this transaction alive after the last GTK window closes.
     pub(super) fn close_playback_restore(&self) {
         let playing = self.music_playing_at_exit();
+        let offline_startup = self.offline_startup_pending();
         let snapshot = self
             .snapshot_for_save()
             .map(|snapshot| snapshot.map(|snapshot| snapshot.with_playing_state(playing)));
@@ -526,10 +529,9 @@ impl Controller {
             let Ok(snapshot) = snapshot else {
                 return;
             };
-            // An empty queue during interactive credential setup has not
-            // replaced the previous continuation. A user-selected ordinary
-            // queue, however, must survive a fast close after that save wins.
-            if confirmation.is_some() && snapshot.is_none() {
+            // A startup with nothing selected has not replaced the previous
+            // continuation while credential setup or online restore is pending.
+            if snapshot.is_none() && (confirmation.is_some() || offline_startup) {
                 return;
             }
             let store = match p

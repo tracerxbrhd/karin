@@ -29,6 +29,7 @@ pub(crate) struct Selection {
 /// Admit the current Music offer before considering a local hit, resolving its
 /// temporary CDN source only on a miss or when HTTP revalidation is required.
 /// Call on the existing bounded resolution worker, never on GTK.
+#[cfg(test)]
 pub(crate) fn resolve(
     resolver: StreamResolver,
     service: &MusicService,
@@ -36,6 +37,18 @@ pub(crate) fn resolve(
     track: &str,
     cancellation: &DeliveryCancellation,
     binding: Option<(AudioCache, Lease)>,
+) -> Result<Selection, DeliveryReport> {
+    resolve_with_policy(resolver, service, token, track, cancellation, binding, true)
+}
+
+pub(crate) fn resolve_with_policy(
+    resolver: StreamResolver,
+    service: &MusicService,
+    token: &AccessToken,
+    track: &str,
+    cancellation: &DeliveryCancellation,
+    binding: Option<(AudioCache, Lease)>,
+    allow_fill: bool,
 ) -> Result<Selection, DeliveryReport> {
     // A positively different account must not retire that account's admission.
     // An expired/cleared session must retire the caller's still-current lease,
@@ -130,7 +143,10 @@ pub(crate) fn resolve(
                 if let Some(source) =
                     hit.and_then(|hit| PlaybackSource::cached_file_local(hit).ok())
                 {
-                    return Ok(Selection { source, fill: None });
+                    return Ok(Selection {
+                        source: source.with_selected_mp3_bitrate(offer.bitrate()),
+                        fill: None,
+                    });
                 }
             }
             Err(Reason::ApplicationChanged) => {
@@ -169,6 +185,9 @@ pub(crate) fn resolve(
         return Ok(online());
     };
     let Some(mut prepared) = prepared else {
+        if !allow_fill {
+            return Ok(online());
+        }
         // Speculative disk work is optional. A freshly authenticated source
         // still admits a bounded private HTTP write through memory-only state.
         let admitted = ResourceKey::track(track).ok().is_some_and(|key| {
@@ -263,7 +282,7 @@ pub(crate) fn resolve(
                 .unwrap_or_else(|_| PlaybackSource::remote(remote)),
             fill: None,
         }),
-        Ok(None) if preserve_record => Ok(online()),
+        Ok(None) if preserve_record || !allow_fill => Ok(online()),
         Ok(None) => Ok(fill_selection(
             cache,
             lease,
@@ -292,6 +311,30 @@ fn start_check(binding: &Option<(AudioCache, Lease)>, track: &str) -> Option<Onl
         .ok()
 }
 
+/// A separate user request to save a track must never own a playable hit.
+/// Resolve the same full authenticated offer before registering its write.
+pub(crate) fn resolve_explicit_fill(
+    resolver: StreamResolver,
+    service: &MusicService,
+    token: &AccessToken,
+    track: &str,
+    cancellation: &DeliveryCancellation,
+    (cache, lease): (AudioCache, Lease),
+) -> Result<Option<Fill>, DeliveryReport> {
+    let remote = resolver.resolve(service, token, track, cancellation)?;
+    Ok(build_fill(
+        cache,
+        lease,
+        token,
+        cancellation,
+        remote,
+        track,
+        resolver,
+        service.clone(),
+        FillMode::Explicit,
+    ))
+}
+
 /// One independent full-response save for a selected track. Neither the
 /// GStreamer source nor its EOS/seek/range lifecycle owns the cache transaction.
 #[allow(clippy::too_many_arguments)]
@@ -306,71 +349,91 @@ fn fill_selection(
     service: MusicService,
     mode: FillMode,
 ) -> Selection {
-    let online = || PlaybackSource::remote(remote.clone());
+    let source = PlaybackSource::remote(remote.clone());
+    let fill = build_fill(
+        cache,
+        lease,
+        token,
+        cancellation,
+        remote,
+        track,
+        resolver,
+        service,
+        mode,
+    );
+    Selection { source, fill }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fill(
+    cache: AudioCache,
+    lease: Lease,
+    token: &AccessToken,
+    cancellation: &DeliveryCancellation,
+    remote: RemotePlaybackSource,
+    track: &str,
+    resolver: StreamResolver,
+    service: MusicService,
+    mode: FillMode,
+) -> Option<Fill> {
     if cancellation.cancelled(token) || remote.is_expired() {
-        return Selection {
-            source: online(),
-            fill: None,
-        };
+        return None;
     }
-    let request = ResourceKey::track(track)
-        .ok()
-        .and_then(|key| cache.begin(&lease, key).ok());
-    let Some(mut request) = request else {
-        diagnostic::report(Event::NotCacheable, Cause::Busy);
-        return Selection {
-            source: online(),
-            fill: None,
-        };
-    };
-    // The resolution attempt belongs to the player; this selected write has
-    // its own cancellation and finite lifetime. Ordinary Next cannot revoke it.
+    let key = ResourceKey::track(track).ok()?;
+    // Keep independently selected playback writes across ordinary Next. An
+    // explicit save's separate playlist cancellation still fences its writes.
     let delivery = DeliveryCancellation::new();
     let active_delivery = delivery.clone();
     let active_token = token.clone();
     let active_service = service.clone();
     let active_lease = lease.clone();
-    if cache
-        .retain_write(&mut request, move || {
-            !active_delivery.cancelled(&active_token)
-                && active_service
-                    .cache_scope(&active_token)
-                    .is_ok_and(|scope| active_lease.matches_scope(&scope))
-        })
-        .is_err()
-    {
-        diagnostic::report(Event::NotCacheable, Cause::AdmissionRevoked);
-        return Selection {
-            source: online(),
-            fill: None,
+    let playlist_cancellation = (mode == FillMode::Explicit).then(|| cancellation.clone());
+    let current = move || {
+        !active_delivery.cancelled(&active_token)
+            && playlist_cancellation
+                .as_ref()
+                .is_none_or(|job| !job.cancelled(&active_token))
+            && active_service
+                .cache_scope(&active_token)
+                .is_ok_and(|scope| active_lease.matches_scope(&scope))
+    };
+    let request = if mode == FillMode::Explicit {
+        cache.begin_explicit_write(&lease, key, current).ok()?
+    } else {
+        let Ok(mut request) = cache.begin(&lease, key) else {
+            diagnostic::report(Event::NotCacheable, Cause::Busy);
+            return None;
         };
-    }
+        if cache.retain_write(&mut request, current).is_err() {
+            diagnostic::report(Event::NotCacheable, Cause::AdmissionRevoked);
+            return None;
+        }
+        request
+    };
     let control = FillControl {
         cancellation: request.cancellation(),
         delivery: delivery.clone(),
         reason: Arc::new(OnceLock::new()),
     };
-    Selection {
-        source: online(),
-        fill: Some(Fill {
-            cache,
-            request,
-            token: token.clone(),
-            cancellation: delivery,
-            resolver,
-            service,
-            remote,
-            track: track.to_owned(),
-            mode,
-            control,
-        }),
-    }
+    Some(Fill {
+        cache,
+        request,
+        token: token.clone(),
+        cancellation: delivery,
+        resolver,
+        service,
+        remote,
+        track: track.to_owned(),
+        mode,
+        control,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FillMode {
     Ordinary,
     Speculative,
+    Explicit,
     FreshnessRefresh,
 }
 
@@ -404,6 +467,13 @@ impl FillControl {
     }
 }
 impl Fill {
+    pub(crate) fn with_track(mut self, track: &crate::music::Track) -> Self {
+        if track.id == self.track {
+            self.request.track = Some(track.clone());
+        }
+        self
+    }
+
     pub(crate) fn control(&self) -> FillControl {
         self.control.clone()
     }
@@ -467,7 +537,7 @@ impl Fill {
     /// Verify the candidate on this worker before issuing any media GET; modern
     /// complete records are retained until selection can revalidate them.
     fn retain_speculative_record(&self) -> Result<bool, CacheError> {
-        if self.mode != FillMode::Speculative {
+        if !matches!(self.mode, FillMode::Speculative | FillMode::Explicit) {
             return Ok(false);
         }
         let current = || {

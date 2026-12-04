@@ -317,7 +317,7 @@ impl Session<'_> {
         }
         let fields = reply.child_value(0);
         if fields.child_value(1).n_children() != 0
-            || fields.child_value(2).n_children() > MAX_TOKEN
+            || fields.child_value(2).n_children() > MAX_CREDENTIAL
             || fields.child_value(3).str().is_none_or(|s| s.len() > 128)
         {
             return Err(StorageError::Corrupt);
@@ -417,12 +417,16 @@ impl CredentialBackend for SecretServiceBackend {
                 let _ = marker.delete(); // no remote mutation has been sent
                 return Err(error);
             }
-            let value = Zeroizing::new(token.expose().as_bytes().to_vec());
+            let value = credential_payload(token);
             let secret = (
                 session.path.clone(),
                 &[] as &[u8],
                 value.as_slice(),
-                "text/plain; charset=utf-8",
+                if token.saved_account().is_some() {
+                    "application/octet-stream"
+                } else {
+                    "text/plain; charset=utf-8"
+                },
             );
             // Once fenced, await the bounded mutation even if the UI cancels;
             // its manager compensates afterwards. An ambiguous timeout leaves
@@ -467,12 +471,7 @@ impl CredentialBackend for SecretServiceBackend {
                 return Err(StorageError::Unconfirmed);
             }
             let saved = session.read(&items[0])?;
-            if saved
-                .as_slice()
-                .ct_eq(token.expose().as_bytes())
-                .unwrap_u8()
-                != 1
-            {
+            if saved.as_slice().ct_eq(&value).unwrap_u8() != 1 {
                 return Err(StorageError::Unconfirmed);
             }
             cancel.check()?;

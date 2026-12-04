@@ -22,6 +22,10 @@ fn request(cache: &AudioCache, lease: &Lease, key: ResourceKey) -> Request {
 }
 
 fn publish(cache: &AudioCache, lease: &Lease, key: ResourceKey) {
+    publish_request(cache, request(cache, lease, key));
+}
+
+fn publish_request(cache: &AudioCache, request: Request) {
     let audio = structural_mp3();
     let policy = http_policy::ResponsePolicy::parse(
         200,
@@ -33,16 +37,71 @@ fn publish(cache: &AudioCache, lease: &Lease, key: ResourceKey) {
     )
     .unwrap();
     cache
-        .put_reader_http(
-            request(cache, lease, key),
-            audio.as_slice(),
-            |sha, length| {
-                policy
-                    .record([1; 32], [2; 32], sha, length)
-                    .map_err(|_| CacheError::InvalidInput)
-            },
-        )
+        .put_reader_http(request, audio.as_slice(), |sha, length| {
+            policy
+                .record([1; 32], [2; 32], sha, length)
+                .map_err(|_| CacheError::InvalidInput)
+        })
         .unwrap();
+}
+
+#[test]
+fn descriptions_follow_complete_audio_through_restart_account_switch_and_clear() {
+    let (sandbox, cache, lease, key) = fixture();
+    let mut job = request(&cache, &lease, key);
+    job.track = Some(crate::music::Track {
+        id: "101".into(),
+        title: "Synthetic track".into(),
+        artists: Vec::new(),
+        artist_links: Vec::new(),
+        album_id: None,
+        album_title: None,
+        duration_ms: None,
+        cover: None,
+        explicit: false,
+        available: true,
+    });
+    assert!(
+        cache
+            .stored_track_metadata(&lease)
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
+    publish_request(&cache, job);
+    assert_eq!(
+        cache.stored_track_metadata(&lease).unwrap().tracks[0].title,
+        "Synthetic track"
+    );
+    assert!(!cache.offline_playable(&lease, key));
+    drop(cache);
+
+    let authority = Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+        PrivateHttpCachePolicy,
+    )));
+    let reopened = AudioCache::open_namespace(sandbox, authority, 1, 100_000).unwrap();
+    let other = reopened.bind(Some(account(2))).unwrap().unwrap();
+    assert!(
+        reopened
+            .stored_track_metadata(&other)
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
+    let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+    assert_eq!(
+        reopened.stored_track_metadata(&lease).unwrap().tracks.len(),
+        1
+    );
+    reopened.clear().unwrap();
+    let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+    assert!(
+        reopened
+            .stored_track_metadata(&lease)
+            .unwrap()
+            .tracks
+            .is_empty()
+    );
 }
 
 #[test]

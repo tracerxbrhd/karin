@@ -66,6 +66,28 @@ impl TrackReaction {
 }
 
 impl MusicService {
+    /// Read the account's own dislike list in provider order, using the same
+    /// membership validation as the playback controls.
+    pub(crate) fn disliked_tracks(
+        &self,
+        token: &AccessToken,
+        page: u32,
+    ) -> Result<Page<super::Track>, MusicError> {
+        let binding = self.search_binding(token)?;
+        let library = self.reaction_membership(token, &binding, TrackReaction::Dislike)?;
+        let (page, has_more) = local_page(library.tracks, page)?;
+        let selectors = page
+            .into_iter()
+            .map(|entry| match entry.album_id {
+                Some(album) => format!("{}:{}", entry.id.0, album.0),
+                None => entry.id.0,
+            })
+            .collect::<Vec<_>>();
+        let items = self.restore_tracks(token, &selectors)?;
+        self.check_search_binding(token, &binding)?;
+        Ok(Page { items, has_more })
+    }
+
     /// Read both independent account libraries using one validated account epoch.
     /// A missing, unavailable or contradictory library is not a false mark.
     pub fn track_reactions(

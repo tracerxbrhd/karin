@@ -22,7 +22,10 @@ pub(super) struct CollectionOverview {
     pub widget: gtk::Box,
     pub open_liked: gtk::Button,
     pub open_playlists: gtk::Button,
+    pub(super) saved: collection_saved::CollectionSaved,
     liked_rows: gtk::Box,
+    liked_section: gtk::Box,
+    playlist_section: gtk::Box,
     liked_columns: [gtk::ListBox; 2],
     liked_scroll: gtk::ScrolledWindow,
     liked_status: gtk::Label,
@@ -45,13 +48,15 @@ impl CollectionOverview {
         let heading = text("Моя коллекция", "title-1");
         heading.set_margin_top(4);
         widget.append(&heading);
+        let saved = collection_saved::CollectionSaved::new();
+        widget.append(&saved.offline);
 
         let liked = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let open_liked = section_link(
             "Мне нравится",
             "karin-heart-symbolic",
             "music-collection-open-liked",
-            "win.music-library",
+            Some("win.music-library"),
         );
         let liked_header = gtk::CenterBox::new();
         liked_header.set_start_widget(Some(&open_liked));
@@ -103,7 +108,7 @@ impl CollectionOverview {
             "Мои плейлисты",
             "karin-playlist-symbolic",
             "music-collection-open-playlists",
-            "win.music-playlists",
+            Some("win.music-playlists"),
         );
         playlists.append(&open_playlists);
         let playlist_options = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -125,11 +130,15 @@ impl CollectionOverview {
         playlist_grid.clear();
         playlists.append(&playlist_grid.widget);
         widget.append(&playlists);
+        widget.append(&saved.links);
         Self {
             widget,
             open_liked,
             open_playlists,
+            saved,
             liked_rows,
+            liked_section: liked,
+            playlist_section: playlists,
             liked_columns,
             liked_scroll,
             liked_status,
@@ -145,6 +154,13 @@ impl CollectionOverview {
 
     pub(super) fn is_showing_liked_playlists(&self) -> bool {
         self.playlist_liked.is_active()
+    }
+
+    pub(super) fn set_offline(&self, offline: bool) {
+        self.saved.offline.set_visible(offline);
+        self.saved.disliked.set_visible(!offline);
+        self.liked_section.set_visible(!offline);
+        self.playlist_section.set_visible(!offline);
     }
 }
 
@@ -206,12 +222,17 @@ fn preview_arrow(glyph: &str, description: &str, direction: &str) -> gtk::Button
     button
 }
 
-fn section_link(title: &str, icon: &str, name: &str, action: &str) -> gtk::Button {
+pub(super) fn section_link(
+    title: &str,
+    icon: &str,
+    name: &str,
+    action: Option<&str>,
+) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_widget_name(name);
     button.set_halign(gtk::Align::Start);
     button.add_css_class("flat");
-    button.set_action_name(Some(action));
+    button.set_action_name(action);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let art = gtk::Image::from_icon_name(icon);
     art.set_pixel_size(22);
@@ -231,6 +252,7 @@ fn section_link(title: &str, icon: &str, name: &str, action: &str) -> gtk::Butto
 
 impl Controller {
     pub(super) fn connect_collection_overview(self: &Rc<Self>) {
+        self.connect_collection_saved();
         self.collection_overview
             .open_liked
             .set_tooltip_text(Some("Открыть все избранные треки"));
@@ -281,6 +303,9 @@ impl Controller {
     }
 
     pub(super) fn show_collection_overview(self: &Rc<Self>) {
+        if self.offline_session() {
+            return;
+        }
         self.render_collection_overview();
         self.refresh_catalog_notice();
         let (need_liked, need_owned, need_saved) = {
@@ -326,6 +351,10 @@ impl Controller {
     }
 
     pub(super) fn refresh_collection(self: &Rc<Self>) {
+        if self.offline_session() {
+            self.retry_offline_session();
+            return;
+        }
         self.load_liked_tracks(true);
         self.load_playlist_sections(true);
         self.render_collection_overview();

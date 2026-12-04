@@ -22,6 +22,7 @@ pub(crate) struct HttpResourceIdentity {
     request: [u8; 32],
     locator: [u8; 32],
     binding: crate::audio_cache::http_policy::ResourceBinding,
+    bitrate: u32,
 }
 
 impl HttpResourceIdentity {
@@ -54,7 +55,7 @@ impl HttpResourceIdentity {
         schema: u8,
     ) -> Self {
         let host = parts.host.to_ascii_lowercase();
-        let bitrate = bitrate.to_be_bytes();
+        let bitrate_bytes = bitrate.to_be_bytes();
         // Retain the v1 locator recipe so existing complete records remain
         // candidates. Locator changes are not assertions about changed bytes.
         let locator = identity_hash(
@@ -64,7 +65,7 @@ impl HttpResourceIdentity {
                 host.as_bytes(),
                 parts.path.as_bytes(),
                 b"audio/mpeg;codec=mp3",
-                &bitrate,
+                &bitrate_bytes,
             ],
         );
         let binding = crate::audio_cache::http_policy::ResourceBinding {
@@ -83,7 +84,12 @@ impl HttpResourceIdentity {
             request: request_hash,
             locator,
             binding,
+            bitrate,
         }
+    }
+
+    pub(crate) fn bitrate(&self) -> u32 {
+        self.bitrate
     }
 
     pub(crate) fn hash(&self) -> [u8; 32] {
@@ -166,6 +172,10 @@ impl fmt::Debug for PreparedAudioOffer {
 }
 
 impl PreparedAudioOffer {
+    pub(crate) fn bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
     /// The original process-only admission deadline; local preparation must
     /// not extend it while waiting for disk work or the GTK/worker handoff.
     pub(crate) fn expires_at(&self) -> Instant {

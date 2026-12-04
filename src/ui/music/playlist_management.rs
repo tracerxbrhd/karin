@@ -361,6 +361,7 @@ impl Controller {
         self.playlist_management.borrow_mut().detail_id = Some(playlist.id.clone());
         let weak = Rc::downgrade(self);
         let playlist = playlist.clone();
+        let cache_id = playlist.id.clone();
         let generation = self.model.borrow().generation;
         button.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade().filter(|this| {
@@ -373,6 +374,7 @@ impl Controller {
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.append(&button);
         self.place_detail_actions(&actions);
+        self.append_playlist_cache_action(cache_id);
     }
 
     pub(super) fn present_add_to_playlist(self: &Rc<Self>, track: Track) {

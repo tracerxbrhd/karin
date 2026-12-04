@@ -31,6 +31,7 @@ const MAX_AUDIO: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 1024;
 const MAX_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_REQUESTS: usize = 4;
+const EXPLICIT_WRITER_WAIT: Duration = Duration::from_secs(3);
 const HEADER: usize = 112;
 // The bounded HTTP sidecar is included in every reservation and measured quota.
 const MAX_HTTP_METADATA: u64 = 8 * 1024;
@@ -161,6 +162,23 @@ impl fmt::Debug for StorageGrant {
 pub trait StorageAuthority: Send + Sync {
     fn authorize(&self, identity: &ResourceIdentity) -> Result<StorageGrant>;
     fn check(&self, grant: &StorageGrant) -> Result<()>;
+    /// A local read needs permission expressly applicable without an online
+    /// check. An HTTP caching policy or a previously streamed track cannot
+    /// supply this permission.
+    #[doc(hidden)]
+    fn authorize_offline(&self, _: &ResourceIdentity) -> Result<StorageGrant> {
+        Err(CacheError::NeedsOnline)
+    }
+    #[doc(hidden)]
+    fn check_offline(&self, _: &StorageGrant) -> Result<()> {
+        Err(CacheError::NeedsOnline)
+    }
+    /// Register a write after fresh source verification without changing the
+    /// foreground playback admission. Delegates opt in through the coordinator.
+    #[doc(hidden)]
+    fn register_explicit_write(&self, _: &ResourceIdentity) -> Result<StorageGrant> {
+        Err(CacheError::NoGrant)
+    }
     /// A bounded request-owned background write, separate from admission of a
     /// later playback. The application creates it for an explicit play intent;
     /// actual HTTP policy and complete validated bytes still gate publication.
@@ -248,8 +266,10 @@ mod http_admission;
 mod presence;
 pub(crate) use presence::Presence;
 pub(crate) mod http_policy;
+mod library;
 pub mod licensed;
 pub use http_admission::PrivateHttpCachePolicy;
+pub(crate) use library::{MAX_TRACK_METADATA, size as audio_description_size};
 mod online;
 pub use online::OnlineStreamAuthority;
 
@@ -393,10 +413,12 @@ pub struct Request {
     nonce: Arc<()>,
     cancel: Arc<AtomicBool>,
     write: Option<Arc<WriteOperation>>,
+    track: Option<crate::music::Track>,
 }
 struct WriteOperation {
     phase: AtomicU8,
     current: Arc<dyn Fn() -> bool + Send + Sync>,
+    explicit: bool,
 }
 /// Deterministic test-only ordering at the completed-body/publication boundary.
 #[cfg(test)]
@@ -480,6 +502,7 @@ pub struct Hit {
     // Limits handoff of a fresh local representation; already opened playback
     // is independent and may continue through expiry/Clear on its pinned FD.
     admission_deadline: Option<Instant>,
+    offline: bool,
 }
 impl Hit {
     /// Memory-only admission age for explicit same-track resume. Already
@@ -500,7 +523,7 @@ impl Hit {
             return Err(CacheError::Expired);
         }
         let cache = AudioCache(self.owner.upgrade().ok_or(CacheError::Cancelled)?);
-        cache.check(&self.lease, self.permit)?;
+        cache.check_read(&self.lease, self.permit, self.offline)?;
         Ok(self.file.clone())
     }
     #[cfg(test)]
@@ -1005,6 +1028,19 @@ impl AudioCache {
         }
         self.0.authority.check(&permit)
     }
+    fn check_read(&self, lease: &Lease, permit: StorageGrant, offline: bool) -> Result<()> {
+        if !offline {
+            return self.check(lease, permit);
+        }
+        self.lease_current(lease)?;
+        if permit.basis != AdmissionBasis::IndependentLicense || permit.content.is_none() {
+            return Err(CacheError::NeedsOnline);
+        }
+        if permit.identity != self.identity(lease, permit.identity.track)? {
+            return Err(CacheError::Cancelled);
+        }
+        self.0.authority.check_offline(&permit)
+    }
     fn identity(&self, lease: &Lease, track: ResourceKey) -> Result<ResourceIdentity> {
         let mut context = self.0.admission_nonce.to_vec();
         context.extend_from_slice(&lease.generation.to_be_bytes());
@@ -1024,13 +1060,44 @@ impl AudioCache {
             return Err(CacheError::Cancelled);
         }
         self.check(lease, permit)?;
-        let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-        if state.clearing
-            || state.generation != lease.generation
-            || state.account != Some(lease.account)
-        {
+        self.begin_request(lease, permit, None)
+    }
+    fn begin_explicit_write(
+        &self,
+        lease: &Lease,
+        track: ResourceKey,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Request> {
+        self.lease_current(lease)?;
+        if !current() {
             return Err(CacheError::Cancelled);
         }
+        let identity = self.identity(lease, track)?;
+        let permit = self.0.authority.register_explicit_write(&identity)?;
+        let write = Arc::new(WriteOperation {
+            phase: AtomicU8::new(0),
+            current: Arc::new(current),
+            explicit: true,
+        });
+        let result = if permit.identity != identity {
+            Err(CacheError::Cancelled)
+        } else {
+            self.check_write_operation(lease, permit, Some(&write))
+                .and_then(|()| self.begin_request(lease, permit, Some(write)))
+        };
+        if result.is_err() {
+            self.0.authority.release_write(&permit);
+        }
+        result
+    }
+    fn begin_request(
+        &self,
+        lease: &Lease,
+        permit: StorageGrant,
+        write: Option<Arc<WriteOperation>>,
+    ) -> Result<Request> {
+        let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+        self.lease_current_locked(lease, &state)?;
         if state.pending.contains_key(&permit.identity.key()) {
             return Err(CacheError::Duplicate);
         }
@@ -1044,7 +1111,8 @@ impl AudioCache {
             permit,
             nonce,
             cancel: Arc::new(AtomicBool::new(false)),
-            write: None,
+            write,
+            track: None,
         })
     }
     pub(crate) fn check_request(&self, request: &Request) -> Result<()> {
@@ -1071,6 +1139,7 @@ impl AudioCache {
         request.write = Some(Arc::new(WriteOperation {
             phase: AtomicU8::new(0),
             current: Arc::new(current),
+            explicit: false,
         }));
         self.request_current(request)
     }
@@ -1234,6 +1303,27 @@ impl AudioCache {
             MAX_HTTP_METADATA,
         )
     }
+
+    fn staging_writer(&self, request: &Request) -> Result<MutexGuard<'_, ()>> {
+        // Wait only for an intentional save and before consuming any media
+        // body bytes. The original verified response remains the single copy.
+        let explicit = request.write.as_ref().is_some_and(|write| write.explicit);
+        let deadline = Instant::now() + EXPLICIT_WRITER_WAIT;
+        loop {
+            match self.0.writer.try_lock() {
+                Ok(writer) => return Ok(writer),
+                Err(std::sync::TryLockError::WouldBlock)
+                    if explicit && Instant::now() < deadline =>
+                {
+                    self.request_current(request)?;
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(std::sync::TryLockError::WouldBlock) => return Err(CacheError::Busy),
+                Err(std::sync::TryLockError::Poisoned(_)) => return Err(CacheError::Unavailable),
+            }
+        }
+    }
+
     fn put_reader_complete(
         &self,
         request: &Request,
@@ -1243,13 +1333,11 @@ impl AudioCache {
         metadata_reserve: u64,
     ) -> Result<()> {
         self.request_current(request)?;
+        let track_bytes = library::encode(request);
+        let track_size = track_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
         // One bounded staging writer, without occupying the read/Clear gate
         // while the independent HTTP source is waiting for network bytes.
-        let _writer = match self.0.writer.try_lock() {
-            Ok(writer) => writer,
-            Err(std::sync::TryLockError::WouldBlock) => return Err(CacheError::Busy),
-            Err(std::sync::TryLockError::Poisoned(_)) => return Err(CacheError::Unavailable),
-        };
+        let _writer = self.staging_writer(request)?;
         let key = request.permit.identity.key();
         let (temporary, reservation, output) = {
             // Stats/LRU/Clear use this short gate too. A transient observer
@@ -1267,6 +1355,7 @@ impl AudioCache {
                             &self.path(key),
                             HEADER as u64
                                 + metadata_reserve
+                                + track_size
                                 + request
                                     .permit
                                     .content
@@ -1333,7 +1422,7 @@ impl AudioCache {
                 }
                 if length > MAX_AUDIO
                     || (self.0.shared.is_none()
-                        && (HEADER + length) as u64 + metadata_reserve
+                        && (HEADER + length) as u64 + metadata_reserve + track_size
                             > self.0.budget.load(Ordering::Acquire))
                 {
                     return Err(CacheError::Limit);
@@ -1393,18 +1482,20 @@ impl AudioCache {
                 Ok(encoded)
             })
             .transpose()?;
-        let record_bytes = HEADER as u64
-            + length as u64
-            + http_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
-        if self.0.shared.is_none() && record_bytes > self.0.budget.load(Ordering::Acquire) {
-            return Err(CacheError::Limit);
-        }
         let header = encode_digest(
             request.permit.identity,
             length as u64,
             measured_digest.as_ref(),
         );
-        write_private(&temporary.join("header"), &header)?;
+        let track_size =
+            library::write(&temporary.join("header"), &header, track_bytes.as_deref())?;
+        let record_bytes = HEADER as u64
+            + length as u64
+            + track_size
+            + http_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64);
+        if self.0.shared.is_none() && record_bytes > self.0.budget.load(Ordering::Acquire) {
+            return Err(CacheError::Limit);
+        }
         if let Some(http_bytes) = http_bytes {
             write_private(&temporary.join("http"), &http_bytes)?;
         }
@@ -1497,12 +1588,36 @@ impl AudioCache {
         self.put_reader_before_commit(request, audio.0.as_slice(), before_commit)
     }
     pub fn get(&self, lease: &Lease, track: impl Into<ResourceKey>) -> Result<Option<Hit>> {
+        self.read_cached(lease, track.into(), false, true)
+    }
+
+    pub(crate) fn get_offline(&self, lease: &Lease, track: ResourceKey) -> Result<Option<Hit>> {
+        self.read_cached(lease, track, true, true)
+    }
+
+    pub(crate) fn offline_playable(&self, lease: &Lease, track: ResourceKey) -> bool {
+        self.read_cached(lease, track, true, false)
+            .is_ok_and(|hit| hit.is_some())
+    }
+
+    fn read_cached(
+        &self,
+        lease: &Lease,
+        track: ResourceKey,
+        offline: bool,
+        touch: bool,
+    ) -> Result<Option<Hit>> {
         self.lease_current(lease)?;
-        let identity = self.identity(lease, track.into())?;
-        let permit = match self.0.authority.authorize(&identity) {
+        let identity = self.identity(lease, track)?;
+        let authorization = if offline {
+            self.0.authority.authorize_offline(&identity)
+        } else {
+            self.0.authority.authorize(&identity)
+        };
+        let permit = match authorization {
             Ok(permit) => permit,
             Err(error) => {
-                if matches!(error, CacheError::Expired | CacheError::Revoked) {
+                if !offline && matches!(error, CacheError::Expired | CacheError::Revoked) {
                     let _io = self.io()?;
                     let path = self.path(identity.key());
                     if path.exists() {
@@ -1520,7 +1635,7 @@ impl AudioCache {
         if permit.basis == AdmissionBasis::PrivateHttpCandidate || self.0.authority.private_http() {
             return Err(CacheError::NeedsOnline);
         }
-        self.check(lease, permit)?;
+        self.check_read(lease, permit, offline)?;
         let _io = self.io()?;
         self.lease_current(lease)?;
         let path = self.path(identity.key());
@@ -1533,14 +1648,16 @@ impl AudioCache {
         else {
             return Ok(None);
         };
-        self.check(lease, permit)?;
+        self.check_read(lease, permit, offline)?;
         // A verified, still-admitted inode must not become an online refetch
         // merely because LRU bookkeeping is busy or unavailable. In particular,
         // do not wait behind a global metadata/artwork scan on this hot path.
-        if let Some(budget) = &self.0.shared {
-            let _ = budget.try_touch(&path);
-        } else {
-            let _ = self.touch(&path);
+        if touch {
+            if let Some(budget) = &self.0.shared {
+                let _ = budget.try_touch(&path);
+            } else {
+                let _ = self.touch(&path);
+            }
         }
         Ok(Some(Hit {
             owner: Arc::downgrade(&self.0),
@@ -1548,6 +1665,7 @@ impl AudioCache {
             permit,
             file: Arc::new(file),
             admission_deadline: None,
+            offline,
         }))
     }
     /// Invalidates immediately; Busy/failure leaves reads fenced until an
@@ -1825,7 +1943,9 @@ fn record_size(path: &Path, key: Key) -> Result<Option<u64>> {
             Err(CacheError::InvalidInput | CacheError::Limit) => return Ok(None),
             Err(error) => return Err(error),
         };
-        Ok(Some(HEADER as u64 + length + http_size))
+        Ok(Some(
+            HEADER as u64 + length + http_size + audio_description_size(&path.join("header")),
+        ))
     })();
     match record {
         Ok(None) => {

@@ -19,6 +19,7 @@ pub(super) enum Operation {
     Lyrics,
     Similar,
     CollectionIndex,
+    SavedCollection,
 }
 impl Operation {
     fn index(self) -> usize {
@@ -42,6 +43,7 @@ impl Operation {
             Self::Lyrics => "lyrics",
             Self::Similar => "similar",
             Self::CollectionIndex => "collection_index",
+            Self::SavedCollection => "saved_collection",
         }
     }
 }
@@ -62,7 +64,7 @@ impl<J> Default for Slot<J> {
 }
 
 pub(super) struct Requests<J> {
-    slots: [Slot<J>; 16],
+    slots: [Slot<J>; 17],
 }
 impl<J> Default for Requests<J> {
     fn default() -> Self {
@@ -124,6 +126,7 @@ impl<J> Requests<J> {
             Operation::Lyrics,
             Operation::Similar,
             Operation::CollectionIndex,
+            Operation::SavedCollection,
         ] {
             self.invalidate(operation);
         }

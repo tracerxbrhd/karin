@@ -413,6 +413,62 @@ fn active_background_write_survives_next_admission_but_old_hit_does_not() {
 }
 
 #[test]
+fn explicit_playlist_write_preserves_pending_playback_and_grants_no_hit() {
+    let f = Fixture::new();
+    let foreground = f.cache.begin_online_check(&f.lease, 101u64.into()).unwrap();
+    let transfer = f
+        .cache
+        .begin_explicit_write(&f.lease, 102u64.into(), || true)
+        .unwrap();
+    let permit = transfer.permit;
+    assert!(matches!(
+        f.authority.authorize(&permit.identity),
+        Err(CacheError::NoGrant)
+    ));
+    f.cache
+        .observe_verified_online(&f.lease, foreground)
+        .unwrap();
+    let playing = current_grant(&f, 101);
+    f.cache.start_write(&transfer).unwrap();
+    f.authority.check(&playing).unwrap();
+    f.cache.check_request(&transfer).unwrap();
+
+    let newer = f.cache.begin_online_check(&f.lease, 102u64.into()).unwrap();
+    assert!(!f.authority.revoke_writes(&permit.identity, permit.revision));
+    assert_eq!(f.cache.check_request(&transfer), Err(CacheError::Revoked));
+    f.cache.observe_verified_online(&f.lease, newer).unwrap();
+    f.authority.check(&current_grant(&f, 102)).unwrap();
+}
+
+#[test]
+fn explicit_playlist_write_waits_for_an_existing_staging_writer() {
+    let f = Fixture::new();
+    let transfer = f
+        .cache
+        .begin_explicit_write(&f.lease, 102u64.into(), || true)
+        .unwrap();
+    f.cache.start_write(&transfer).unwrap();
+    let gate = f.cache.0.writer.lock().unwrap();
+    let (started, waiting) = mpsc::channel();
+    let (completed, outcome) = mpsc::channel();
+    let cache = f.cache.clone();
+    let worker = thread::spawn(move || {
+        let audio = SyntheticAudio::tone(400).unwrap();
+        started.send(()).unwrap();
+        completed.send(cache.put(transfer, &audio)).unwrap();
+    });
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deferred = outcome.recv_timeout(Duration::from_millis(100));
+    drop(gate);
+    assert_eq!(deferred, Err(mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(
+        outcome.recv_timeout(Duration::from_secs(2)).unwrap(),
+        Ok(())
+    );
+    worker.join().unwrap();
+}
+
+#[test]
 fn queued_background_write_can_start_after_next_check_without_reviving_playback() {
     let f = Fixture::new();
     f.observe(101);

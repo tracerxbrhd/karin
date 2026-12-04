@@ -89,6 +89,25 @@ fn exact_creator_permission_and_online_admission_are_both_required() {
 }
 
 #[test]
+fn reviewed_audio_remains_playable_offline_only_in_its_account_and_until_revoked() {
+    let f = Fixture::new();
+    let track = 101u64.into();
+    f.online();
+    f.put(&f.audio.0).unwrap();
+    // Discard the online capability without deleting the fully verified file.
+    let lease = f.cache.bind(Some(account(1))).unwrap().unwrap();
+    assert!(f.cache.get(&lease, track).is_err());
+    let hit = f.cache.get_offline(&lease, track).unwrap().unwrap();
+    assert_eq!(&*hit.admit().unwrap(), &f.audio.0);
+    assert!(f.cache.offline_playable(&lease, track));
+    f.authority.revoke(&account(1), track).unwrap();
+    assert!(matches!(hit.admit(), Err(CacheError::Revoked)));
+    assert!(!f.cache.offline_playable(&lease, track));
+    let other = f.cache.bind(Some(account(2))).unwrap().unwrap();
+    assert!(!f.cache.offline_playable(&other, track));
+}
+
+#[test]
 fn wrong_equal_length_or_incomplete_payload_never_replaces_permitted_record() {
     let f = Fixture::new();
     f.online();

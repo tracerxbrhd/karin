@@ -200,6 +200,10 @@ impl Controller {
     }
 
     fn queue_source_renewal(self: &Rc<Self>, force_online: bool) {
+        if self.offline_session() {
+            self.music_failure(Failure::Offline);
+            return;
+        }
         let position_unavailable = {
             let mut player = self.player.borrow_mut();
             let snapshot = player.controller.as_ref().map(PlaybackController::snapshot);
@@ -268,6 +272,10 @@ impl Controller {
     }
 
     pub(super) fn begin_source_renewal(self: &Rc<Self>) {
+        if self.offline_session() {
+            self.cancel_source_renewal();
+            return;
+        }
         let (ticket, session, serial, occurrence, force_online, cancellation, track) = {
             let model = self.model.borrow();
             let mut player = self.player.borrow_mut();
@@ -324,6 +332,7 @@ impl Controller {
             let player = self.player.borrow();
             (player.fixture_resolver.clone(), player.source_quality)
         };
+        let allow_cache_fill = self.automatic_audio_cache_allowed();
         let weak = Rc::downgrade(self);
         let hold = app.hold();
         glib::spawn_future_local(async move {
@@ -333,13 +342,14 @@ impl Controller {
                     Some(resolver) => resolver,
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
-                crate::audio_cache::bridge::resolve(
+                crate::audio_cache::bridge::resolve_with_policy(
                     resolver.with_audio_quality(quality),
                     &service,
                     &token,
                     &track,
                     &cancellation,
                     binding,
+                    allow_cache_fill,
                 )
                 .map_err(Failure::Delivery)
             })

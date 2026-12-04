@@ -415,6 +415,45 @@ fn reactions_read_distinct_account_libraries_without_guessing_unknown_or_conflic
 }
 
 #[test]
+fn disliked_tracks_are_read_only_ordered_and_bound_to_the_signed_in_account() {
+    let dislikes = serde_json::json!({"result":{"library":{"uid":1234,"revision":1,
+        "tracks":[{"id":42,"albumId":7},{"id":99},{"id":13}]}}});
+    let tracks = serde_json::json!({"result":[
+        {"id":13,"title":"Thirteen","available":true},
+        {"id":42,"title":"Forty-two","available":true,"albums":[{"id":7,"title":"Album"}]}
+    ]});
+    let (service, server, listener) = fixture(vec![
+        (200, ACCOUNT.into()),
+        (200, dislikes.to_string()),
+        (200, tracks.to_string()),
+        (200, membership(12, 1, true)),
+    ]);
+    let token = token();
+    service.account(&token).unwrap();
+    let page = service.disliked_tracks(&token, 0).unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["42:7", "13"]
+    );
+    assert!(!page.has_more);
+    assert!(matches!(
+        service.disliked_tracks(&token, 0),
+        Err(MusicError::InvalidResponse)
+    ));
+    let requests = complete(server, listener);
+    assert!(
+        requests[1]
+            .starts_with("GET /users/1234/dislikes/tracks?if_modified_since_revision=0 HTTP/1.1")
+    );
+    assert!(requests[2].starts_with("POST /tracks HTTP/1.1"));
+    assert!(requests[2].ends_with("track-ids=42%3A7&track-ids=99&track-ids=13"));
+    assert!(requests[3].starts_with("GET /users/1234/dislikes/tracks?"));
+}
+
+#[test]
 fn dislike_and_undislike_are_distinct_from_unlike_and_confirm_both_marks() {
     let (service, server, listener) = fixture(vec![
         (200, ACCOUNT.into()),

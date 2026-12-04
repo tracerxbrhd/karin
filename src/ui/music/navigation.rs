@@ -68,6 +68,10 @@ pub(super) fn keep_input_on_selected_page(stack: &gtk::Stack) {
 
 impl Controller {
     pub(super) fn navigate_music_section(self: &Rc<Self>, page: &'static str) {
+        if self.offline_session() {
+            self.show_offline_section(page);
+            return;
+        }
         let current = self.widgets.stack.visible_child_name();
         if current.as_deref() != Some(page) {
             let previous = match current.as_deref() {

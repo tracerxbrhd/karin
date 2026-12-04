@@ -719,6 +719,11 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         assert_eq!(files.len(), 1);
         assert_original_file(&files[0], input);
     } else if phase == "completion-wave" {
+        this.persistence
+            .borrow_mut()
+            .values
+            .auto_audio_cache
+            .set(crate::settings::AutoCacheSource::Wave, true);
         this.start_wave();
         for id in ["42", "43", "44"] {
             lifecycle::playing(this, id);

@@ -403,6 +403,15 @@ fn production_resolution_fill_hit_restart_and_current_session_admission() {
     .unwrap();
     let lease = reopened.bind(Some(scope())).unwrap().unwrap();
     assert!(http.select_ready(&reopened, &lease).source.is_cached());
+    let key = ResourceKey::track("123").unwrap();
+    assert!(matches!(
+        reopened.get_offline(&lease, key),
+        Err(CacheError::NeedsOnline)
+    ));
+    assert!(
+        !reopened.offline_playable(&lease, key),
+        "HTTP presence is not offline permission"
+    );
     let other = reopened
         .bind(Some(AccountScope::from_account_id("9999").unwrap()))
         .unwrap()
@@ -428,6 +437,76 @@ fn production_resolution_fill_hit_restart_and_current_session_admission() {
         )
         .is_err()
     );
+    assert_eq!(http.requested(), 2);
+}
+
+#[test]
+fn a_fresh_cached_offer_keeps_its_selected_bitrate_in_the_player() {
+    use crate::playback::{PlaybackBitrate, PlaybackFormat, PlaybackSourceKind};
+
+    let directory = Directory::new();
+    let http = Http::with_delivery_profile(
+        media(),
+        200,
+        "Cache-Control: private, max-age=3600\r\n",
+        1234,
+        true,
+    );
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            crate::audio_cache::PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    let lease = cache.bind(Some(scope())).unwrap().unwrap();
+    cache_from_playback(http.select(&cache, &lease)).unwrap();
+    let cached = http.select_ready(&cache, &lease);
+    assert!(cached.source.is_cached());
+    let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+    player.prepare(cached.source).unwrap();
+    let ready = wait(&player, |snapshot| snapshot.state == PlaybackState::Ready);
+    assert_eq!(ready.source_kind, PlaybackSourceKind::CachedFile);
+    assert_eq!(
+        ready.format,
+        Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Selected(192))))
+    );
+    shutdown(&player);
+    assert_eq!(http.requested(), 2);
+}
+
+#[test]
+fn disabled_automatic_fill_preserves_network_playback_and_existing_hits() {
+    let directory = Directory::new();
+    let http = Http::new(media(), 200, "");
+    let (cache, lease, _) = store(&directory);
+    let service = MusicService::for_test(&http.origin);
+    let token = token();
+    service.account(&token).unwrap();
+    let select = |allow_fill| {
+        resolve_with_policy(
+            http.resolver(),
+            &service,
+            &token,
+            "123",
+            &DeliveryCancellation::new(),
+            Some((cache.clone(), lease.clone())),
+            allow_fill,
+        )
+        .unwrap()
+    };
+
+    let miss = select(false);
+    assert!(!miss.source.is_cached() && miss.fill.is_none());
+    assert_eq!(cache.stats().unwrap().entries, 0);
+    assert_eq!(http.requested(), 0);
+    cache_from_playback(select(true)).unwrap();
+    assert_eq!(cache.stats().unwrap().entries, 1);
+
+    http.order_next_response_after_lookup(&cache);
+    let hit = select(false);
+    assert!(hit.source.is_cached() && hit.fill.is_none());
     assert_eq!(http.requested(), 2);
 }
 

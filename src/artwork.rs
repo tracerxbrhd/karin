@@ -214,6 +214,7 @@ struct State {
     persistent_generation: Option<u64>,
 }
 struct Shared {
+    offline: AtomicBool,
     client: Client,
     state: Mutex<State>,
     available: Condvar,
@@ -331,6 +332,7 @@ impl ArtworkLoader {
     fn with_client(client: Client) -> Result<Self, ArtworkError> {
         let (jobs, receiver) = mpsc::sync_channel::<Job>(MAX_WAITING);
         let shared = Arc::new(Shared {
+            offline: AtomicBool::new(false),
             client,
             state: Mutex::new(State::default()),
             available: Condvar::new(),
@@ -603,6 +605,10 @@ impl ArtworkLoader {
         self.load_from(cover, pixels, epoch, cover.url(pixels)?)
     }
 
+    pub(crate) fn set_offline(&self, offline: bool) {
+        self.0.offline.store(offline, Ordering::Release);
+    }
+
     fn load_from(
         &self,
         cover: &CoverArt,
@@ -855,6 +861,9 @@ impl ArtworkLoader {
         epoch: u64,
         cancellation: Option<&AtomicBool>,
     ) -> Result<FetchedCover, ArtworkError> {
+        if self.0.offline.load(Ordering::Acquire) {
+            return Err(ArtworkError::Network);
+        }
         if self.cancelled(epoch, cancellation) {
             emit(Event::Cancelled);
             return Err(ArtworkError::Cancelled);

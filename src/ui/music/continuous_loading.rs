@@ -409,6 +409,7 @@ fn same_liked_track(first: &Track, second: &Track) -> bool {
 #[derive(Clone)]
 pub(super) enum FeedSource {
     Liked,
+    Disliked,
     Search(String),
     Playlist(Playlist),
     SearchPlaylist(crate::music::SearchPlaylist),
@@ -423,6 +424,7 @@ impl FeedSource {
             Self::SearchPlaylist(playlist) => &playlist.title,
             Self::Artist(artist) => &artist.name,
             Self::Album(album) => &album.title,
+            Self::Disliked => return Some(Arc::from("Мои дизлайки")),
             Self::Liked | Self::Search(_) => return None,
         };
         let label = label.trim();
@@ -608,7 +610,7 @@ impl Controller {
             prefill_remaining: Cell::new(2),
             restart_required: Cell::new(false),
             play_button: RefCell::new(glib::WeakRef::new()),
-            filter_ui: (!matches!(source, FeedSource::Search(_)))
+            filter_ui: (!matches!(source, FeedSource::Search(_) | FeedSource::Disliked))
                 .then(collection_filter::FilterBar::new),
             hero: RefCell::new(None),
             auto_index: Cell::new(false),
@@ -2021,6 +2023,9 @@ impl Controller {
                             .liked_tracks(&token, page)
                             .map(catalog_view::network),
                     }),
+                    FeedSource::Disliked => service
+                        .disliked_tracks(&token, page)
+                        .map(|page| catalog_view::network((page, None))),
                     FeedSource::Playlist(source) => playlist(&source.id),
                     FeedSource::SearchPlaylist(source) => playlist(&source.id),
                     FeedSource::Artist(artist) => display(match &catalog {
