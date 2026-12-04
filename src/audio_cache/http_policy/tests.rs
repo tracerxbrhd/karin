@@ -192,6 +192,66 @@ fn fresh_private_response_reuses_current_application_selection_without_any_valid
 }
 
 #[test]
+fn offline_uses_checked_http_age_and_the_origin_revalidation_rules() {
+    let response_time = 1_700_000_000;
+    for (cache_control, age, allowed) in [
+        ("private, max-age=60", 355, true),
+        ("private", MAX_DISCONNECTED_AGE - 1, true),
+        ("private", MAX_DISCONNECTED_AGE, false),
+        ("private, must-revalidate, max-age=60", 59, true),
+        ("private, must-revalidate, max-age=60", 60, false),
+        ("private, must-revalidate", 0, false),
+        ("private, no-cache, max-age=3600", 1, false),
+        ("max-age=3000000", MAX_DISCONNECTED_AGE + 1, true),
+    ] {
+        let metadata = observed(
+            &[("Cache-Control", cache_control)],
+            Duration::ZERO,
+            response_time,
+        );
+        let roundtrip = Metadata::decode(&metadata.encode().unwrap()).unwrap();
+        assert_eq!(
+            roundtrip.offline_window(response_time + age).is_ok(),
+            allowed,
+            "{cache_control}, age {age}"
+        );
+        assert!(roundtrip.offline_window(response_time - 1).is_err());
+    }
+
+    let metadata = observed(
+        &[("Cache-Control", "private"), ("Age", "3")],
+        Duration::from_millis(100),
+        response_time,
+    );
+    assert!(
+        metadata
+            .offline_window(response_time + MAX_DISCONNECTED_AGE - 5)
+            .is_ok()
+    );
+    assert!(
+        metadata
+            .offline_window(response_time + MAX_DISCONNECTED_AGE - 4)
+            .is_err()
+    );
+    assert!(
+        Metadata {
+            binding: None,
+            ..metadata.clone()
+        }
+        .offline_window(response_time)
+        .is_err()
+    );
+    assert!(
+        Metadata {
+            observed: None,
+            ..metadata
+        }
+        .offline_window(response_time)
+        .is_err()
+    );
+}
+
+#[test]
 fn no_cache_is_always_revalidated_but_must_revalidate_allows_only_fresh_reuse() {
     let no_cache = observed(
         &[("Cache-Control", "no-cache, max-age=3600")],

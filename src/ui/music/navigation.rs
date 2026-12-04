@@ -4,6 +4,7 @@
 use super::*;
 
 const HISTORY_LIMIT: usize = 24;
+pub(super) const SECTION_FADE_MS: u32 = 180;
 
 pub(super) type DetailHistory = Vec<(DetailRefresh, f64)>;
 
@@ -12,6 +13,7 @@ pub(super) struct History {
     sections: RefCell<Vec<Section>>,
     pub(super) details: RefCell<DetailHistory>,
     pub(super) detail_origin_scroll: Cell<f64>,
+    pub(super) discovery_detail_focus: glib::WeakRef<gtk::Widget>,
 }
 
 struct Section {
@@ -20,11 +22,17 @@ struct Section {
 }
 
 fn section_name(page: &str) -> Option<&'static str> {
+    if let Some(section) = offline_page::Section::from_route(page)
+        && page == section.page_name()
+    {
+        return Some(section.route());
+    }
     match page {
         "home" => Some("home"),
         "collection" => Some("collection"),
         "library" => Some("library"),
         "playlists" => Some("playlists"),
+        "discovery" => Some("discovery"),
         _ => None,
     }
 }
@@ -37,10 +45,36 @@ fn remember<T>(history: &RefCell<Vec<T>>, entry: T) {
     history.push(entry);
 }
 
+pub(super) fn select_stack_page(stack: &gtk::Stack, page: &str) {
+    let transition = if stack.is_mapped()
+        && stack.settings().is_gtk_enable_animations()
+        && !adw::StyleManager::for_display(&stack.display()).is_high_contrast()
+    {
+        gtk::StackTransitionType::Crossfade
+    } else {
+        gtk::StackTransitionType::None
+    };
+    // GTK retains the outgoing frame for painting while navigation, focus and
+    // request ownership advance to the live route immediately.
+    stack.set_visible_child_full(page, transition);
+}
+
+pub(super) fn keep_input_on_selected_page(stack: &gtk::Stack) {
+    let update = |stack: &gtk::Stack| {
+        let selected = stack.visible_child();
+        for child in std::iter::successors(stack.first_child(), gtk::Widget::next_sibling) {
+            // The outgoing page is still mapped during a GTK crossfade.
+            child.set_can_target(selected.as_ref() == Some(&child));
+        }
+    };
+    update(stack);
+    stack.connect_visible_child_notify(update);
+}
+
 impl Controller {
     pub(super) fn navigate_music_section(self: &Rc<Self>, page: &'static str) {
         let current = self.widgets.stack.visible_child_name();
-        if current.as_deref() != Some(page) {
+        if current.as_deref().and_then(section_name) != Some(page) {
             let previous = match current.as_deref() {
                 Some("detail") => section_name(&self.model.borrow().detail_origin)
                     .map(|origin| (origin, self.navigation_history.detail_origin_scroll.get()))
@@ -70,7 +104,26 @@ impl Controller {
     }
 
     fn show_music_section(self: &Rc<Self>, page: &str) {
-        self.widgets.stack.set_visible_child_name(page);
+        if self.offline_session() {
+            if let Some(section) = offline_page::Section::from_route(page) {
+                select_stack_page(&self.widgets.stack, section.page_name());
+                self.restore_music_scroll(0.0);
+            } else {
+                self.show_offline_section(page);
+            }
+            self.sync_music_back();
+            self.render_catalog_refresh();
+            return;
+        }
+        if page == "search" {
+            select_stack_page(&self.widgets.stack, "collection");
+            self.open_global_search();
+            return;
+        }
+        if self.widgets.stack.visible_child_name().as_deref() != Some(page) {
+            self.save_section_feed_scroll();
+        }
+        select_stack_page(&self.widgets.stack, page);
         if matches!(page, "library" | "playlists") {
             let mode = u32::from(page == "playlists");
             let selection = &self.widgets.library_mode;
@@ -81,6 +134,80 @@ impl Controller {
             }
         }
         self.sync_music_back();
+    }
+
+    pub(super) fn sync_primary_navigation(&self, page: Option<&str>) {
+        let page = if page == Some("detail") && self.offline_session() {
+            if self.model.borrow().detail_origin == "offline-playlists" {
+                Some("offline-playlists")
+            } else {
+                Some("collection")
+            }
+        } else {
+            page
+        };
+        self.widgets
+            .nav_wave
+            .set_active(matches!(page, Some("home" | "offline-home")));
+        self.widgets
+            .nav_liked
+            .set_active(matches!(page, Some("collection" | "library")));
+        self.widgets
+            .nav_playlists
+            .set_active(matches!(page, Some("playlists" | "offline-playlists")));
+        self.widgets
+            .nav_discovery
+            .set_active(matches!(page, Some("discovery" | "offline-discovery")));
+        if page == Some("offline-search") {
+            self.widgets
+                .nav_search
+                .add_css_class("music-offline-search-current");
+        } else {
+            self.widgets
+                .nav_search
+                .remove_css_class("music-offline-search-current");
+        }
+    }
+
+    pub(super) fn offline_mode_changed(self: &Rc<Self>) {
+        let offline = self.offline_session();
+        let route = self.widgets.stack.visible_child_name();
+        let origin = self.model.borrow().detail_origin.clone();
+        let current = match route.as_deref() {
+            Some("detail") => origin.as_str(),
+            Some("wave-tools") => "home",
+            Some("discovery-collections") => "discovery",
+            Some(route) => route,
+            None => "collection",
+        };
+        let cold = offline && self.offline_startup_pending();
+        self.collection_overview.set_offline(offline);
+        self.close_global_search(false);
+        self.retire_navigation_history();
+        self.clear_track_feeds();
+        self.detail_refresh.take();
+        self.render_controls();
+        if offline {
+            // Results and card actions from the old authenticated generation
+            // must not survive the offline transition or keep a loader busy.
+            self.widgets.home_wave_presets.clear();
+            self.widgets.home_recommendations.clear();
+            self.widgets.discovery.reset_catalog();
+            self.start_offline_reconnect();
+        } else {
+            self.stop_offline_reconnect();
+        }
+        let page = if cold {
+            "collection"
+        } else {
+            offline_page::Section::from_route(current)
+                .map_or("collection", offline_page::Section::route)
+        };
+        let stayed_in_collection = route.as_deref() == Some("collection") && page == "collection";
+        self.show_music_section(page);
+        if stayed_in_collection {
+            self.show_collection_overview();
+        }
     }
 
     pub(super) fn sync_music_back(&self) {
@@ -167,6 +294,7 @@ impl Controller {
         self.retire_detail_history();
         self.navigation_history.sections.borrow_mut().clear();
         self.navigation_history.detail_origin_scroll.set(0.0);
+        self.navigation_history.discovery_detail_focus.set(None);
         self.sync_music_back();
     }
 
@@ -194,7 +322,7 @@ impl Controller {
                 if first.replace(false) {
                     return glib::ControlFlow::Continue;
                 }
-                scroll.vadjustment().set_value(position);
+                this.restore_section_adjustment(&scroll.vadjustment(), position);
                 glib::ControlFlow::Break
             });
         }

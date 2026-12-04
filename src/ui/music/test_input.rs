@@ -143,6 +143,25 @@ pub(super) fn bounds_in_window(
     ))
 }
 
+pub(super) fn assert_inline_order(root: &impl IsA<gtk::Widget>, controls: &[gtk::Widget]) {
+    let bounds = |widget: &gtk::Widget| {
+        assert!(widget.is_mapped(), "{} is not mapped", widget.widget_name());
+        widget.compute_bounds(root).unwrap()
+    };
+    for pair in controls.windows(2) {
+        let before = bounds(&pair[0]);
+        let after = bounds(&pair[1]);
+        let vertical_centers =
+            before.y() + before.height() / 2.0 - after.y() - after.height() / 2.0;
+        assert!(
+            before.x() + before.width() <= after.x() + 1.0 && vertical_centers.abs() < 2.0,
+            "{} must be on the left of {} in the same row: {before:?}, {after:?}",
+            pair[0].widget_name(),
+            pair[1].widget_name()
+        );
+    }
+}
+
 pub(super) fn wait_for_layout(window: &adw::ApplicationWindow, widget: &impl IsA<gtk::Widget>) {
     let widget = widget.as_ref();
     pump_until(|| geometry(window, widget).is_some());

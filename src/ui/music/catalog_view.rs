@@ -253,11 +253,24 @@ impl Controller {
     /// existing bounded request lanes. Its boolean state is presentation only.
     pub(super) fn render_catalog_refresh(&self) {
         let operation = self.refresh_operation();
+        let offline_page = self
+            .widgets
+            .stack
+            .visible_child_name()
+            .as_deref()
+            .is_some_and(offline_page::Section::is_status_route);
         let shelf = self.current_carousel();
-        let busy = shelf.map_or_else(
-            || self.catalog_refresh_busy(operation),
-            |shelf| shelf.parts(self).loading(),
-        );
+        let discovery = self.widgets.stack.visible_child_name().as_deref() == Some("discovery");
+        let busy = if offline_page {
+            self.requests.borrow().occupied(Operation::Account)
+        } else if discovery {
+            self.widgets.discovery.loading()
+        } else {
+            shelf.map_or_else(
+                || self.catalog_refresh_busy(operation),
+                |shelf| shelf.parts(self).loading(),
+            )
+        };
         let ready = {
             let model = self.model.borrow();
             model.account_valid && !model.closed
@@ -268,7 +281,11 @@ impl Controller {
             .and_then(|window| window.lookup_action("music-refresh"))
             .and_downcast::<gio::SimpleAction>()
         {
-            action.set_enabled(ready && (shelf.is_some() || operation.is_some()) && !busy);
+            action.set_enabled(
+                ready
+                    && (offline_page || discovery || shelf.is_some() || operation.is_some())
+                    && !busy,
+            );
             action.set_state(&(ready && busy).to_variant());
         }
     }
@@ -278,6 +295,22 @@ impl Controller {
             let model = self.model.borrow();
             model.account_valid && !model.closed
         };
+        if ready
+            && self.offline_session()
+            && self
+                .widgets
+                .stack
+                .visible_child_name()
+                .as_deref()
+                .is_some_and(offline_page::Section::is_status_route)
+        {
+            self.retry_offline_session_manually();
+            return;
+        }
+        if ready && self.widgets.stack.visible_child_name().as_deref() == Some("discovery") {
+            self.widgets.discovery.load(self, true);
+            return;
+        }
         if ready && let Some(shelf) = self.current_carousel() {
             self.load_home_carousel(shelf, true);
             return;

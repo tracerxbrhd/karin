@@ -21,6 +21,14 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod home;
+mod personalization;
+
+use personalization::preference_or_default;
+pub use personalization::{
+    AccentColor, AccentMode, InfoPanelPosition, InterfaceDensity, NavigationPosition,
+    NavigationPresentation, NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization,
+    Personalization, PlayerBarLayout,
+};
 
 const FILE_NAME: &str = "preferences.json";
 const FORMAT_VERSION: u32 = 3;
@@ -145,13 +153,118 @@ impl UiStyle {
     }
 }
 
+/// Preferred bitrate for a full, unprotected MP3 offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioQuality {
+    Economy,
+    Standard,
+    #[default]
+    High,
+}
+
+impl AudioQuality {
+    pub const ALL: [Self; 3] = [Self::Economy, Self::Standard, Self::High];
+
+    pub const fn index(self) -> u32 {
+        self as u32
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Economy => "Экономное · до 128 кбит/с",
+            Self::Standard => "Стандартное · до 192 кбит/с",
+            Self::High => "Высокое · максимум для трека",
+        }
+    }
+}
+
 pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AutoCacheSource {
+    Collection,
+    Wave,
+    Search,
+    Catalog,
+    Other,
+}
+
+impl AutoCacheSource {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Collection,
+        Self::Wave,
+        Self::Search,
+        Self::Catalog,
+        Self::Other,
+    ];
+
+    pub(crate) fn option(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Collection => ("collection", "Моя коллекция"),
+            Self::Wave => ("wave", "Моя волна"),
+            Self::Search => ("search", "Поиск"),
+            Self::Catalog => ("catalog", "Альбомы, исполнители и другие плейлисты"),
+            Self::Other => ("other", "Вручную добавленные и отдельные треки"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutoAudioCache {
+    collection: bool,
+    wave: bool,
+    search: bool,
+    catalog: bool,
+    other: bool,
+}
+
+impl Default for AutoAudioCache {
+    fn default() -> Self {
+        Self {
+            collection: true,
+            wave: false,
+            search: false,
+            catalog: false,
+            other: false,
+        }
+    }
+}
+
+impl AutoAudioCache {
+    pub(crate) fn enabled(self, source: AutoCacheSource) -> bool {
+        match source {
+            AutoCacheSource::Collection => self.collection,
+            AutoCacheSource::Wave => self.wave,
+            AutoCacheSource::Search => self.search,
+            AutoCacheSource::Catalog => self.catalog,
+            AutoCacheSource::Other => self.other,
+        }
+    }
+
+    pub(crate) fn set(&mut self, source: AutoCacheSource, value: bool) {
+        *match source {
+            AutoCacheSource::Collection => &mut self.collection,
+            AutoCacheSource::Wave => &mut self.wave,
+            AutoCacheSource::Search => &mut self.search,
+            AutoCacheSource::Catalog => &mut self.catalog,
+            AutoCacheSource::Other => &mut self.other,
+        } = value;
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub ui_style: UiStyle,
+    #[serde(deserialize_with = "preference_or_default")]
     pub appearance: Appearance,
+    #[serde(
+        deserialize_with = "preference_or_default",
+        skip_serializing_if = "Personalization::is_default"
+    )]
+    pub personalization: Personalization,
     /// The preference is effective only when protected storage is available.
     pub remember_login: bool,
     /// Durable deletion intent, managed by session lifecycle rather than a UI
@@ -159,6 +272,8 @@ pub struct Preferences {
     pub forget_pending: bool,
     pub cache_enabled: bool,
     pub cache_limit: CacheLimit,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub auto_audio_cache: AutoAudioCache,
     pub track_info_open: bool,
     /// Explicit permission to share public track metadata with LRCLIB when
     /// Lyrics is opened and Yandex supplies no synchronized text.
@@ -168,6 +283,8 @@ pub struct Preferences {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_tray: bool,
     pub volume_percent: u8,
+    #[serde(deserialize_with = "preference_or_default")]
+    pub audio_quality: AudioQuality,
 }
 
 impl Default for Preferences {
@@ -175,20 +292,29 @@ impl Default for Preferences {
         Self {
             ui_style: UiStyle::System,
             appearance: Appearance::System,
+            personalization: Personalization::default(),
             remember_login: true,
             forget_pending: false,
             cache_enabled: true,
             cache_limit: CacheLimit::default(),
+            auto_audio_cache: AutoAudioCache::default(),
             track_info_open: true,
             lyrics_external_auto: false,
             discord_presence: true,
             close_to_tray: false,
             volume_percent: DEFAULT_VOLUME_PERCENT,
+            audio_quality: AudioQuality::default(),
         }
     }
 }
 
 impl Preferences {
+    pub fn reset_appearance(&mut self) {
+        self.appearance = Appearance::default();
+        self.ui_style = UiStyle::default();
+        self.personalization = Personalization::default();
+    }
+
     pub fn validate(&self) -> Result<(), SettingsError> {
         if self.volume_percent > 100 {
             return Err(SettingsError::InvalidPreferences);
@@ -282,15 +408,18 @@ fn decode_preferences(bytes: &[u8]) -> Option<Preferences> {
             Some(Preferences {
                 ui_style: UiStyle::System,
                 appearance: legacy.appearance,
+                personalization: Personalization::default(),
                 remember_login: legacy.remember_login,
                 forget_pending: legacy.forget_pending,
                 cache_enabled: legacy.cache_enabled.as_bool().unwrap_or(true),
                 cache_limit,
+                auto_audio_cache: AutoAudioCache::default(),
                 track_info_open: legacy.track_info_open,
                 lyrics_external_auto: false,
                 discord_presence: false,
                 close_to_tray: false,
                 volume_percent: DEFAULT_VOLUME_PERCENT,
+                audio_quality: AudioQuality::default(),
             })
         }
         2 | FORMAT_VERSION => {

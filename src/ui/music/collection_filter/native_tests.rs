@@ -279,21 +279,27 @@ fn drain(this: &Rc<Controller>) {
         // admits both membership reads. Busy=false alone can precede them.
         // Require the mapped, confirmed pair before recording the HTTP baseline.
         !expects_reactions
-            || ["music-current-like", "music-current-dislike"]
-                .iter()
-                .all(|name| {
-                    find_button(this.widgets.current_like_slot.upcast_ref(), name)
-                        .is_some_and(|button| button.is_mapped() && button.is_sensitive())
-                })
+            || [
+                (&this.widgets.footer_reactions.like, "music-current-like"),
+                (
+                    &this.widgets.footer_reactions.dislike,
+                    "music-current-dislike",
+                ),
+            ]
+            .into_iter()
+            .all(|(slot, name)| {
+                find_button(slot.upcast_ref(), name)
+                    .is_some_and(|button| button.is_mapped() && button.is_sensitive())
+            })
     });
 }
 fn request_snapshot(this: &Rc<Controller>, counts: &Counts, phase: &'static str) {
     let like = find_button(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.like.upcast_ref(),
         "music-current-like",
     );
     let dislike = find_button(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.dislike.upcast_ref(),
         "music-current-dislike",
     );
     eprintln!(
@@ -546,7 +552,6 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     assert_eq!(filter.index_action.label().as_deref(), Some("Продолжить"));
     capture_native("collection-filter-append");
     let row = liked.rows.row_at_index(2).unwrap();
-    let late_play = find_button(row.upcast_ref(), "music-track-play").unwrap();
     click(window, id, &row);
     pump_until(|| counts.offers.load(Ordering::Acquire) > 0 && !this.music_requested());
     {
@@ -562,7 +567,7 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     let original_serial = this.music_serial();
     let original_offers = counts.offers.load(Ordering::Acquire);
     query(window, id, &liked, "no-match");
-    late_play.emit_clicked();
+    row.activate_action("catalog-row.activate", None).unwrap();
     settle(150);
     assert_eq!(
         this.model.borrow().queue.context(),
@@ -654,8 +659,44 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
         })
     });
     drain(this);
+    // The failed delivery can enlarge the footer and shrink the viewport.
+    // Wait for that layout, then reveal the row before the physical click.
+    test_input::wait_for_layout(window, &row);
+    let viewport = row
+        .ancestor(gtk::Viewport::static_type())
+        .and_downcast::<gtk::Viewport>()
+        .unwrap();
+    let adjustment = viewport.vadjustment().unwrap();
+    pump_until(|| {
+        let Some(in_viewport) = row.compute_bounds(&viewport) else {
+            return false;
+        };
+        let top = f64::from(in_viewport.y());
+        let height = f64::from(in_viewport.height());
+        let page = adjustment.page_size();
+        if top < 0.0 || top + height > page {
+            adjustment.set_value(adjustment.value() + top + (height - page) / 2.0);
+            return false;
+        }
+        let Some(bounds) = row.compute_bounds(window) else {
+            return false;
+        };
+        let x = f64::from(bounds.x() + bounds.width().min(160.0) / 2.0);
+        let y = f64::from(bounds.y() + bounds.height() / 2.0);
+        window
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .is_some_and(|widget| {
+                widget == *row.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&row)
+            })
+    });
     click(window, id, &row);
-    pump_until(|| row.has_css_class("music-current"));
+    pump_until(|| {
+        row.has_css_class("music-current")
+            && this.model.borrow().queue.context().is_some_and(|context| {
+                context.source_position(context.current_index()) == Some(2)
+                    && context.items().len() == 2
+            })
+    });
     drain(this);
     let active = this.model.borrow().queue.context().unwrap().clone();
     for (owner, kind) in [("4321", "8"), ("4321", "9")] {
@@ -693,18 +734,20 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
             counts.likes.load(Ordering::Acquire),
             counts.dislikes.load(Ordering::Acquire),
         );
-        let mini_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let mini_window = gtk::Window::builder().child(&mini_slot).build();
-        this.set_mini_reactions_host(Some(&mini_slot));
+        let mini_slots = Rc::new(ReactionSlots::new(32));
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let row = mini_slots.surround(&controls, None);
+        let mini_window = gtk::Window::builder().child(&row).build();
+        this.set_mini_reactions_host(Some(&mini_slots));
         this.current_reactions.take();
         this.sync_current_like();
         mini_window.present();
         let footer_like = find_button(
-            this.widgets.current_like_slot.upcast_ref(),
+            this.widgets.footer_reactions.like.upcast_ref(),
             "music-current-like",
         )
         .unwrap();
-        let mini_like = find_button(mini_slot.upcast_ref(), "music-current-like").unwrap();
+        let mini_like = find_button(mini_slots.like.upcast_ref(), "music-current-like").unwrap();
         assert!(!footer_like.is_sensitive());
         assert!(!mini_like.is_sensitive());
         pump_until(|| mini_like.is_mapped() && mini_like.is_sensitive());
@@ -789,7 +832,7 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
     drain(this);
     let before = counts.all.load(Ordering::Acquire);
     artist.filter_ui.as_ref().unwrap().search.set_text("late");
-    late_play.emit_clicked();
+    row.activate_action("catalog-row.activate", None).unwrap();
     settle(150);
     assert_eq!(counts.all.load(Ordering::Acquire), before);
     assert!(this.model.borrow().queue.items().is_empty());

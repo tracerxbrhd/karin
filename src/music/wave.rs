@@ -35,7 +35,7 @@ const FROM: &str = "unofficial-client-own";
 mod discovery;
 mod settings;
 pub use discovery::WaveStation;
-pub(crate) use discovery::{WaveScenario, WaveScenarioKind};
+pub(crate) use discovery::{WaveDiscovery, WaveScenario, WaveScenarioKind};
 pub use settings::WaveTuning;
 pub(crate) use settings::{WaveSettingCategory, WaveSettingGroup};
 

@@ -148,6 +148,14 @@ impl LicensedResourceAuthority {
     }
 }
 impl StorageAuthority for LicensedResourceAuthority {
+    fn authorize_offline(&self, identity: &ResourceIdentity) -> Result<StorageGrant> {
+        self.authorize(identity)
+    }
+
+    fn check_offline(&self, grant: &StorageGrant) -> Result<()> {
+        self.check(grant)
+    }
+
     fn authorize(&self, identity: &ResourceIdentity) -> Result<StorageGrant> {
         let permissions = self.resources.lock().map_err(|_| CacheError::Unavailable)?;
         let permission = permissions

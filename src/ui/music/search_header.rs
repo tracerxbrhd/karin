@@ -4,6 +4,8 @@ use adw::prelude::*;
 use gtk::{glib, subclass::prelude::*};
 use std::cell::{Cell, OnceCell};
 
+const TOP_SEARCH_GAP: i32 = 2;
+
 #[derive(Debug)]
 struct Children {
     slot: gtk::Stack,
@@ -19,6 +21,8 @@ mod imp {
     pub struct SearchHeader {
         pub(super) children: OnceCell<Children>,
         pub(super) open: Cell<bool>,
+        pub(super) side_slot: glib::WeakRef<gtk::Box>,
+        pub(super) search_label: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -43,7 +47,7 @@ impl SearchHeader {
     pub(super) fn new(tabs: &gtk::Box, entry: &gtk::SearchEntry, toggle: &gtk::Button) -> Self {
         let header: Self = glib::Object::new();
         header.set_orientation(gtk::Orientation::Horizontal);
-        header.set_spacing(4);
+        header.set_spacing(TOP_SEARCH_GAP);
         // GtkStack measures both pages, so the entry occupies the same title
         // slot as the tabs. The trailing toggle stays next to either page.
         // Leave room for a compact field at the window minimum, while the
@@ -59,7 +63,12 @@ impl SearchHeader {
             .build();
         slot.set_widget_name("music-navigation-slot");
         slot.set_overflow(gtk::Overflow::Hidden);
-        slot.add_named(tabs, Some("tabs"));
+        // Wide tab spacing belongs to the natural measure. During a resize,
+        // the search entry and the compact header still define the minimum.
+        let measured_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        super::player_bar::allow_child_to_shrink(&measured_tabs);
+        measured_tabs.append(tabs);
+        slot.add_named(&measured_tabs, Some("tabs"));
         slot.add_named(entry, Some("search"));
         slot.set_visible_child_name("tabs");
         entry.set_can_focus(false);
@@ -91,29 +100,113 @@ impl SearchHeader {
         if imp.open.replace(open) == open {
             return;
         }
+        self.sync_slot();
+        self.sync_toggle();
+    }
+
+    pub(super) fn place_search(&self, side_slot: Option<&gtk::Box>) {
+        let imp = self.imp();
+        let current = imp.side_slot.upgrade();
+        if current.as_ref() == side_slot {
+            return;
+        }
+        let c = imp.children.get().unwrap();
+        // A layout change relocates the actual entry and its text selection.
+        // Cancel the old stack transition before giving the entry a new parent.
+        c.slot.set_transition_type(gtk::StackTransitionType::None);
+        c.slot.set_visible_child_name("tabs");
+        if let Some(current) = current {
+            current.remove(&c.entry);
+            current.set_visible(false);
+        } else {
+            c.slot.remove(&c.entry);
+        }
+        if let Some(side_slot) = side_slot {
+            side_slot.append(&c.entry);
+        } else {
+            c.slot.add_named(&c.entry, Some("search"));
+        }
+
+        imp.side_slot.set(side_slot);
+        let vertical = side_slot.is_some();
+        let orientation = if vertical {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        self.set_orientation(orientation);
+        self.set_spacing(if vertical { 4 } else { TOP_SEARCH_GAP });
+        c.tabs.set_orientation(orientation);
+        c.tabs.set_spacing(if vertical { 4 } else { 2 });
+        c.toggle.set_width_request(if vertical { 40 } else { 26 });
+        self.sync_slot();
+        c.slot
+            .set_transition_type(gtk::StackTransitionType::Crossfade);
+    }
+
+    pub(super) fn set_search_label(&self, visible: bool) {
+        if self.imp().search_label.replace(visible) != visible {
+            self.sync_toggle();
+        }
+    }
+
+    pub(super) fn sync_side_search_visibility(&self) {
+        if let Some(slot) = self.imp().side_slot.upgrade() {
+            let navigation_visible = self.parent().is_some_and(|nav| nav.get_visible());
+            slot.set_visible(self.is_open() && navigation_visible);
+        }
+    }
+
+    fn sync_slot(&self) {
+        let imp = self.imp();
+        let open = imp.open.get();
+        let side = imp.side_slot.upgrade().is_some();
         let c = imp.children.get().unwrap();
         c.entry.set_can_focus(open);
         c.entry.set_can_target(open);
         c.entry
             .update_state(&[gtk::accessible::State::Hidden(!open)]);
-        c.tabs.set_can_focus(!open);
-        c.tabs.set_can_target(!open);
-        c.tabs.update_state(&[gtk::accessible::State::Hidden(open)]);
-        // GtkStack owns mapping, clipping, focus invalidation and presentation.
-        // Both pages have the same allocation, including throughout crossfade.
+        c.tabs.set_can_focus(side || !open);
+        c.tabs.set_can_target(side || !open);
+        c.tabs
+            .update_state(&[gtk::accessible::State::Hidden(!side && open)]);
+        // In the header, the two pages have the same size during the fade.
+        // In a rail, keep the destinations available beside the workspace search.
         c.slot
-            .set_visible_child_name(if open { "search" } else { "tabs" });
+            .set_visible_child_name(if !side && open { "search" } else { "tabs" });
+        self.sync_side_search_visibility();
+    }
+
+    fn sync_toggle(&self) {
+        let imp = self.imp();
+        let open = imp.open.get();
+        let c = imp.children.get().unwrap();
         let label = if open {
             "Закрыть поиск"
         } else {
             "Поиск музыки"
         };
         c.toggle.set_tooltip_text(Some(label));
-        c.toggle.set_icon_name(if open {
+        let icon = if open {
             "karin-x-symbolic"
         } else {
             "karin-search-symbolic"
-        });
+        };
+        if imp.search_label.get() {
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            content.set_halign(gtk::Align::Start);
+            let icon = gtk::Image::from_icon_name(icon);
+            icon.set_pixel_size(16);
+            content.append(&icon);
+            content.append(&gtk::Label::new(Some(if open {
+                "Закрыть"
+            } else {
+                "Поиск"
+            })));
+            c.toggle.set_child(Some(&content));
+        } else {
+            c.toggle.set_icon_name(icon);
+        }
         c.toggle
             .update_property(&[gtk::accessible::Property::Label(label)]);
         c.toggle

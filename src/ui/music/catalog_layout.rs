@@ -4,6 +4,9 @@
 use super::*;
 use crate::music::wave::WaveSource;
 
+mod row_arrival;
+pub(super) use row_arrival::{ROW_ARRIVAL_LIMIT, RowArrival};
+
 pub(super) type CatalogMarker = Rc<dyn Fn(&PlaybackContext) -> bool>;
 
 pub(super) struct CatalogRow {
@@ -109,12 +112,10 @@ pub(super) fn catalog_item(title: &str, subtitle: &str) -> (gtk::ListBoxRow, gtk
     let row = gtk::ListBoxRow::new();
     row.set_widget_name("music-track-row");
     row.add_css_class("music-track-row");
-    row.set_height_request(64);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    body.add_css_class("music-track-row-body");
     body.set_margin_start(8);
     body.set_margin_end(8);
-    body.set_margin_top(8);
-    body.set_margin_bottom(8);
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
     labels.set_hexpand(true);
     labels.set_valign(gtk::Align::Center);
@@ -147,9 +148,15 @@ fn compact_label(value: &str, class: &str) -> gtk::Label {
     label
 }
 
-fn song_list(list: &gtk::ListBox) {
+pub(super) fn song_list(list: &gtk::ListBox) {
     list.remove_css_class("boxed-list");
     list.add_css_class("music-track-list");
+}
+
+pub(super) enum CatalogTileStyle {
+    Cover,
+    Artist,
+    Discovery,
 }
 
 pub(super) fn catalog_tile(
@@ -157,10 +164,12 @@ pub(super) fn catalog_tile(
     cover: Option<&CoverArt>,
     title: &str,
     subtitle: &str,
-    artist: bool,
+    style: CatalogTileStyle,
 ) -> gtk::Button {
+    const COVER_SIDE: i32 = 160;
+    let discovery = matches!(style, CatalogTileStyle::Discovery);
     let button = gtk::Button::new();
-    button.set_width_request(176);
+    button.set_width_request(COVER_SIDE + if discovery { 8 } else { 16 });
     button.set_hexpand(false);
     button.set_halign(gtk::Align::Start);
     button.set_valign(gtk::Align::Start);
@@ -168,9 +177,9 @@ pub(super) fn catalog_tile(
     button.add_css_class("music-catalog-tile");
     button.set_tooltip_text(Some(title));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let art = cover_widget(loader, cover, 160);
+    let art = cover_widget(loader, cover, COVER_SIDE);
     art.set_halign(gtk::Align::Center);
-    if artist {
+    if matches!(style, CatalogTileStyle::Artist) {
         art.add_css_class("music-artist-art");
     }
     content.append(&art);
@@ -178,15 +187,27 @@ pub(super) fn catalog_tile(
     heading.set_wrap(true);
     heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     heading.set_lines(2);
-    heading.set_max_width_chars(22);
+    heading.set_max_width_chars(if discovery { 13 } else { 22 });
     heading.add_css_class("heading");
     content.append(&heading);
     if !subtitle.is_empty() {
         let subtitle = compact_label(subtitle, "music-catalog-subtitle");
+        if discovery {
+            subtitle.set_max_width_chars(13);
+        }
         subtitle.add_css_class("dim-label");
         content.append(&subtitle);
     }
-    button.set_child(Some(&content));
+    if discovery {
+        let clamp = adw::Clamp::builder()
+            .maximum_size(COVER_SIDE)
+            .tightening_threshold(COVER_SIDE)
+            .child(&content)
+            .build();
+        button.set_child(Some(&clamp));
+    } else {
+        button.set_child(Some(&content));
+    }
     button
 }
 
@@ -665,8 +686,8 @@ impl Controller {
             "monospace",
         );
         support.set_selectable(true);
-        details.set_child(Some(&support));
-        self.widgets.search_feedback.append(&details);
+        let diagnostics = crate::ui::disclosure::with_native_expander(&details, &support);
+        self.widgets.search_feedback.append(&diagnostics);
         self.widgets.search_feedback.set_visible(true);
     }
 
@@ -731,22 +752,31 @@ impl Controller {
         marker: Option<CatalogMarker>,
         removal: Option<playlist_management::RowRemoval>,
     ) -> gtk::ListBoxRow {
+        self.track_row_with_presence(list, track, context, marker, removal, false)
+    }
+
+    pub(super) fn track_row_with_presence(
+        self: &Rc<Self>,
+        list: &gtk::ListBox,
+        track: Track,
+        context: Rc<dyn Fn() -> Option<PlaybackContext>>,
+        marker: Option<CatalogMarker>,
+        removal: Option<playlist_management::RowRemoval>,
+        stored: bool,
+    ) -> gtk::ListBoxRow {
         song_list(list);
         let subtitle = track.artists.join(", ");
         let (row, body) = catalog_item(&track.title, &subtitle);
         // Keep the additional passive status column useful in compact rows.
         // The cover retains its original 12px separation from the metadata.
         body.set_spacing(6);
-        row.set_tooltip_text(Some(if track.available {
-            "Воспроизвести трек"
+        let label = if track.available {
+            format!("Воспроизвести: {}", track.title)
         } else {
-            "Трек недоступен по данным сервиса"
-        }));
-        row.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Воспроизвести: {}",
-            track.title
-        ))]);
-        row.set_activatable(track.available);
+            row.set_tooltip_text(Some("Трек недоступен по данным сервиса"));
+            format!("{} · Трек недоступен", track.title)
+        };
+        row.update_property(&[gtk::accessible::Property::Label(&label)]);
         let cover = cover_widget(self.artwork.as_ref(), track.cover.as_ref(), 48);
         cover.set_margin_end(6);
         body.prepend(&cover);
@@ -772,6 +802,9 @@ impl Controller {
         cache_column.append(&cache);
         body.append(&cache_column);
         self.register_cache_indicator(&track.id, &cache);
+        if stored {
+            cache_presence::present(&cache, crate::audio_cache::Presence::Stored);
+        }
         let duration = track
             .duration_ms
             .map_or_else(|| "—".into(), format_duration);
@@ -790,26 +823,11 @@ impl Controller {
             "Длительность неизвестна"
         }));
         body.append(&label);
-        let play = icon_button("karin-player-play-symbolic", "Воспроизвести трек");
-        play.set_widget_name("music-track-play");
-        play.set_sensitive(track.available);
-        let weak = Rc::downgrade(self);
-        let selected = context.clone();
-        let generation = self.model.borrow().generation;
-        play.connect_clicked(move |_| {
-            if let Some(this) = weak
-                .upgrade()
-                .filter(|this| this.model.borrow().generation == generation)
-                && let Some(context) = selected()
-            {
-                this.play_music_context(context);
-            }
-        });
-        play.add_css_class("flat");
-        body.append(&play);
-        let menu = self.track_menu_source(&track, context.clone(), false, removal);
-        body.append(&menu);
-        bind_context_menu(&row, &menu);
+        if !self.offline_session() {
+            let menu = self.track_menu_source(&track, context.clone(), false, removal);
+            body.append(&menu);
+            bind_context_menu(&row, &menu);
+        }
         let binding = CatalogRow {
             row: row.downgrade(),
             context: context.clone(),
@@ -888,6 +906,16 @@ impl Controller {
             self.navigation_history
                 .detail_origin_scroll
                 .set(self.music_scroll());
+            if origin == "discovery" {
+                let focus = self
+                    .window
+                    .upgrade()
+                    .and_then(|window| gtk::prelude::GtkWindowExt::focus(&window))
+                    .filter(|widget| widget.is_ancestor(&self.widgets.discovery.widget));
+                self.navigation_history
+                    .discovery_detail_focus
+                    .set(focus.as_ref());
+            }
         }
         if !self.refreshing_detail.get() {
             self.cancel_delivery();
@@ -905,6 +933,7 @@ impl Controller {
     }
 
     pub(super) fn detail_header(self: &Rc<Self>, title: &str, subtitle: &str) {
+        self.widgets.discovery.clear_detail();
         let restore_back_focus =
             self.widgets.detail.first_child().is_some_and(|child| {
                 child.widget_name() == "music-detail-back" && child.has_focus()
@@ -916,7 +945,8 @@ impl Controller {
             "queue" => "Назад к очереди",
             "home" => "На главную",
             "collection" => "Назад в мою коллекцию",
-            "playlists" => "Назад к плейлистам",
+            "playlists" | "offline-playlists" => "Назад к плейлистам",
+            "discovery" => "Назад к разделу «Что послушать»",
             _ => "Назад в библиотеку",
         };
         let back = icon_button("karin-chevron-left-symbolic", label);
@@ -972,10 +1002,29 @@ impl Controller {
                 self.widgets.search.grab_focus();
             }
             "collection" => {
-                self.collection_overview.open_playlists.grab_focus();
+                if !self.restore_saved_collection_focus() {
+                    self.collection_overview.open_playlists.grab_focus();
+                }
             }
             "playlists" => {
                 self.widgets.nav_playlists.grab_focus();
+            }
+            "offline-playlists" => {
+                if !self.restore_saved_collection_focus() {
+                    self.widgets.nav_playlists.grab_focus();
+                }
+            }
+            "discovery" => {
+                let restored = self
+                    .navigation_history
+                    .discovery_detail_focus
+                    .upgrade()
+                    .is_some_and(|widget| {
+                        widget.is_ancestor(&self.widgets.discovery.widget) && widget.grab_focus()
+                    });
+                if !restored {
+                    self.widgets.nav_discovery.grab_focus();
+                }
             }
             "queue" => {
                 if let Some(row) = self.widgets.queue_rows.first_child() {
@@ -1220,6 +1269,9 @@ impl Controller {
     }
 
     pub(super) fn open_album(self: &Rc<Self>, id: String) {
+        if self.offline_session() {
+            return;
+        }
         self.home_visit_album(&id);
         self.remember_detail();
         self.open_album_policy(id, false, 0);
@@ -1321,7 +1373,7 @@ impl Controller {
             &rows,
             &status,
         );
-        self.detail_primary(Some(self.feed_play_button(&feed)));
+        self.playlist_header_actions(self.feed_play_button(&feed), &playlist_for_management.id);
         self.append_playlist_management_action(&playlist_for_management);
         self.append_detail_wave(
             WaveSource::from_playlist(&playlist_for_management.id),
@@ -1332,6 +1384,9 @@ impl Controller {
     }
 
     pub(super) fn open_artist(self: &Rc<Self>, artist: Artist, page: u32) {
+        if self.offline_session() {
+            return;
+        }
         self.remember_detail();
         self.open_artist_policy(artist, page, false);
     }

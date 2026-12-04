@@ -89,6 +89,16 @@ impl Controller {
         if closed {
             return;
         }
+        if self.offline_session() {
+            self.widgets
+                .status
+                .set_title("Для открытия ссылки подключитесь к интернету.");
+            self.widgets
+                .status
+                .set_subtitle("В офлайн-режиме доступна «Моя коллекция».");
+            self.render_controls();
+            return;
+        }
         if !ready {
             self.pending_catalog_link.set(Some(link));
             if self.pending_catalog_notice.borrow().is_none() {

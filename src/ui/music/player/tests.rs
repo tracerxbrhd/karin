@@ -28,6 +28,8 @@ struct Counts {
     lookups: usize,
     offers: [usize; 4],
     descriptors: [usize; 4],
+    quality_offers: bool,
+    quality_descriptors: Vec<(usize, u32)>,
     media: [usize; 4],
     range_requests: usize,
     cache_reads: [usize; 4],
@@ -49,6 +51,9 @@ struct Counts {
     wave_initial: Option<Vec<u64>>,
     wave_next: Option<Vec<u64>>,
     wave_unavailable: Vec<u64>,
+    favorite_tracks: Vec<u64>,
+    likes_foreign_playlist: bool,
+    offline_cache_tracks: Vec<usize>,
     disliked_tracks: Vec<u64>,
     reaction_posts: usize,
 }
@@ -187,6 +192,8 @@ fn serve(
             | "/users/1234/dislikes/tracks"
             | "/users/1234/playlists/list"
             | "/users/1234/likes/playlists"
+            | "/users/1234/playlists/98"
+            | "/users/9012/playlists/98"
     ) || url.path().starts_with("/users/1234/dislikes/tracks/")
         || url.path().starts_with("/tracks/")
         || url.path().starts_with("/rotor/");
@@ -353,7 +360,11 @@ fn serve(
                 .map(|id| json!({"id": id}))
                 .collect::<Vec<_>>()
         } else {
-            Vec::new()
+            state
+                .favorite_tracks
+                .iter()
+                .map(|id| json!({"id": id}))
+                .collect::<Vec<_>>()
         };
         json_response(
             &mut stream,
@@ -364,7 +375,32 @@ fn serve(
         "/users/1234/playlists/list" | "/users/1234/likes/playlists"
     ) {
         assert_eq!(first[0], "GET");
-        json_response(&mut stream, json!({"result":[]}));
+        let likes_foreign_playlist =
+            url.path().contains("/likes/") && counts.lock().unwrap().likes_foreign_playlist;
+        let playlists = if likes_foreign_playlist {
+            vec![json!({"playlist":{"owner":{"uid":9012},"kind":98,
+                "title":"Synthetic save playlist","trackCount":2}})]
+        } else {
+            Vec::new()
+        };
+        json_response(&mut stream, json!({"result":playlists}));
+    } else if matches!(
+        url.path(),
+        "/users/1234/playlists/98" | "/users/9012/playlists/98"
+    ) {
+        assert_eq!(first[0], "GET");
+        assert!(matches!(
+            url.query(),
+            Some("richTracks=false" | "richTracks=true")
+        ));
+        let owner = url.path().split('/').nth(2).unwrap();
+        json_response(
+            &mut stream,
+            json!({"result":{
+                "owner":{"uid":owner}, "kind":98, "revision":1, "title":"Synthetic save playlist",
+                "trackCount":2, "tracks":[{"id":42},{"id":42}]
+            }}),
+        );
     } else if matches!(
         url.path(),
         "/users/1234/dislikes/tracks/add-multiple" | "/users/1234/dislikes/tracks/remove"
@@ -424,10 +460,14 @@ fn serve(
     } else if url.path().starts_with("/tracks/") && url.path().ends_with("/download-info") {
         let track: usize = url.path().split('/').nth(2).unwrap().parse().unwrap();
         assert!((42..=45).contains(&track));
-        let rejected = {
+        let (rejected, quality_offers, scoped_object) = {
             let mut counts = counts.lock().unwrap();
             counts.offers[track - 42] += 1;
-            counts.reject_delivery_track == Some(track)
+            (
+                counts.reject_delivery_track == Some(track),
+                counts.quality_offers,
+                !counts.offline_cache_tracks.is_empty(),
+            )
         };
         if rejected {
             let _ = write!(
@@ -436,17 +476,44 @@ fn serve(
             );
             return;
         }
-        json_response(
-            &mut stream,
-            json!({"result":[{"codec":"mp3","bitrateInKbps":192,"preview":false,"direct":false,
-            "downloadInfoUrl":format!("{origin}download-info/{track}")}]}),
-        );
-    } else if let Some(track) = url.path().strip_prefix("/download-info/") {
+        let bitrates = match (quality_offers, track) {
+            (true, 44) => &[192, 320][..],
+            (true, _) => &[128, 192, 320][..],
+            (false, _) => &[192][..],
+        };
+        let descriptor_path = if scoped_object {
+            "download-info/cache"
+        } else {
+            "download-info"
+        };
+        let offers = bitrates
+            .iter()
+            .map(|&bitrate| {
+                let object = if quality_offers {
+                    format!("{track}-{bitrate}")
+                } else {
+                    track.to_string()
+                };
+                json!({"codec":"mp3","bitrateInKbps":bitrate,"preview":false,"direct":false,
+                "downloadInfoUrl":format!("{origin}{descriptor_path}/{object}")})
+            })
+            .collect::<Vec<_>>();
+        json_response(&mut stream, json!({"result":offers}));
+    } else if let Some(object) = url.path().strip_prefix("/download-info/") {
+        let object = object.strip_prefix("cache/").unwrap_or(object);
+        let (track, bitrate) = object
+            .split_once('-')
+            .map_or((object, None), |(track, bitrate)| {
+                (track, Some(bitrate.parse::<u32>().unwrap()))
+            });
         let track: usize = track.parse().unwrap();
         assert!((42..=45).contains(&track));
         {
             let mut state = counts.lock().unwrap();
             state.descriptors[track - 42] += 1;
+            if let Some(bitrate) = bitrate {
+                state.quality_descriptors.push((track, bitrate));
+            }
             if track == 45 {
                 state.slow_started = true;
             }
@@ -488,7 +555,7 @@ fn serve(
         // souphttpsrc does not send this header, so count the two real clients
         // independently without changing the production playback request.
         let cache_copy = first[0] == "GET" && header("cache-control") == Some("no-cache");
-        let hold_cache = {
+        let (hold_cache, cache_policy) = {
             let mut state = counts.lock().unwrap();
             state.media[track - 42] += 1;
             if range.is_some() {
@@ -502,7 +569,15 @@ fn serve(
                 );
                 state.cache_reads[track - 42] += 1;
             }
-            cache_copy && state.hold_cache_track == Some(track)
+            let cache_policy = if state.offline_cache_tracks.contains(&track) {
+                "private, max-age=3600"
+            } else {
+                "private, max-age=0, must-revalidate"
+            };
+            (
+                cache_copy && state.hold_cache_track == Some(track),
+                cache_policy,
+            )
         };
         if reject_media.load(Ordering::Acquire) {
             let body = "synthetic-http-private-body synthetic-response-secret";
@@ -524,7 +599,7 @@ fn serve(
         };
         let _ = write!(
             stream,
-            "HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nCache-Control: private, max-age=0, must-revalidate\r\nETag: \"original-native-player-mp3-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nCache-Control: {cache_policy}\r\nETag: \"original-native-player-mp3-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n",
             end - start + 1
         );
         if range.is_some() {
@@ -890,6 +965,7 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     gtk::init().unwrap();
     adw::init().unwrap();
     let fixture = Fixture::new();
+    fixture.counts.lock().unwrap().quality_offers = true;
     let (_app, ui) = player_window(&fixture);
     let pane = &ui.music;
     let this = &pane.controller;
@@ -910,6 +986,22 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     );
     native_click(&ui.window, &this.widgets.search_rows.first_child().unwrap());
     wait_playing(this, 0);
+    let format = crate::ui::music::design_tests::named_widget(
+        &this.track_pane.widget,
+        "music-track-pane-format",
+    )
+    .downcast::<gtk::Label>()
+    .unwrap();
+    native_click(&ui.window, &this.widgets.current_info);
+    pump_until(|| format.is_mapped() && format.text() == "MP3 · 320 кбит/с");
+    let inspected = this.model.borrow().queue.current().unwrap().clone();
+    this.select_track_info(inspected, None, false);
+    assert!(
+        !format.is_visible(),
+        "an explicit selection has no playing occurrence binding"
+    );
+    native_click(&ui.window, &this.widgets.current_info);
+    pump_until(|| format.is_mapped() && format.text() == "MP3 · 320 кбит/с");
     assert_eq!(
         fixture.counts.lock().unwrap().lookups,
         1,
@@ -983,6 +1075,8 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
         this.music_snapshot()
             .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
     });
+    assert!(format.is_visible());
+    assert_eq!(format.text(), "MP3 · 320 кбит/с");
     pump_until(|| this.widgets.progress.is_sensitive());
     change_range(&this.widgets.volume, 0.23);
     pump_until(|| {
@@ -1010,6 +1104,7 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     let offers = fixture.offers(0);
     this.widgets.stop.emit_clicked();
     assert!(this.player.borrow().controller.is_none());
+    assert!(!format.is_visible());
     pump_until(|| !old.snapshot().worker_running);
     assert!(!this.widgets.progress.is_sensitive());
     this.widgets.play.emit_clicked();
@@ -1020,8 +1115,30 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
         "Stop/restart must resolve a fresh source"
     );
 
+    let currently_playing = this.music_snapshot().unwrap();
+    let mut preferences = this.persistence.borrow().values.clone();
+    preferences.audio_quality = AudioQuality::Economy;
+    this.preferences_changed(preferences);
+    assert_eq!(
+        this.persistence.borrow().values.audio_quality,
+        AudioQuality::Economy
+    );
+    assert_eq!(
+        this.music_snapshot().unwrap().source_revision,
+        currently_playing.source_revision
+    );
+    assert_eq!(this.player.borrow().source_quality, AudioQuality::High);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+
     this.widgets.next.emit_clicked();
     wait_playing(this, 1);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(43, 128))
+    );
     this.widgets.previous.emit_clicked();
     wait_playing(this, 0);
     this.widgets.next.emit_clicked();
@@ -1029,6 +1146,11 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     pump_until(|| this.widgets.progress.is_sensitive());
     change_range(&this.widgets.progress, 3.8);
     wait_playing(this, 2);
+    pump_until(|| format.is_visible() && format.text() == "MP3 · 192 кбит/с");
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(44, 192))
+    );
     let settled = Instant::now() + Duration::from_millis(180);
     pump_until(|| Instant::now() >= settled);
     assert_eq!(fixture.offers(2), 1, "EOS must advance exactly once");
@@ -1099,6 +1221,208 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     );
     native_granted_audio_cache_fill_reuse_and_retirement();
     native_local_first_cached_handoff_retries_online_once();
+    native_explicit_playlist_save_keeps_foreground_admission();
+    native_bulk_downloads_favorite_pages_and_rechecks_liked_playlist();
+}
+
+fn native_explicit_playlist_save_keeps_foreground_admission() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, Presence, ResourceKey,
+        test_support::SyntheticAuthority,
+    };
+
+    let fixture = Fixture::new();
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    let directory = std::env::temp_dir().join(format!(
+        "karin-explicit-cache-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let directory = GeneratedDirectory(directory);
+    let service = this.service.as_ref().unwrap();
+    let token = this.model.borrow().token.as_ref().unwrap().clone();
+    let scope = service.cache_scope(&token).unwrap();
+    let permission = Arc::new(SyntheticAuthority::default());
+    let saved = ResourceKey::track("42").unwrap();
+    let playing = ResourceKey::track("43").unwrap();
+    permission.allow(&scope, &saved);
+    permission.allow(&scope, &playing);
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(permission)),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    this.persistence
+        .borrow_mut()
+        .values
+        .auto_audio_cache
+        .set(crate::settings::AutoCacheSource::Collection, false);
+    let lease = cache.lease().unwrap();
+    let foreground = cache.begin_online_check(&lease, playing).unwrap();
+
+    let playlist = |owner: &str| Playlist {
+        id: crate::music::PlaylistId {
+            owner: owner.into(),
+            kind: "98".into(),
+        },
+        title: "Synthetic save playlist".into(),
+        track_count: 2,
+        cover: None,
+    };
+    let detail = &this.widgets.detail;
+    this.open_playlist(playlist("9012"), 0);
+    pump_until(|| contains_text(detail.upcast_ref(), "Synthetic remote player track"));
+    assert!(!contains_text(detail.upcast_ref(), "Скачать всё"));
+
+    this.open_playlist(playlist("1234"), 0);
+    let button = crate::ui::music::design_tests::named_widget(detail, "music-playlist-cache")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    pump_until(|| button.is_mapped());
+    assert!(contains_text(button.upcast_ref(), "Скачать всё"));
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [0; 4]);
+    fixture.hold_descriptor();
+    fixture.counts.lock().unwrap().hold_cache_track = Some(42);
+    native_click(&ui.window, &button);
+    pump_until(|| fixture.counts.lock().unwrap().cache_hold_started);
+    assert_eq!(
+        cache.presence(&lease, &[saved]).unwrap(),
+        [Presence::Downloading]
+    );
+    // Explicit transfer has begun, but a pending foreground admission can still commit.
+    cache.observe_verified_online(&lease, foreground).unwrap();
+    let active = cache.begin(&lease, playing).unwrap();
+    ui.show_page("music-home");
+    pump_until(|| !button.is_mapped());
+    fixture.release_descriptor();
+    this.open_playlist(playlist("1234"), 0);
+    pump_until(|| {
+        contains_text(
+            detail.upcast_ref(),
+            "Треков в кеше: 1. Доступно без сети: 0.",
+        )
+    });
+    cache.check_request(&active).unwrap();
+    let tracks = cache.stored_track_metadata(&lease).unwrap().tracks;
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "42");
+    assert_eq!(tracks[0].title, "Synthetic remote player track");
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 0, 0, 0]);
+    assert!(this.music_snapshot().is_none());
+    ui.window.close();
+}
+
+fn native_bulk_downloads_favorite_pages_and_rechecks_liked_playlist() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, PrivateHttpCachePolicy, ResourceKey,
+    };
+
+    let fixture = Fixture::new();
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    let scope = this
+        .service
+        .as_ref()
+        .unwrap()
+        .cache_scope(this.model.borrow().token.as_ref().unwrap())
+        .unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "karin-favorites-cache-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let directory = GeneratedDirectory(directory);
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    {
+        let mut state = fixture.counts.lock().unwrap();
+        state.favorite_tracks = [vec![42; 50], vec![43]].concat();
+        state.offline_cache_tracks = vec![43];
+    }
+
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-library", None).unwrap();
+    let hero = &this.widgets.library_hero;
+    pump_until(|| contains_text(hero.upcast_ref(), "Скачать всё") && hero.is_mapped());
+    let download = crate::ui::music::design_tests::named_widget(hero, "music-liked-cache")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    native_click(&ui.window, &download);
+    pump_until(|| {
+        contains_text(
+            hero.upcast_ref(),
+            "Проверено позиций: 51. Треков в кеше: 2. Доступно без сети: 1.",
+        )
+    });
+    assert!(cache.offline_playable(&lease, ResourceKey::track("43").unwrap()));
+    assert!(!cache.offline_playable(&lease, ResourceKey::track("42").unwrap()));
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 1, 0, 0]);
+
+    let playlist = Playlist {
+        id: crate::music::PlaylistId {
+            owner: "9012".into(),
+            kind: "98".into(),
+        },
+        title: "Synthetic save playlist".into(),
+        track_count: 2,
+        cover: None,
+    };
+    // The local page is deliberately stale. The download must recheck the
+    // foreign playlist's membership against the signed-in account.
+    this.model.borrow_mut().liked_playlists = Some(Ok(Page {
+        items: vec![playlist.clone()],
+        has_more: false,
+    }));
+    this.open_playlist(playlist, 0);
+    let detail = &this.widgets.detail;
+    let download = crate::ui::music::design_tests::named_widget(detail, "music-playlist-cache")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    pump_until(|| download.is_mapped());
+    assert!(!contains_text(detail.upcast_ref(), "Управление плейлистом"));
+    native_click(&ui.window, &download);
+    pump_until(|| contains_text(detail.upcast_ref(), "Добавьте плейлист в «Мою коллекцию»"));
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 1, 0, 0]);
+    {
+        let mut state = fixture.counts.lock().unwrap();
+        state.likes_foreign_playlist = true;
+        state.offline_cache_tracks.push(42);
+    }
+    native_click(&ui.window, &download);
+    pump_until(|| {
+        contains_text(
+            detail.upcast_ref(),
+            "Проверено позиций: 2. Треков в кеше: 1. Доступно без сети: 1.",
+        )
+    });
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [2, 1, 0, 0]);
+    assert!(cache.offline_playable(&lease, ResourceKey::track("42").unwrap()));
+    assert!(this.music_snapshot().is_none());
+    ui.window.close();
 }
 
 // Exercise the actual UI retry after the cache-selection handoff. The bounded
@@ -1299,7 +1623,7 @@ fn native_granted_audio_cache_fill_reuse_and_retirement() {
     this.model.borrow_mut().queue.replace_context(
         PlaybackContext::new(
             crate::queue::ContextKind::Playlist,
-            Some("synthetic-cache-playlist".into()),
+            Some("1234:77".into()),
             vec![track("42"), track("43"), track("44")],
             0,
             false,
@@ -1429,7 +1753,7 @@ fn native_granted_audio_cache_fill_reuse_and_retirement() {
     this.play_music_context(
         PlaybackContext::new(
             crate::queue::ContextKind::Playlist,
-            Some("synthetic-cache-playlist".into()),
+            Some("1234:77".into()),
             vec![track("42"), track("43"), track("44")],
             0,
             false,
@@ -1762,19 +2086,17 @@ fn native_music_playback_context_occurrences_and_shared_transport() {
         assert_eq!(button.halign(), gtk::Align::Fill);
         assert!(button.hexpands());
         let info = button.compute_bounds(&ui.window).unwrap();
-        let reactions = this
-            .widgets
-            .current_like_slot
-            .compute_bounds(&ui.window)
-            .unwrap();
         let wing = metadata.compute_bounds(&ui.window).unwrap();
         assert!(
-            (info.width() + reactions.width() + metadata.spacing() as f32 - wing.width()).abs()
-                <= 1.0,
-            "the Now Playing and reaction hit boxes must fill the metadata allocation: {info:?}, {reactions:?}, {wing:?}"
+            (info.width() - wing.width()).abs() <= 1.0,
+            "the Now Playing hit box must fill the metadata allocation: {info:?}, {wing:?}"
         );
         for control in [
-            this.widgets.current_like_slot.upcast_ref::<gtk::Widget>(),
+            this.widgets
+                .footer_reactions
+                .like
+                .upcast_ref::<gtk::Widget>(),
+            this.widgets.footer_reactions.dislike.upcast_ref(),
             this.widgets.current_info.upcast_ref(),
             this.widgets.play.upcast_ref(),
             this.widgets.previous.upcast_ref(),
@@ -3018,7 +3340,7 @@ fn native_music_context_mpris_shared_player_and_cleanup() {
     assert_eq!(view.title.as_deref(), Some("Synthetic remote player track"));
     assert_eq!(view.artist.as_deref(), Some("Synthetic artist"));
     assert_eq!(view.duration.map(|duration| duration.as_secs()), Some(4));
-    assert!(!view.playing && !view.can_previous && view.can_next);
+    assert!(!view.playing() && !view.can_previous && view.can_next);
 
     // Exercise the real mounted pane while a real HTTP/MP3 worker is paused.
     // Changing presentation cannot resolve again or replace/restart its source.
@@ -3285,7 +3607,7 @@ fn native_music_context_mpris_shared_player_and_cleanup() {
     pump_until(|| seeks.borrow().contains(&500_000));
     mini.command(MiniCommand::PlayPause);
     pump_until(|| original.snapshot().state == PlaybackState::Playing);
-    assert!(mini.snapshot().unwrap().playing);
+    assert!(mini.snapshot().unwrap().playing());
     mini.command(MiniCommand::PlayPause);
     pump_until(|| original.snapshot().state == PlaybackState::Paused);
 
@@ -4305,8 +4627,7 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
     // duplicate provider ID still belongs to occurrence2 and its original
     // batch; no recommendation-only dislike/radio event is introduced.
     let dislike = {
-        let slot = this.widgets.current_like_slot.first_child().unwrap();
-        let button = slot.first_child().unwrap().next_sibling().unwrap();
+        let button = this.widgets.footer_reactions.dislike.first_child().unwrap();
         assert_eq!(button.widget_name(), "music-current-dislike");
         button.downcast::<gtk::Button>().unwrap()
     };
@@ -4591,17 +4912,16 @@ fn native_wave_shared_player_feedback_batches_and_cleanup() {
             "retired Wave rows cannot offer playback"
         );
         let mut child = row.child().unwrap().first_child();
-        let mut play_checked = false;
+        let mut checked_menu = false;
         while let Some(widget) = child {
             child = widget.next_sibling();
-            if widget.widget_name() == "music-queue-play" {
-                assert!(!widget.is_sensitive());
-                play_checked = true;
-            } else if widget.widget_name() == "music-queue-more" {
+            assert_ne!(widget.widget_name(), "music-queue-play");
+            if widget.widget_name() == "music-queue-more" {
                 assert!(widget.is_sensitive(), "Details/remove remain available");
+                checked_menu = true;
             }
         }
-        assert!(play_checked);
+        assert!(checked_menu);
     }
 
     assert!(!modes_this.widgets.previous.is_sensitive());

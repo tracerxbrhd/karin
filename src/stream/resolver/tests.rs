@@ -109,6 +109,91 @@ fn selected_variant_distinguishes_gain_quality_and_known_from_unknown() {
 }
 
 #[test]
+fn audio_quality_selects_only_safe_full_mp3_and_uses_a_bounded_fallback() {
+    let resolver = StreamResolver::new().unwrap();
+    let offer = |codec, bitrate, url, preview| {
+        json!({
+            "codec": codec,
+            "bitrateInKbps": bitrate,
+            "preview": preview,
+            "downloadInfoUrl": url,
+        })
+    };
+    let unknown = offer(
+        "mp3",
+        None,
+        "https://storage.mds.yandex.net/download-info/unknown",
+        false,
+    );
+    let preferred = [
+        offer(
+            "mp3",
+            Some(320),
+            "https://storage.mds.yandex.net/download-info/high",
+            false,
+        ),
+        unknown.clone(),
+        offer(
+            "mp3",
+            Some(128),
+            "https://storage.mds.yandex.net/download-info/low",
+            false,
+        ),
+        offer(
+            "mp3",
+            Some(192),
+            "https://storage.mds.yandex.net/download-info/standard",
+            false,
+        ),
+        offer(
+            "mp3",
+            Some(128),
+            "https://storage.mds.yandex.net/download-info/preview",
+            true,
+        ),
+        offer(
+            "mp3",
+            Some(128),
+            "https://invalid.example/download-info/mismatch",
+            false,
+        ),
+        offer(
+            "aac",
+            Some(128),
+            "https://storage.mds.yandex.net/download-info/aac",
+            false,
+        ),
+    ];
+    let choose = |quality, offers: &[serde_json::Value]| {
+        let body = json!({"result": offers}).to_string();
+        resolver
+            .clone()
+            .with_audio_quality(quality)
+            .select_mp3_details(options(&body))
+            .unwrap()
+            .1
+    };
+    assert_eq!(choose(AudioQuality::Economy, &preferred[..]), 128);
+    assert_eq!(choose(AudioQuality::Standard, &preferred[..]), 192);
+    assert_eq!(choose(AudioQuality::High, &preferred[..]), 320);
+    assert_eq!(
+        choose(
+            AudioQuality::Economy,
+            &[preferred[3].clone(), preferred[0].clone()]
+        ),
+        192
+    );
+    assert_eq!(
+        choose(
+            AudioQuality::Standard,
+            &[preferred[2].clone(), preferred[0].clone()]
+        ),
+        128
+    );
+    assert_eq!(choose(AudioQuality::Standard, &[unknown]), 0);
+}
+
+#[test]
 fn application_identity_requires_a_known_quality_and_bounded_logical_object() {
     let token = token();
     let service = validated_service(&token);

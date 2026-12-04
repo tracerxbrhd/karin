@@ -10,7 +10,10 @@ use super::*;
 use crate::{
     playback::PlaybackSourceKind,
     queue::RepeatMode,
-    settings::{Appearance, UiStyle},
+    settings::{
+        AccentColor, AccentMode, Appearance, InterfaceDensity, NowPlayingBackground,
+        Personalization, UiStyle,
+    },
 };
 use ring::digest::{SHA256, digest};
 use std::{
@@ -25,6 +28,16 @@ const SELECTOR: &str = "ui::music::persistence::tests::v07_acceptance::native_v0
 const TITLE: &str = "Karin v0.7 application acceptance";
 const PHASE_ENV: &str = "KARIN_V07_PHASE";
 const INPUT_ENV: &str = "KARIN_V07_INPUT";
+
+fn saved_appearance() -> Personalization {
+    Personalization {
+        accent_mode: AccentMode::Custom,
+        custom_accent: AccentColor::new(164, 64, 188),
+        interface_density: InterfaceDensity::Compact,
+        now_playing_background: NowPlayingBackground::Glow,
+        ..Personalization::default()
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Input {
@@ -621,6 +634,9 @@ fn child(input: &Input, phase: &str) {
                     let mut values = this.persistence.borrow().values.clone();
                     values.appearance = appearance;
                     values.ui_style = UiStyle::System;
+                    if appearance == Appearance::Dark {
+                        values.personalization = saved_appearance();
+                    }
                     this.preferences_changed(values);
                     pump_until(|| settled(this));
                     assert_eq!(QueueState::capture(this), expected);
@@ -713,6 +729,11 @@ fn child(input: &Input, phase: &str) {
                 });
                 assert_eq!(values.appearance, Appearance::Dark);
                 assert_eq!(values.ui_style, UiStyle::System);
+                assert_eq!(values.personalization, saved_appearance());
+                assert_eq!(
+                    this.persistence.borrow().values.personalization,
+                    saved_appearance()
+                );
                 assert!(ui.window.has_css_class("karin-style-system"));
                 assert_eq!(
                     adw::StyleManager::default().color_scheme(),

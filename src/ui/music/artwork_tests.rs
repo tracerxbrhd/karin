@@ -1138,3 +1138,160 @@ fn native_visible_cover_retries_after_worker_queue_saturation_without_remap() {
     window.close();
     settle();
 }
+
+#[test]
+#[ignore = "private Xvfb and D-Bus, real HTTP artwork and generated MP3 fixture"]
+fn native_artwork_personalization_reuses_decoded_current_cover() {
+    use crate::settings::{AccentColor, AccentMode, NowPlayingBackground};
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let _window_manager = WindowManager::start();
+    let fixture = Fixture::new();
+    let service = MusicService::for_test(&fixture.origin);
+    let token = AccessToken::for_test(TOKEN, Duration::from_secs(300));
+    service.account(&token).unwrap();
+    let liked = service.liked_tracks(&token, 0).unwrap();
+    let coral = liked.items[0].clone();
+    let mut blue = coral.clone();
+    blue.id = "46".into();
+    blue.title = "Synthetic indigo track".into();
+    blue.cover = CoverArt::parse(ALBUM_COVER);
+    let mut no_cover = coral.clone();
+    no_cover.id = "47".into();
+    no_cover.title = "Synthetic track without cover".into();
+    no_cover.cover = None;
+    let context = PlaybackContext::new(
+        ContextKind::LikedTracks,
+        None,
+        vec![coral, blue, no_cover],
+        0,
+        false,
+    )
+    .unwrap();
+
+    let app = adw::Application::builder()
+        .application_id("io.github.tracerxbrhd.Karin.NativePaletteFixture")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let ui = super::super::build_with_music_pane(
+        &app,
+        crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),
+        |app, window| {
+            MusicPane::with_provider(
+                app,
+                window,
+                Some(service),
+                Arc::new(OfflineProvider),
+                launch_system_browser,
+            )
+        },
+    );
+    let this = &ui.music.controller;
+    this.artwork
+        .as_ref()
+        .unwrap()
+        .set_test_origin(&fixture.origin)
+        .unwrap();
+    {
+        let mut model = this.model.borrow_mut();
+        model.token = Some(token);
+        model.account_valid = true;
+        model.liked = Some(Ok(liked));
+    }
+    this.set_fixture_resolver(crate::stream::StreamResolver::for_test(
+        &fixture.origin,
+        &fixture.origin,
+        &fixture.origin,
+    ));
+    this.render_controls();
+    ui.window.set_title(Some("Karin synthetic HTTP fixture"));
+    ui.window.set_default_size(1440, 900);
+    ui.window.present();
+    this.play_music_context(context);
+    let snapshot = || this.music_snapshot().unwrap();
+    pump(|| {
+        this.persistence.borrow().ready
+            && this
+                .music_snapshot()
+                .is_some_and(|playback| playback.state == crate::playback::PlaybackState::Playing)
+            && this.mini_snapshot().and_then(|mini| mini.cover).is_some()
+            && !rendered_covers(&this.widgets.current_art).is_empty()
+            && !rendered_covers(&this.widgets.home_player.open).is_empty()
+            && (!this.info_is_open() || !rendered_covers(&this.track_pane.widget).is_empty())
+            && ui.verify_layout().is_ok()
+    });
+
+    let playback = snapshot();
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    let mut input = this.persistence.borrow().values.clone();
+    let system = input.clone();
+    let request_count = fixture.count();
+    input.personalization.accent_mode = AccentMode::Adaptive;
+    this.preferences_changed(input.clone());
+    pump(|| {
+        this.current_artwork_palette()
+            .and_then(|palette| palette.accent())
+            .is_some()
+    });
+    let coral_palette = this.current_artwork_palette().unwrap();
+    assert_eq!(snapshot().generation, playback.generation);
+    assert_eq!(snapshot().state, crate::playback::PlaybackState::Playing);
+    assert_eq!(snapshot().volume, playback.volume);
+    assert_eq!(
+        this.model.borrow().queue.current_occurrence_id().cloned(),
+        occurrence
+    );
+    assert_eq!(
+        fixture.count(),
+        request_count,
+        "palette reuses decoded artwork"
+    );
+    this.pause_music();
+    pump(|| snapshot().state == crate::playback::PlaybackState::Paused);
+    capture_native("personalization-adaptive-coral");
+
+    this.skip_music(true, false);
+    pump(|| {
+        this.current_artwork_palette()
+            .is_some_and(|palette| palette != coral_palette)
+            && this
+                .mini_snapshot()
+                .is_some_and(|mini| mini.title.as_deref() == Some("Synthetic indigo track"))
+    });
+    let blue_palette = this.current_artwork_palette().unwrap();
+    assert_ne!(blue_palette.accent(), coral_palette.accent());
+    capture_native("personalization-adaptive-indigo");
+
+    input.personalization.accent_mode = AccentMode::Custom;
+    input.personalization.custom_accent = AccentColor::new(0x8c, 0x3d, 0xb6);
+    this.preferences_changed(input.clone());
+    capture_native("personalization-custom-plum");
+
+    // A system accent and a decorative background are independently usable.
+    // The already decoded blue cover remains the backing artwork.
+    input.personalization.accent_mode = AccentMode::System;
+    input.personalization.now_playing_background = NowPlayingBackground::Gradient;
+    this.preferences_changed(input.clone());
+    this.open_now_playing();
+    pump(|| this.now_playing.is_active() && this.current_artwork_palette() == Some(blue_palette));
+    capture_native("personalization-system-accent-adaptive-background");
+    assert!(this.close_now_playing(false));
+
+    input.personalization.accent_mode = AccentMode::Adaptive;
+    this.preferences_changed(input);
+    this.skip_music(true, false);
+    pump(|| {
+        this.current_artwork_palette().is_none()
+            && this
+                .mini_snapshot()
+                .is_some_and(|mini| mini.title.as_deref() == Some("Synthetic track without cover"))
+    });
+    this.preferences_changed(system);
+    this.logout();
+    assert!(this.current_artwork_palette().is_none());
+    let cleanup = ui.close_for_smoke();
+    pump(|| cleanup(false));
+    assert!(cleanup(true));
+}

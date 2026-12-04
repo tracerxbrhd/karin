@@ -8,12 +8,15 @@ use std::{
 };
 
 use super::*;
+use crate::audio_cache::{AudioCache, Lease as AudioLease, bridge::OnlineCachePolicy};
+use crate::settings::AudioQuality;
 use crate::{
     playback::{
-        PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackState,
+        PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackSource,
+        PlaybackState,
     },
     queue::{OccurrenceId, PlaybackContext},
-    stream::{DeliveryCancellation, DeliveryReport, StreamResolver},
+    stream::{DeliveryCancellation, DeliveryCategory, DeliveryReport, StreamResolver},
 };
 
 mod source_renewal;
@@ -91,6 +94,7 @@ struct Intent {
 
 #[derive(Clone, Copy)]
 enum Failure {
+    Offline,
     Delivery(DeliveryReport),
     Engine(PlaybackError),
 }
@@ -101,6 +105,8 @@ pub(super) struct MusicPlayback {
     serial: u64,
     track: Option<String>,
     source_occurrence: Option<OccurrenceId>,
+    source_quality: AudioQuality,
+    source_requested_offline: bool,
     resolving: bool,
     requested: bool,
     cancellation: Option<DeliveryCancellation>,
@@ -125,7 +131,7 @@ pub(super) struct MusicPlayback {
     cache_fill_pending: VecDeque<crate::audio_cache::bridge::Fill>,
     // Prepared without a Play intent: never start a background download yet.
     cache_fill_prepared: Option<crate::audio_cache::bridge::Fill>,
-    fixture_resolver: Option<StreamResolver>,
+    pub(super) fixture_resolver: Option<StreamResolver>,
     renewal: Option<source_renewal::Renewal>,
     renewal_serial: u64,
 }
@@ -138,6 +144,8 @@ impl Default for MusicPlayback {
             serial: 0,
             track: None,
             source_occurrence: None,
+            source_quality: AudioQuality::default(),
+            source_requested_offline: false,
             resolving: false,
             requested: false,
             cancellation: None,
@@ -247,6 +255,7 @@ impl Controller {
     }
 
     pub(super) fn play_music_context(self: &Rc<Self>, context: PlaybackContext) {
+        self.retain_expired_local_account();
         if context.source_kind() == crate::queue::ContextKind::Wave {
             self.widgets
                 .status
@@ -264,7 +273,7 @@ impl Controller {
             if model.closed || !model.account_valid {
                 return;
             }
-            if model.token.as_ref().is_none_or(AccessToken::is_expired) {
+            if !token_allows_playback(&model) {
                 drop(model);
                 self.show_error(MusicError::Unauthenticated);
                 return;
@@ -533,6 +542,7 @@ impl Controller {
     }
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
+        self.retain_expired_local_account();
         if !self.wave_current_allowed() {
             self.widgets.status.set_title(
                 "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
@@ -545,7 +555,7 @@ impl Controller {
             if model.closed || !model.account_valid {
                 return;
             }
-            if model.token.as_ref().is_none_or(AccessToken::is_expired) {
+            if !token_allows_playback(&model) {
                 drop(model);
                 self.show_error(MusicError::Unauthenticated);
                 return;
@@ -566,6 +576,7 @@ impl Controller {
                 model.queue.current_occurrence_id().cloned(),
             )
         };
+        let quality = self.persistence.borrow().values.audio_quality;
         self.allow_playback_continuation();
         self.stop_music_engine();
         self.widgets.status.set_title("Получаем источник аудио…");
@@ -575,6 +586,7 @@ impl Controller {
             player.serial = player.serial.wrapping_add(1);
             player.track = Some(track.clone());
             player.source_occurrence = occurrence;
+            player.source_quality = quality;
             player.play_intent = autoplay;
             player.requested_position = position;
             player.pending = Some(Intent {
@@ -594,7 +606,7 @@ impl Controller {
     }
 
     fn begin_music_resolution(self: &Rc<Self>) {
-        let (intent, cancellation, retired) = {
+        let (intent, cancellation, retired, quality) = {
             let mut player = self.player.borrow_mut();
             if player.resolving {
                 return;
@@ -605,13 +617,15 @@ impl Controller {
             let cancellation = DeliveryCancellation::new();
             player.cancellation = Some(cancellation.clone());
             player.resolving = true;
-            (intent, cancellation, player.retired.clone())
+            (
+                intent,
+                cancellation,
+                player.retired.clone(),
+                player.source_quality,
+            )
         };
-        let (Some(app), Some(service), Some(token)) = (
-            self.app.upgrade(),
-            self.service.clone(),
-            self.model.borrow().token.clone(),
-        ) else {
+        let (Some(app), Some(token)) = (self.app.upgrade(), self.model.borrow().token.clone())
+        else {
             let mut player = self.player.borrow_mut();
             player.resolving = false;
             player.requested = false;
@@ -620,14 +634,13 @@ impl Controller {
             self.render_music_player();
             return;
         };
+        let offline = self.offline_session();
+        let service = self.service.clone();
         let fixture_resolver = self.player.borrow().fixture_resolver.clone();
-        // A failed local-first source gets one lazy online replacement. It
-        // must not select the same cached candidate again or start another
-        // background copy of it, and it must not resolve a CDN URL on GTK.
-        let cache_binding = if intent.force_online {
-            None
+        let (cache_binding, cache_policy) = if offline {
+            (self.audio_cache_binding(), OnlineCachePolicy::NetworkOnly)
         } else {
-            self.audio_cache_binding()
+            self.online_cache_resolution(intent.force_online)
         };
         let hold = app.hold();
         let weak = Rc::downgrade(self);
@@ -640,17 +653,34 @@ impl Controller {
                 if !wait_for_music_cleanup(&retired) {
                     return Err(Failure::Engine(PlaybackError::Timeout));
                 }
+                if offline {
+                    let (cache, lease) = cache_binding.ok_or(Failure::Offline)?;
+                    let key = crate::audio_cache::ResourceKey::track(&track)
+                        .map_err(|_| Failure::Offline)?;
+                    let hit = cache
+                        .get_offline(&lease, key)
+                        .map_err(|_| Failure::Offline)?
+                        .ok_or(Failure::Offline)?;
+                    if cancellation.is_cancelled() || token.is_invalidated() {
+                        return Err(Failure::Offline);
+                    }
+                    let source =
+                        PlaybackSource::cached_file_local(hit).map_err(|_| Failure::Offline)?;
+                    return Ok(crate::audio_cache::bridge::Selection { source, fill: None });
+                }
+                let service = service.ok_or(Failure::Engine(PlaybackError::WorkerUnavailable))?;
                 let resolver = match fixture_resolver {
                     Some(resolver) => resolver,
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
-                crate::audio_cache::bridge::resolve(
-                    resolver,
+                crate::audio_cache::bridge::resolve_with_policy(
+                    resolver.with_audio_quality(quality),
                     &service,
                     &token,
                     &track,
                     &cancellation,
                     cache_binding,
+                    cache_policy,
                 )
                 .map_err(Failure::Delivery)
             })
@@ -669,10 +699,7 @@ impl Controller {
                         .queue
                         .current()
                         .is_some_and(|track| track.id == intent.track)
-                    && model
-                        .token
-                        .as_ref()
-                        .is_some_and(|token| !token.is_expired())
+                    && token_allows_playback(&model)
             };
             {
                 let mut player = this.player.borrow_mut();
@@ -711,6 +738,7 @@ impl Controller {
                             Ok(controller) => {
                                 let mut player = this.player.borrow_mut();
                                 player.controller = Some(controller);
+                                player.source_requested_offline = offline;
                                 let autoplay = intent.autoplay || player.play_intent;
                                 player.preparing = Some((autoplay, intent.position));
                                 player.failure = None;
@@ -728,6 +756,11 @@ impl Controller {
                             }
                             Err(error) => this.music_failure(Failure::Engine(error)),
                         }
+                    }
+                    Err(Failure::Delivery(report)) if this.delivery_lost_connectivity(report) => {
+                        let autoplay = intent.autoplay || this.player.borrow().play_intent;
+                        this.request_music(autoplay, intent.position);
+                        return;
                     }
                     Err(failure) => this.music_failure(failure),
                 }
@@ -753,6 +786,7 @@ impl Controller {
     fn retry_cached_music_online(self: &Rc<Self>, position: Option<Duration>) -> bool {
         let model = self.model.borrow();
         if model.closed
+            || model.offline
             || !model.account_valid
             || model.token.as_ref().is_none_or(AccessToken::is_expired)
         {
@@ -797,6 +831,56 @@ impl Controller {
         self.widgets.status.set_title("Получаем источник аудио…");
         self.widgets.status.set_subtitle("");
         true
+    }
+
+    fn online_cache_resolution(
+        &self,
+        force_online: bool,
+    ) -> (Option<(AudioCache, AudioLease)>, OnlineCachePolicy) {
+        if !force_online && let Some(binding) = self.audio_cache_binding() {
+            return (
+                Some(binding),
+                OnlineCachePolicy::Reuse {
+                    fill: self.automatic_audio_cache_allowed(),
+                },
+            );
+        }
+        // A failed cached source gets one lazy online replacement. Both it
+        // and a disabled cache still record any confirmed provider denial.
+        (
+            self.audio_cache_scope_binding(),
+            OnlineCachePolicy::NetworkOnly,
+        )
+    }
+
+    fn delivery_lost_connectivity(self: &Rc<Self>, report: DeliveryReport) -> bool {
+        matches!(
+            report.category,
+            DeliveryCategory::Network | DeliveryCategory::Timeout
+        ) && self.enter_offline_after_delivery_loss()
+    }
+
+    pub(super) fn retire_online_playback_requests(&self) -> Option<(bool, Option<Duration>)> {
+        let interrupted = self.interrupted_source_renewal().or_else(|| {
+            let player = self.player.borrow();
+            if let Some(intent) = &player.pending {
+                Some((player.play_intent || intent.autoplay, intent.position))
+            } else if let Some(preparation) = player.preparing {
+                Some(preparation)
+            } else if player.resolving && player.requested {
+                Some((player.play_intent, player.requested_position))
+            } else {
+                None
+            }
+        });
+        self.cancel_source_renewal();
+        let mut player = self.player.borrow_mut();
+        player.requested = false;
+        player.pending.take();
+        if let Some(cancellation) = player.cancellation.as_ref() {
+            cancellation.cancel();
+        }
+        interrupted
     }
 
     /// Ordinary source replacement stops only the one native player. Already
@@ -871,6 +955,14 @@ impl Controller {
     /// Keep the running flag until its worker has actually returned, so a new
     /// selection cannot create a second background HTTP writer in parallel.
     pub(super) fn cancel_music_cache(&self, why: crate::audio_cache::diagnostic::Cause) {
+        if matches!(
+            why,
+            crate::audio_cache::diagnostic::Cause::AccountChanged
+                | crate::audio_cache::diagnostic::Cause::CacheCleared
+                | crate::audio_cache::diagnostic::Cause::CacheDisabled
+        ) {
+            self.cancel_playlist_cache();
+        }
         let mut player = self.player.borrow_mut();
         if let Some(control) = &player.cache_fill_cancel {
             control.cancel(why);
@@ -940,6 +1032,14 @@ impl Controller {
             .as_ref()
             .map(PlaybackController::snapshot);
         self.resume_presentation(snapshot)
+    }
+
+    pub(super) fn music_audio_visualization(&self) -> Option<crate::playback::AudioVisualization> {
+        self.player
+            .borrow()
+            .controller
+            .as_ref()
+            .map(PlaybackController::audio_visualization)
     }
 
     /// Native tests retain the actual worker handle to observe its shutdown;
@@ -1026,6 +1126,10 @@ impl Controller {
     fn music_failure(&self, failure: Failure) {
         self.player.borrow_mut().failure = Some(failure);
         let (title, message) = match failure {
+            Failure::Offline => (
+                "Трек недоступен без подключения",
+                "Для этого трека нет аудио, доступного для воспроизведения офлайн.".into(),
+            ),
             Failure::Delivery(report) => {
                 eprintln!("Karin playback: event=resolution-result {report}");
                 ("Не удалось получить источник аудио", report.to_string())
@@ -1061,19 +1165,53 @@ impl Controller {
         self.render_controls();
     }
 
+    fn observe_playback_refusal(self: &Rc<Self>, error: PlaybackError) {
+        if !matches!(error, PlaybackError::RemoteHttp(401 | 403 | 451)) {
+            return;
+        }
+        let track = {
+            let model = self.model.borrow();
+            let occurrence = model.queue.current_occurrence_id();
+            if !self.music_matches_occurrence(occurrence) {
+                return;
+            }
+            model
+                .queue
+                .current()
+                .and_then(|track| crate::audio_cache::ResourceKey::track(&track.id).ok())
+        };
+        let (Some(track), Some((cache, lease)), Some(app)) =
+            (track, self.audio_cache_scope_binding(), self.app.upgrade())
+        else {
+            return;
+        };
+        let Some(refusal) = cache.fence_playback_refusal(&lease, track) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let hold = app.hold();
+        glib::spawn_future_local(async move {
+            let _hold = hold;
+            let _ = gio::spawn_blocking(move || cache.retire_playback_refusal(refusal)).await;
+            if let Some(this) = weak.upgrade() {
+                this.refresh_downloads_if_visible();
+            }
+        });
+    }
+
     fn tick_music(self: &Rc<Self>) {
         self.guard_music_binding();
         let has_activity = {
             let player = self.player.borrow();
             player.requested || player.controller.is_some()
         };
-        if has_activity
-            && self
-                .model
-                .borrow()
-                .token
-                .as_ref()
-                .is_some_and(AccessToken::is_expired)
+        let lost_identity = {
+            let model = self.model.borrow();
+            (has_activity || model.offline) && !token_allows_playback(&model)
+        };
+        if lost_identity
+            && !self.retain_expired_local_account()
+            && !self.enter_offline_after_delivery_loss()
         {
             self.show_error(MusicError::Unauthenticated);
             return;
@@ -1138,6 +1276,35 @@ impl Controller {
             }
         }
         if let Some(failure) = failure {
+            if let Failure::Engine(error) = failure {
+                self.observe_playback_refusal(error);
+                if self.offline_session()
+                    && matches!(
+                        error,
+                        PlaybackError::Playback
+                            | PlaybackError::Timeout
+                            | PlaybackError::SourceUnavailable
+                            | PlaybackError::CachedSourceUnavailable
+                            | PlaybackError::SourceExpired
+                    )
+                    && !self.player.borrow().source_requested_offline
+                {
+                    // A remote source may keep playing buffered audio after a
+                    // disconnect. Switch only if that source actually stops.
+                    let (autoplay, position) = {
+                        let player = self.player.borrow();
+                        (
+                            player.play_intent,
+                            snapshot
+                                .as_ref()
+                                .and_then(|snapshot| snapshot.position)
+                                .or(player.requested_position),
+                        )
+                    };
+                    self.request_music(autoplay, position);
+                    return;
+                }
+            }
             self.music_failure(failure);
         }
         self.begin_cache_fill();
@@ -1148,6 +1315,16 @@ impl Controller {
     }
 
     fn queue_cache_fill(self: &Rc<Self>, fill: crate::audio_cache::bridge::Fill, armed: bool) {
+        if !self.automatic_audio_cache_allowed() {
+            fill.control()
+                .cancel(crate::audio_cache::diagnostic::Cause::PolicyChanged);
+            return;
+        }
+        let fill = if let Some(track) = self.model.borrow().queue.current() {
+            fill.with_track(track)
+        } else {
+            fill
+        };
         let mut player = self.player.borrow_mut();
         let contexts = usize::from(player.cache_fill_running)
             + player.cache_fill_pending.len()
@@ -1212,12 +1389,15 @@ impl Controller {
         glib::spawn_future_local(async move {
             let _hold = hold;
             // Cache failures never mutate the online player, queue or Wave.
-            let _result = gio::spawn_blocking(move || fill.run()).await;
+            let result = gio::spawn_blocking(move || fill.run()).await;
             if let Some(this) = weak.upgrade() {
                 let mut player = this.player.borrow_mut();
                 player.cache_fill_running = false;
                 player.cache_fill_cancel = None;
                 drop(player);
+                if matches!(result, Ok(Ok(()))) {
+                    this.refresh_downloads_if_visible();
+                }
                 this.begin_cache_fill();
             }
         });
@@ -1448,12 +1628,7 @@ impl Controller {
         snapshot: Option<&PlaybackSnapshot>,
     ) -> TransportControls {
         let state = snapshot.map_or(PlaybackState::Idle, |snapshot| snapshot.state);
-        let ready = model.account_valid
-            && !model.closed
-            && model
-                .token
-                .as_ref()
-                .is_some_and(|token| !token.is_expired());
+        let ready = model.account_valid && !model.closed && token_allows_playback(model);
         let loading =
             player.requested || player.preparing.is_some() || state == PlaybackState::Loading;
         let can_navigate = self.wave_current_allowed();
@@ -1506,8 +1681,9 @@ impl Controller {
             position: progress.position,
             duration: progress.duration,
             volume: player.volume,
-            playing: selected.is_some()
-                && playback.is_some_and(|snapshot| snapshot.state == PlaybackState::Playing),
+            playback_state: playback
+                .filter(|_| selected.is_some())
+                .map_or(PlaybackState::Idle, |snapshot| snapshot.state),
             loading: selected.is_some() && controls.loading && player.failure.is_none(),
             can_previous: controls.previous,
             can_play_pause: controls.play_pause,
@@ -1517,6 +1693,7 @@ impl Controller {
             shuffle: model.queue.shuffle(),
             repeat: model.queue.repeat_mode(),
             can_change_order: selected.is_some() && !self.is_wave_queue(),
+            visualization: Default::default(),
         })
     }
 
@@ -1546,6 +1723,7 @@ impl Controller {
         self.widgets.player_revealer.set_reveal_child(active_footer);
         let caption = if let Some(failure) = player.failure {
             match failure {
+                Failure::Offline => "Нет аудио для воспроизведения офлайн",
                 Failure::Delivery(_) => "Источник аудио недоступен",
                 Failure::Engine(PlaybackError::SourceExpired) => "Источник аудио истёк",
                 Failure::Engine(error) if music_command_failure(error) => "Действие недоступно",
@@ -1695,6 +1873,16 @@ impl Controller {
         self.sync_catalog_rows_if_current_changed();
         self.sync_wave_queue_controls();
     }
+}
+
+pub(super) fn token_allows_playback(model: &Model) -> bool {
+    model.token.as_ref().is_some_and(|token| {
+        if model.offline {
+            !token.is_invalidated()
+        } else {
+            !token.is_expired()
+        }
+    })
 }
 
 fn wait_for_music_cleanup(controllers: &[PlaybackController]) -> bool {

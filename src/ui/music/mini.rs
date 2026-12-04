@@ -8,8 +8,13 @@ use std::{
 
 use gtk::gdk;
 
-use super::Controller;
-use crate::queue::RepeatMode;
+use super::{Controller, ReactionSlots};
+use crate::{
+    artwork::ArtworkPalette,
+    playback::{AudioVisualization, PlaybackState},
+    queue::RepeatMode,
+    settings::NowPlayingVisualization,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum MiniCommand {
@@ -31,7 +36,7 @@ pub(in crate::ui) struct MiniSnapshot {
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
     pub volume: f64,
-    pub playing: bool,
+    pub playback_state: PlaybackState,
     pub loading: bool,
     pub can_previous: bool,
     pub can_play_pause: bool,
@@ -41,6 +46,38 @@ pub(in crate::ui) struct MiniSnapshot {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub can_change_order: bool,
+    pub visualization: Option<MiniVisualization>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::ui) enum VisualizationPlayback {
+    #[default]
+    Inactive,
+    Paused,
+    Playing,
+}
+
+impl MiniSnapshot {
+    pub(in crate::ui) fn playing(&self) -> bool {
+        self.playback_state == PlaybackState::Playing
+    }
+
+    pub(in crate::ui) fn visualization_playback(&self) -> VisualizationPlayback {
+        if self.volume <= 0.0 {
+            return VisualizationPlayback::Inactive;
+        }
+        match self.playback_state {
+            PlaybackState::Playing => VisualizationPlayback::Playing,
+            PlaybackState::Paused => VisualizationPlayback::Paused,
+            _ => VisualizationPlayback::Inactive,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::ui) struct MiniVisualization {
+    pub audio: AudioVisualization,
+    pub palette: Option<ArtworkPalette>,
 }
 
 #[derive(Clone)]
@@ -51,11 +88,41 @@ impl MiniPlayback {
         Self(Rc::downgrade(controller))
     }
 
+    #[cfg(test)]
     pub(in crate::ui) fn snapshot(&self) -> Option<MiniSnapshot> {
         self.0.upgrade()?.mini_snapshot()
     }
 
-    pub(in crate::ui) fn set_reactions_host(&self, host: Option<&gtk::Box>) {
+    pub(in crate::ui) fn snapshot_with_visualization(
+        &self,
+        can_animate: bool,
+    ) -> Option<MiniSnapshot> {
+        let controller = self.0.upgrade()?;
+        let mut snapshot = controller.mini_snapshot()?;
+        if can_animate && snapshot.visualization_playback() != VisualizationPlayback::Inactive {
+            let design = controller.persistence.borrow().values.personalization;
+            if design.mini_player_visualization
+                && design.now_playing_visualization != NowPlayingVisualization::Off
+            {
+                snapshot.visualization =
+                    controller
+                        .music_audio_visualization()
+                        .map(|audio| MiniVisualization {
+                            audio,
+                            palette: controller.mini_visualization_palette(),
+                        });
+            }
+        }
+        Some(snapshot)
+    }
+
+    pub(in crate::ui) fn attach_accent(&self, window: &adw::ApplicationWindow) {
+        if let Some(controller) = self.0.upgrade() {
+            controller.accent.attach_mini(window);
+        }
+    }
+
+    pub(in crate::ui) fn set_reactions_host(&self, host: Option<&Rc<ReactionSlots>>) {
         if let Some(controller) = self.0.upgrade() {
             controller.set_mini_reactions_host(host);
         }

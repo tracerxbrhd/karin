@@ -447,7 +447,7 @@ fn native_library_interactions_confirmed_fixture() {
         this.render_queue();
     }
     let footer_heart = button_named(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.like.upcast_ref(),
         "music-current-like",
     )
     .unwrap();
@@ -544,7 +544,7 @@ fn native_library_interactions_confirmed_fixture() {
     }
     assert_eq!(
         button_named(
-            this.widgets.current_like_slot.upcast_ref(),
+            this.widgets.footer_reactions.like.upcast_ref(),
             "music-current-like"
         )
         .as_ref(),
@@ -566,7 +566,7 @@ fn native_library_interactions_confirmed_fixture() {
     assert!(!footer_heart.is_sensitive());
     footer_heart.emit_clicked();
     assert_eq!(posts.load(Ordering::Acquire), 6);
-    let footer_controls = this.widgets.current_like_slot.first_child().unwrap();
+    let footer_controls = this.widgets.footer_reactions.like.first_child().unwrap();
     let feedback = footer_controls
         .last_child()
         .unwrap()
@@ -664,7 +664,7 @@ fn native_library_interactions_confirmed_fixture() {
     // confirmed Dislike keeps that paused worker rather than inventing a source.
     feedback_popover.popdown();
     let footer_dislike = button_named(
-        this.widgets.current_like_slot.upcast_ref(),
+        this.widgets.footer_reactions.dislike.upcast_ref(),
         "music-current-dislike",
     )
     .unwrap();
@@ -959,7 +959,14 @@ fn native_library_interactions_confirmed_fixture() {
     let settled_posts = posts.load(Ordering::Acquire);
     this.model.borrow_mut().queue.clear();
     this.render_queue();
-    assert!(this.widgets.current_like_slot.first_child().is_none());
+    assert!(this.widgets.footer_reactions.like.first_child().is_none());
+    assert!(
+        this.widgets
+            .footer_reactions
+            .dislike
+            .first_child()
+            .is_none()
+    );
     footer_heart.emit_clicked();
     assert_eq!(
         posts.load(Ordering::Acquire),
@@ -1017,7 +1024,7 @@ fn native_library_interactions_confirmed_fixture() {
                 .is_some_and(|snapshot| snapshot.state == crate::playback::PlaybackState::Paused)
         });
         let reaction = button_named(
-            this.widgets.current_like_slot.upcast_ref(),
+            this.widgets.footer_reactions.dislike.upcast_ref(),
             "music-current-dislike",
         )
         .unwrap();

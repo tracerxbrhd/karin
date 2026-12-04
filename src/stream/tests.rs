@@ -671,3 +671,53 @@ fn cancellation_during_descriptor_read_never_returns_late_resolution() {
     metadata_server.join().unwrap();
     check_no_second_request(retained_api);
 }
+
+#[test]
+fn confirmed_delivery_and_descriptor_refusals_survive_request_cancellation() {
+    for (through_descriptor, status, expected) in [
+        (false, 401, DeliveryCategory::AccessDenied),
+        (false, 403, DeliveryCategory::Forbidden),
+        (true, 451, DeliveryCategory::Restricted),
+    ] {
+        let token = token();
+        let service = validated_service(&token);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let refusal_origin =
+            Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let cancellation = DeliveryCancellation::new();
+        let server_cancellation = cancellation.clone();
+        let worker = thread::spawn(move || {
+            let mut stream = accepted(&listener);
+            let _ = receive(&mut stream);
+            server_cancellation.cancel();
+            respond(&mut stream, status, "{}");
+        });
+        let report = if through_descriptor {
+            let (mut probe, api, retained) = fixture(
+                200,
+                legacy_body(
+                    refusal_origin
+                        .join("get-download-info/track-private")
+                        .unwrap()
+                        .as_str(),
+                ),
+                Duration::ZERO,
+            );
+            probe.metadata_fixture_origin = Some(refusal_origin);
+            let report = probe.probe(&service, &token, "42", &cancellation);
+            api.join().unwrap();
+            check_no_second_request(retained);
+            assert_eq!(report.http_status, Some(200));
+            assert_eq!(report.metadata_http_status, Some(status));
+            report
+        } else {
+            let mut probe = DeliveryProbe::new().unwrap();
+            probe.origin = refusal_origin;
+            let report = probe.probe(&service, &token, "42", &cancellation);
+            assert_eq!(report.http_status, Some(status));
+            report
+        };
+        worker.join().unwrap();
+        assert_eq!(report.category, expected);
+    }
+}

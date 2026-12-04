@@ -56,8 +56,8 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 }
 
 #[derive(serde::Serialize)]
-struct TextContrast {
-    ratio: f64,
+pub(super) struct TextContrast {
+    pub(super) ratio: f64,
     declared_rgba: [f32; 4],
     effective_alpha: f64,
     core_pixels: usize,
@@ -66,7 +66,7 @@ struct TextContrast {
     worst_background_rgb: [u8; 3],
 }
 
-fn text_contrast(ui: &crate::ui::MainWindow, label: &gtk::Label) -> TextContrast {
+pub(super) fn text_contrast(ui: &crate::ui::MainWindow, label: &gtk::Label) -> TextContrast {
     assert!(label.is_mapped());
     let original = label.opacity();
     let color = label.color();

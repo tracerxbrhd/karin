@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+.karin-presentation-root .music-side-navigation {
+    background: @window_bg_color;
+    border-left: 1px solid @borders;
+    padding: 10px 6px;
+}
+
+.karin-presentation-root .music-side-navigation.music-side-navigation-left {
+    border-left: none;
+    border-right: 1px solid @borders;
+}
+
+.karin-presentation-root .music-side-navigation .music-header-tab,
+.karin-presentation-root .music-side-navigation .music-header-control {
+    min-height: 40px;
+    padding: 0 8px;
+}
+
+/* Keep the four destinations within the shared search slot at minimum width. */
+.karin-presentation-root .music-header .music-header-tab {
+    padding: 0;
+}
+.karin-presentation-root .music-header .music-top-navigation-roomy .music-header-tab {
+    padding: 0 4px;
+}
+
+.karin-presentation-root .music-workspace-search {
+    padding: 8px 14px 4px;
+}
+
+.karin-presentation-root .music-information-left .music-information-view {
+    border-right: 1px solid @borders;
+    border-left: none;
+}
+
+.karin-presentation-root .music-player.music-player-condensed .music-player-main {
+    min-height: 56px;
+}
+
+.music-track-row {
+    min-height: 64px;
+}
+
+.music-track-row-body {
+    margin: 8px 0;
+}
+
+.music-interface-compact .music-track-row {
+    min-height: 56px;
+}
+
+.music-interface-compact .music-track-row-body {
+    margin: 4px 0;
+}
+
+.karin-presentation-root.music-interface-compact .music-catalog-tile,
+.karin-presentation-root.music-interface-compact .karin-playlist-tile {
+    padding: 5px;
+}

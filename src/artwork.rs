@@ -22,12 +22,15 @@ use ring::digest::{Context, SHA256};
 use crate::cache::{Cache, CacheKey as PersistentKey, CacheLease, EntryKind, Freshness};
 
 pub mod diagnostics;
+mod palette;
 use diagnostics::{Event, emit};
+pub(crate) use palette::ArtworkPalette;
 
 const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SOURCE_EDGE: u32 = 2048;
 const MAX_CACHE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_PALETTES: usize = 24;
 const MAX_ACTIVE: usize = 4;
 const MAX_WAITING: usize = 64;
 
@@ -170,6 +173,7 @@ pub struct CoverPixels {
     pub rowstride: usize,
     pub alpha: bool,
     pub bytes: Vec<u8>,
+    pub(crate) palette_cacheable: bool,
 }
 
 impl fmt::Debug for CoverPixels {
@@ -185,6 +189,19 @@ struct Cached {
     image: Arc<CoverPixels>,
     expires: Option<Instant>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaletteStamp {
+    artwork_epoch: u64,
+    palette_epoch: u64,
+    cache_generation: Option<u64>,
+}
+
+struct CachedPalette {
+    stamp: PaletteStamp,
+    fingerprint: ring::digest::Digest,
+    palette: Option<ArtworkPalette>,
+}
+
 #[derive(Default)]
 struct State {
     epoch: u64,
@@ -192,9 +209,12 @@ struct State {
     waiting: usize,
     bytes: usize,
     cache: VecDeque<Cached>,
+    palettes: VecDeque<CachedPalette>,
+    palette_epoch: u64,
     persistent_generation: Option<u64>,
 }
 struct Shared {
+    offline: AtomicBool,
     client: Client,
     state: Mutex<State>,
     available: Condvar,
@@ -312,6 +332,7 @@ impl ArtworkLoader {
     fn with_client(client: Client) -> Result<Self, ArtworkError> {
         let (jobs, receiver) = mpsc::sync_channel::<Job>(MAX_WAITING);
         let shared = Arc::new(Shared {
+            offline: AtomicBool::new(false),
             client,
             state: Mutex::new(State::default()),
             available: Condvar::new(),
@@ -479,10 +500,99 @@ impl ArtworkLoader {
         if let Ok(mut state) = self.0.state.lock() {
             state.epoch = state.epoch.wrapping_add(1);
             state.cache.clear();
+            state.palettes.clear();
             state.bytes = 0;
             state.persistent_generation = None;
             self.0.available.notify_all();
         }
+    }
+
+    pub(crate) fn palette_stamp(&self) -> PaletteStamp {
+        let generation = self
+            .0
+            .persistent
+            .lock()
+            .ok()
+            .and_then(|cache| cache.as_ref().map(Cache::generation));
+        let (artwork_epoch, palette_epoch) = self
+            .0
+            .state
+            .lock()
+            .map(|state| (state.epoch, state.palette_epoch))
+            .unwrap_or((u64::MAX, u64::MAX));
+        PaletteStamp {
+            artwork_epoch,
+            palette_epoch,
+            cache_generation: generation,
+        }
+    }
+
+    pub(crate) fn clear_cover_palettes(&self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.palette_epoch = state.palette_epoch.wrapping_add(1);
+            state.palettes.clear();
+        }
+    }
+
+    /// Call after an ordinary cover request has decoded its image. Retire
+    /// derived colors with the same account and cache fences as the pixels.
+    pub(crate) fn cover_palette(
+        &self,
+        image: &CoverPixels,
+        stamp: PaletteStamp,
+        source_stamp: PaletteStamp,
+    ) -> Option<ArtworkPalette> {
+        if self.palette_stamp() != stamp {
+            return None;
+        }
+        if !image.palette_cacheable || stamp != source_stamp {
+            return ArtworkPalette::extract(image);
+        }
+        let mut hash = Context::new(&SHA256);
+        hash.update(&image.width.to_be_bytes());
+        hash.update(&image.height.to_be_bytes());
+        hash.update(&image.rowstride.to_be_bytes());
+        hash.update(&[u8::from(image.alpha)]);
+        hash.update(&image.bytes);
+        let fingerprint = hash.finish();
+        {
+            let mut state = self.0.state.lock().ok()?;
+            if state.epoch != stamp.artwork_epoch || state.palette_epoch != stamp.palette_epoch {
+                return None;
+            }
+            state.palettes.retain(|entry| entry.stamp == stamp);
+            if let Some(index) = state
+                .palettes
+                .iter()
+                .position(|entry| entry.fingerprint.as_ref() == fingerprint.as_ref())
+            {
+                let entry = state
+                    .palettes
+                    .remove(index)
+                    .expect("known palette position");
+                let palette = entry.palette;
+                state.palettes.push_back(entry);
+                return palette;
+            }
+        }
+
+        let palette = ArtworkPalette::extract(image);
+        if self.palette_stamp() != stamp {
+            return None;
+        }
+        let mut state = self.0.state.lock().ok()?;
+        if state.epoch != stamp.artwork_epoch || state.palette_epoch != stamp.palette_epoch {
+            return None;
+        }
+        if state.palettes.len() >= MAX_PALETTES {
+            state.palettes.pop_front();
+        }
+        state.palettes.push_back(CachedPalette {
+            stamp,
+            fingerprint,
+            palette,
+        });
+        palette
     }
 
     pub fn load(
@@ -493,6 +603,10 @@ impl ArtworkLoader {
     ) -> Result<Arc<CoverPixels>, ArtworkError> {
         let pixels = pixel_bucket(requested_pixels);
         self.load_from(cover, pixels, epoch, cover.url(pixels)?)
+    }
+
+    pub(crate) fn set_offline(&self, offline: bool) {
+        self.0.offline.store(offline, Ordering::Release);
     }
 
     fn load_from(
@@ -607,20 +721,20 @@ impl ArtworkLoader {
             if let Some(lease) = &access.lease {
                 match access.cache.get(lease, &access.key) {
                     Ok(Some(entry)) => {
-                        if let Some(image) = decode_raster(&entry.bytes, pixels) {
+                        if let Some(mut image) = decode_raster(&entry.bytes, pixels) {
                             if self.cancelled(epoch, cancellation) || !access.current() {
                                 emit(Event::Cancelled);
                                 return Err(ArtworkError::Cancelled);
                             }
-                            let image = Arc::new(image);
                             if entry.freshness == Freshness::Fresh {
+                                image.palette_cacheable = true;
                                 // Keep the source TTL rather than promoting a
                                 // disk hit into unbounded RAM freshness.
                                 emit(Event::DiskHit);
-                                return Ok(image);
+                                return Ok(Arc::new(image));
                             }
                             if raster_allows_stale(&entry.bytes) {
-                                stale = Some(image);
+                                stale = Some(Arc::new(image));
                             }
                         } else {
                             emit(Event::CacheReadFailure);
@@ -664,7 +778,6 @@ impl ArtworkLoader {
                 return Err(error);
             }
         };
-        let image = Arc::new(fetched.pixels);
         if self.cancelled(epoch, cancellation)
             || persistent.as_ref().is_some_and(|access| !access.current())
         {
@@ -676,6 +789,12 @@ impl ArtworkLoader {
             (server, policy) => server.or(policy),
         };
         let cacheable = fetched.caching.allowed && ttl.is_none_or(|ttl| !ttl.is_zero());
+        let mut image = fetched.pixels;
+        image.palette_cacheable = cacheable
+            && persistent
+                .as_ref()
+                .is_none_or(|access| access.lease.is_some());
+        let image = Arc::new(image);
         if let Some(access) = &persistent
             && let Some(lease) = &access.lease
         {
@@ -709,11 +828,7 @@ impl ArtworkLoader {
         {
             return Err(ArtworkError::Cancelled);
         }
-        if !cacheable
-            || persistent
-                .as_ref()
-                .is_some_and(|access| access.lease.is_none())
-        {
+        if !image.palette_cacheable {
             // A disabled/unbound persistent cache supplies no lease. Retain
             // only the caller's live image in that case, without memoization.
             return Ok(image);
@@ -746,6 +861,9 @@ impl ArtworkLoader {
         epoch: u64,
         cancellation: Option<&AtomicBool>,
     ) -> Result<FetchedCover, ArtworkError> {
+        if self.0.offline.load(Ordering::Acquire) {
+            return Err(ArtworkError::Network);
+        }
         if self.cancelled(epoch, cancellation) {
             emit(Event::Cancelled);
             return Err(ArtworkError::Cancelled);
@@ -1024,6 +1142,7 @@ fn decode_raster(bytes: &[u8], pixels: u16) -> Option<CoverPixels> {
         rowstride: usize::try_from(rowstride).ok()?,
         alpha,
         bytes: bytes[21..].to_vec(),
+        palette_cacheable: false,
     })
 }
 
@@ -1144,6 +1263,7 @@ fn decode(bytes: &[u8], format: &str, pixels: u16) -> Result<CoverPixels, Artwor
         rowstride: usize::try_from(pixbuf.rowstride()).map_err(|_| ArtworkError::InvalidImage)?,
         alpha: pixbuf.has_alpha(),
         bytes: pixbuf.read_pixel_bytes().as_ref().to_vec(),
+        palette_cacheable: false,
     })
 }
 

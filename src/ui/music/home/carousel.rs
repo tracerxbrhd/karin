@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Account-scoped Wave presets and catalog cards in looping native rails.
+//! Native rails for Wave presets and account-scoped catalog cards.
 
 use super::*;
 use crate::music::{
@@ -14,20 +14,58 @@ const WHEEL_STEP: f64 = 112.0;
 const CURRENT_WAVE_CLASS: &str = "music-home-wave-current";
 
 #[derive(Clone)]
-struct Rail {
+pub(in crate::ui::music) struct Rail {
     viewport: gtk::ScrolledWindow,
     wave_clamp: Option<adw::Clamp>,
     copies: [gtk::Box; 3],
-    backwards: gtk::Button,
-    forwards: gtk::Button,
+    pub(in crate::ui::music) backwards: gtk::Button,
+    pub(in crate::ui::music) forwards: gtk::Button,
     period: Rc<Cell<f64>>,
     centered: Rc<Cell<bool>>,
     wrapping: Rc<Cell<bool>>,
     center_wave: Option<Rc<dyn Fn()>>,
+    finite: Option<Rc<FiniteMotion>>,
+}
+
+#[derive(Default)]
+struct FiniteMotion {
+    animation: RefCell<Option<adw::TimedAnimation>>,
+    destination: Cell<f64>,
+}
+
+impl FiniteMotion {
+    fn stop(&self) {
+        if let Some(animation) = self.animation.take()
+            && animation.state() == adw::AnimationState::Playing
+        {
+            animation.pause();
+        }
+    }
+}
+
+enum RailMode {
+    Wave,
+    Collection,
+    Discovery,
 }
 
 impl Rail {
     fn new(name: &str, previous: &str, next: &str, wave: bool) -> Self {
+        let mode = if wave {
+            RailMode::Wave
+        } else {
+            RailMode::Collection
+        };
+        Self::build(name, previous, next, mode)
+    }
+
+    pub(in crate::ui::music) fn discovery_shelf(name: &str, previous: &str, next: &str) -> Self {
+        Self::build(name, previous, next, RailMode::Discovery)
+    }
+
+    fn build(name: &str, previous: &str, next: &str, mode: RailMode) -> Self {
+        let wave = matches!(mode, RailMode::Wave);
+        let discovery = matches!(mode, RailMode::Discovery);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -75,18 +113,24 @@ impl Rail {
             centered: Rc::default(),
             wrapping: Rc::default(),
             center_wave: None,
+            finite: discovery.then(Rc::default),
         };
-        if wave {
+        if discovery {
+            rail.connect_finite_motion();
+            rail.connect_drag();
+        } else if wave {
             rail.center_wave = Some(rail.connect_wave_position());
             rail.connect_drag();
         } else {
             rail.connect_leading_position();
         }
-        rail.connect_motion();
+        if !discovery {
+            rail.connect_motion();
+        }
         rail
     }
 
-    fn widget(&self) -> &gtk::Widget {
+    pub(in crate::ui::music) fn widget(&self) -> &gtk::Widget {
         self.wave_clamp
             .as_ref()
             .map_or(self.viewport.upcast_ref(), |clamp| clamp.upcast_ref())
@@ -296,6 +340,105 @@ impl Rail {
         }
     }
 
+    fn connect_finite_motion(&self) {
+        let motion = self.finite.as_ref().unwrap();
+        let adjustment = self.viewport.hadjustment();
+        let (before, after) = (self.backwards.downgrade(), self.forwards.downgrade());
+        let update = move |adjustment: &gtk::Adjustment| {
+            let (Some(before), Some(after)) = (before.upgrade(), after.upgrade()) else {
+                return;
+            };
+            let visible = finite_edge(adjustment) - adjustment.lower() > 1.0;
+            before.set_visible(visible);
+            after.set_visible(visible);
+            before.set_sensitive(adjustment.value() - adjustment.lower() > 1.0);
+            after.set_sensitive(finite_edge(adjustment) - adjustment.value() > 1.0);
+        };
+        adjustment.connect_changed(update.clone());
+        adjustment.connect_value_changed(update.clone());
+        self.viewport
+            .connect_map(move |scroll| update(&scroll.hadjustment()));
+        let state = motion.clone();
+        self.viewport.connect_unmap(move |_| state.stop());
+
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let scroll = adjustment.downgrade();
+        let state = motion.clone();
+        wheel.connect_scroll(move |controller, dx, dy| {
+            let delta = if dx.abs() >= dy.abs() {
+                dx
+            } else if controller
+                .current_event_state()
+                .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+            {
+                dy
+            } else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(adjustment) = scroll
+                .upgrade()
+                .filter(|a| finite_edge(a) - a.lower() > 1.0)
+            else {
+                return glib::Propagation::Proceed;
+            };
+            if delta == 0.0 {
+                return glib::Propagation::Proceed;
+            }
+            state.stop();
+            let step = if controller.unit() == gtk::gdk::ScrollUnit::Wheel {
+                WHEEL_STEP
+            } else {
+                1.0
+            };
+            adjustment.set_value(adjustment.value() + delta * step);
+            glib::Propagation::Stop
+        });
+        self.viewport.add_controller(wheel);
+
+        for (button, direction) in [(&self.backwards, -1.0), (&self.forwards, 1.0)] {
+            let viewport = self.viewport.downgrade();
+            let state = motion.clone();
+            button.connect_clicked(move |_| {
+                let Some(viewport) = viewport.upgrade() else {
+                    return;
+                };
+                let adjustment = viewport.hadjustment();
+                let pending = state
+                    .animation
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|animation| animation.state() == adw::AnimationState::Playing);
+                let from = adjustment.value();
+                let start = if pending {
+                    state.destination.get()
+                } else {
+                    from
+                };
+                let to = (start + adjustment.page_size() * 0.82 * direction)
+                    .clamp(adjustment.lower(), finite_edge(&adjustment));
+                state.stop();
+                state.destination.set(to);
+                let adjustment = adjustment.downgrade();
+                let target = adw::CallbackAnimationTarget::new(move |position| {
+                    if let Some(adjustment) = adjustment.upgrade() {
+                        adjustment.set_value(position);
+                    }
+                });
+                let animation = adw::TimedAnimation::new(&viewport, from, to, 210, target);
+                animation.set_easing(adw::Easing::EaseOutCubic);
+                let cleanup = Rc::downgrade(&state);
+                animation.connect_done(move |_| {
+                    if let Some(state) = cleanup.upgrade() {
+                        state.animation.take();
+                    }
+                });
+                state.animation.replace(Some(animation.clone()));
+                animation.play();
+            });
+        }
+    }
+
     fn connect_drag(&self) {
         let gesture = gtk::GestureDrag::new();
         gesture.set_button(gtk::gdk::BUTTON_PRIMARY);
@@ -303,25 +446,29 @@ impl Rail {
         let origin = Rc::new(Cell::new(None));
         let period = self.period.clone();
         let start_origin = origin.clone();
+        let finite = self.finite.is_some();
         gesture.connect_drag_begin(move |gesture, _, _| {
             start_origin.set(None);
-            if period.get() <= 0.0 {
+            if !finite && period.get() <= 0.0 {
                 gesture.set_state(gtk::EventSequenceState::Denied);
             }
         });
 
         let drag_origin = origin.clone();
         let period = self.period.clone();
+        let motion = self.finite.clone();
         gesture.connect_drag_update(move |gesture, dx, dy| {
             let Some(viewport) = gesture.widget().and_downcast::<gtk::ScrolledWindow>() else {
                 return;
             };
             let span = period.get();
-            if span <= 0.0 {
+            let adjustment = viewport.hadjustment();
+            if (!finite && span <= 0.0)
+                || (finite && finite_edge(&adjustment) - adjustment.lower() <= 1.0)
+            {
                 gesture.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
-            let adjustment = viewport.hadjustment();
             let start = if let Some(start) = drag_origin.get() {
                 start
             } else {
@@ -337,12 +484,19 @@ impl Rail {
                 if dx.abs() <= threshold || !gesture.set_state(gtk::EventSequenceState::Claimed) {
                     return;
                 }
+                if let Some(motion) = &motion {
+                    motion.stop();
+                }
                 let start = adjustment.value();
                 drag_origin.set(Some(start));
                 viewport.set_cursor_from_name(Some("grabbing"));
                 start
             };
-            adjustment.set_value(loop_position(start - dx, span));
+            adjustment.set_value(if finite {
+                start - dx
+            } else {
+                loop_position(start - dx, span)
+            });
         });
 
         let reset_origin = origin.clone();
@@ -350,7 +504,7 @@ impl Rail {
             if reset_origin.take().is_some()
                 && let Some(widget) = gesture.widget()
             {
-                widget.set_cursor_from_name(Some("grab"));
+                widget.set_cursor_from_name((!finite).then_some("grab"));
             }
         };
         let reset_cancel = reset.clone();
@@ -365,7 +519,11 @@ impl Rail {
         self.viewport.add_controller(gesture);
     }
 
-    fn set_cards(&self, count: usize, render: impl Fn(usize) -> gtk::Button) {
+    pub(in crate::ui::music) fn set_cards(
+        &self,
+        count: usize,
+        render: impl Fn(usize) -> gtk::Button,
+    ) {
         if let Some(clamp) = &self.wave_clamp {
             // Keep the mirrors mounted across allocation changes, and the
             // viewport narrower than a complete lap of the carousel.
@@ -379,6 +537,9 @@ impl Rail {
         self.clear();
         let wave = self.wave_clamp.is_some();
         for (copy_index, copy) in self.copies.iter().enumerate() {
+            if self.finite.is_some() && copy_index != 1 {
+                continue;
+            }
             for index in 0..count {
                 let index = if wave {
                     wave_source_index(index, count)
@@ -394,8 +555,10 @@ impl Rail {
             }
         }
         self.widget().set_visible(count > 0);
-        self.backwards.set_visible(count > 1);
-        self.forwards.set_visible(count > 1);
+        if self.finite.is_none() {
+            self.backwards.set_visible(count > 1);
+            self.forwards.set_visible(count > 1);
+        }
         if wave {
             self.backwards.set_sensitive(count > 1);
             self.forwards.set_sensitive(count > 1);
@@ -403,15 +566,23 @@ impl Rail {
     }
 
     fn clear(&self) {
+        if let Some(motion) = &self.finite {
+            motion.stop();
+        } else {
+            self.backwards.set_sensitive(false);
+            self.forwards.set_sensitive(false);
+        }
         self.period.set(0.0);
         self.centered.set(false);
         for (index, copy) in self.copies.iter().enumerate() {
             clear_box(copy);
             copy.set_visible(index == 1);
         }
-        self.backwards.set_sensitive(false);
-        self.forwards.set_sensitive(false);
     }
+}
+
+fn finite_edge(adjustment: &gtk::Adjustment) -> f64 {
+    (adjustment.upper() - adjustment.page_size()).max(adjustment.lower())
 }
 
 fn wave_source_index(position: usize, count: usize) -> usize {
@@ -813,7 +984,7 @@ impl Controller {
         }
         let (generation, token) = {
             let model = self.model.borrow();
-            if !model.account_valid || model.closed {
+            if !model.account_valid || model.offline || model.closed {
                 return;
             }
             let Some(token) = model.token.clone() else {
@@ -1143,6 +1314,45 @@ mod tests {
         window.set_default_size(340, 720);
         pump_until(|| rail.period.get() == span && adjustment.value() == span);
         assert!(rail.backwards.is_sensitive() && rail.forwards.is_sensitive());
+        let finite = Rail::discovery_shelf("test-finite", "Назад", "Далее");
+        surface.remove(&rail.viewport);
+        for (old, new) in [
+            (&rail.backwards, &finite.backwards),
+            (&rail.forwards, &finite.forwards),
+        ] {
+            controls.remove(old);
+            controls.append(new);
+        }
+        surface.append(&finite.viewport);
+        let cards = |index| {
+            let button = gtk::Button::with_label(&format!("Карточка {index}"));
+            button.set_size_request(146, 44);
+            button
+        };
+        finite.set_cards(5, cards);
+        let adjustment = finite.viewport.hadjustment();
+        pump_until(|| finite.forwards.is_visible() && finite.forwards.is_sensitive());
+        assert!(!finite.backwards.is_sensitive());
+        assert!(
+            finite.copies[0].first_child().is_none() && finite.copies[2].first_child().is_none()
+        );
+        assert_eq!(adjustment.value(), 0.0);
+
+        finite.forwards.emit_clicked();
+        pump_until(|| (adjustment.value() - adjustment.page_size() * 0.82).abs() < 1.0);
+        finite.forwards.emit_clicked();
+        finite.forwards.emit_clicked();
+        pump_until(|| {
+            (adjustment.value() - finite_edge(&adjustment)).abs() < 0.001
+                && !finite.forwards.is_sensitive()
+        });
+        assert!(finite.backwards.is_sensitive());
+        finite.set_cards(5, cards);
+        pump_until(|| finite.backwards.is_sensitive());
+
+        window.set_default_size(1100, 720);
+        pump_until(|| !finite.forwards.is_visible() && !finite.backwards.is_visible());
+        assert_eq!(adjustment.value(), 0.0);
         window.close();
     }
 }

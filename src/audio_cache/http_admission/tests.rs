@@ -3,9 +3,12 @@
 
 use super::*;
 use crate::audio_cache::{
+    http_policy::ResourceBinding,
     http_policy::ResponsePolicy,
+    presence::Presence,
     test_support::{SyntheticAudio, account, structural_mp3},
 };
+use std::time::SystemTime;
 
 fn fixture() -> (Arc<Sandbox>, AudioCache, Lease, ResourceKey) {
     let sandbox = Sandbox::create(&std::env::temp_dir()).unwrap();
@@ -34,6 +37,281 @@ fn policy(length: usize) -> ResponsePolicy {
         ],
     )
     .unwrap()
+}
+
+fn publish_http_record(
+    cache: &AudioCache,
+    lease: &Lease,
+    track: ResourceKey,
+    directive: &str,
+    binding: Option<ResourceBinding>,
+    receipt_age: u64,
+) {
+    let audio = structural_mp3();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let response = ResponsePolicy::parse(
+        200,
+        [
+            ("Content-Type".into(), "audio/mpeg".into()),
+            ("Content-Length".into(), audio.len().to_string()),
+            ("ETag".into(), "\"test-origin-full-response\"".into()),
+            ("Cache-Control".into(), directive.into()),
+        ],
+    )
+    .unwrap()
+    .observed_at(Duration::ZERO, now - receipt_age);
+    cache
+        .put_reader_http(
+            cache.begin(lease, track).unwrap(),
+            audio.as_slice(),
+            |sha, bytes| {
+                let mut metadata = response.record([1; 32], [2; 32], sha, bytes).unwrap();
+                metadata.binding = binding;
+                Ok(metadata)
+            },
+        )
+        .unwrap();
+}
+
+fn application_binding() -> ResourceBinding {
+    ResourceBinding {
+        schema: 2,
+        logical: Some([3; 32]),
+        host: [4; 32],
+        path: [5; 32],
+        variant: [6; 32],
+    }
+}
+
+#[test]
+fn private_http_policy_reopens_real_complete_records_without_online_authority() {
+    let (sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        7 * 86400,
+    );
+    drop(cache);
+
+    let reopened = AudioCache::open_namespace(
+        sandbox,
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            PrivateHttpCachePolicy,
+        ))),
+        1,
+        100_000,
+    )
+    .unwrap();
+    let other = reopened.bind(Some(account(2))).unwrap().unwrap();
+    assert!(reopened.get_offline(&other, track).unwrap().is_none());
+    let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+    assert!(matches!(
+        reopened.get(&lease, track),
+        Err(CacheError::NoGrant)
+    ));
+    let hit = reopened.get_offline(&lease, track).unwrap().unwrap();
+    assert_eq!(hit.admit().unwrap().as_ref(), structural_mp3());
+    reopened.bind(None).unwrap();
+    assert!(matches!(hit.admit_file(), Err(CacheError::Cancelled)));
+}
+
+#[test]
+fn offline_read_retries_while_another_worker_holds_the_cache_gate() {
+    use std::{sync::mpsc, thread};
+
+    let (_sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        100,
+    );
+    let guard = cache.io().unwrap();
+    let (scheduled, started) = mpsc::channel();
+    let (completed, result) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            scheduled.send(()).unwrap();
+            completed.send(cache.get_offline(&lease, track)).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let while_busy = result.recv_timeout(Duration::from_millis(25));
+        drop(guard);
+        assert!(matches!(while_busy, Err(mpsc::RecvTimeoutError::Timeout)));
+        let hit = result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.admit().unwrap().as_ref(), structural_mp3());
+    });
+}
+
+#[test]
+fn offline_presence_does_not_authorize_legacy_stale_or_revalidation_only_records() {
+    for (directive, binding, receipt_age, expected) in [
+        ("private", None, 100, CacheError::NeedsOnline),
+        (
+            "private, no-cache",
+            Some(application_binding()),
+            100,
+            CacheError::NeedsOnline,
+        ),
+        (
+            "private, must-revalidate, max-age=1",
+            Some(application_binding()),
+            10,
+            CacheError::Expired,
+        ),
+        (
+            "private",
+            Some(application_binding()),
+            31 * 86400,
+            CacheError::Expired,
+        ),
+    ] {
+        let (_sandbox, cache, lease, track) = fixture();
+        publish_http_record(&cache, &lease, track, directive, binding, receipt_age);
+        assert_eq!(
+            cache.presence(&lease, &[track]).unwrap(),
+            [Presence::Stored]
+        );
+        assert_eq!(cache.get_offline(&lease, track).unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn refused_private_http_records_are_fenced_before_worker_and_across_reopen() {
+    let (sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private, max-age=120",
+        Some(application_binding()),
+        1,
+    );
+    let already_prepared = cache.get_offline(&lease, track).unwrap().unwrap();
+    let another = ResourceKey::track("102").unwrap();
+    let check = cache.begin_online_check(&lease, another).unwrap();
+    cache.observe_verified_online(&lease, check).unwrap();
+    publish_http_record(
+        &cache,
+        &lease,
+        another,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+    let unrelated = cache.get_offline(&lease, another).unwrap().unwrap();
+    let ticket = cache.fence_playback_refusal(&lease, track).unwrap();
+    assert_eq!(
+        already_prepared.admit_file().unwrap_err(),
+        CacheError::Revoked
+    );
+    assert!(unrelated.admit_file().is_ok());
+    let rebound = cache.bind(Some(account(1))).unwrap().unwrap();
+    assert_eq!(
+        cache.get_offline(&rebound, track).unwrap_err(),
+        CacheError::Revoked
+    );
+    cache.retire_playback_refusal(ticket).unwrap();
+    assert_eq!(
+        cache.presence(&rebound, &[track]).unwrap(),
+        [Presence::Stored]
+    );
+    assert_eq!(
+        cache.get_offline(&rebound, track).unwrap_err(),
+        CacheError::Revoked
+    );
+    drop(cache);
+
+    let reopened = AudioCache::open_namespace(
+        sandbox,
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            PrivateHttpCachePolicy,
+        ))),
+        1,
+        100_000,
+    )
+    .unwrap();
+    let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+    assert_eq!(
+        reopened.get_offline(&lease, track).unwrap_err(),
+        CacheError::Revoked
+    );
+}
+
+#[test]
+fn disabled_budget_still_remembers_network_only_provider_refusal_for_its_account() {
+    let sandbox = Sandbox::create(&std::env::temp_dir()).unwrap();
+    let audio_root = sandbox.path.join("audio");
+    let budget = crate::cache_budget::CacheBudget::new(
+        sandbox.path.join("metadata"),
+        audio_root.clone(),
+        true,
+        None,
+    )
+    .unwrap();
+    let cache = AudioCache::open_with_budget(
+        audio_root,
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+        budget.clone(),
+    )
+    .unwrap();
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    let track = ResourceKey::track("101").unwrap();
+    let check = cache.begin_online_check(&lease, track).unwrap();
+    cache.observe_verified_online(&lease, check).unwrap();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private, max-age=120",
+        Some(application_binding()),
+        1,
+    );
+
+    budget.configure(false, None).unwrap();
+    assert!(matches!(
+        cache.begin_online_refusal_check(&lease, track),
+        Err(CacheError::Cancelled)
+    ));
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    assert!(matches!(
+        cache.begin_online_check(&lease, track),
+        Err(CacheError::Cancelled)
+    ));
+    assert!(matches!(
+        cache.get_offline(&lease, track),
+        Err(CacheError::Cancelled)
+    ));
+    let (identity, sequence) = cache.begin_online_refusal_check(&lease, track).unwrap();
+    cache
+        .retire_http_refusal(&lease, identity, sequence)
+        .unwrap();
+
+    budget.configure(true, None).unwrap();
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    assert_eq!(
+        cache.presence(&lease, &[track]).unwrap(),
+        [Presence::Stored]
+    );
+    assert!(matches!(
+        cache.get_offline(&lease, track),
+        Err(CacheError::Revoked)
+    ));
 }
 
 #[test]

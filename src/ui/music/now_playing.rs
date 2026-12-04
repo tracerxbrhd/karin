@@ -1,14 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Expanded presentation of the shared playback session.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use adw::prelude::*;
 use gtk::glib;
 
+use crate::{
+    artwork::ArtworkPalette,
+    playback::AudioVisualization,
+    settings::{NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
+};
+
+mod background;
+mod layout;
+
+use background::Backdrop;
+pub(in crate::ui) use background::Backdrop as MiniBackdrop;
+#[cfg(test)]
+pub(super) use background::Backdrop as TestBackdrop;
+use layout::{ArtworkLayout, DetailPanel, Layout};
+
 use super::{
     icon_button,
-    mini::{MiniCommand, MiniSnapshot},
+    mini::{MiniCommand, MiniSnapshot, VisualizationPlayback},
     mini_time, player_bar,
 };
 
@@ -43,12 +58,11 @@ pub(super) enum Action {
 pub(super) struct NowPlaying {
     pub(super) widget: gtk::Box,
     pub(super) panel_host: gtk::Box,
-    pub(super) reactions_slot: gtk::Box,
+    pub(super) reactions_slot: super::ReactionSlots,
     back: gtk::Button,
     tabs: [gtk::ToggleButton; 4],
-    player: gtk::ScrolledWindow,
-    section: Rc<Cell<Section>>,
-    compact: Rc<Cell<bool>>,
+    layout: Rc<Layout>,
+    backdrop: Backdrop,
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
@@ -68,14 +82,22 @@ pub(super) struct NowPlaying {
 impl NowPlaying {
     pub(super) fn new(on_action: impl Fn(Action) + 'static) -> Self {
         let on_action = Rc::new(on_action);
-        let section = Rc::new(Cell::new(Section::Player));
-        let compact = Rc::new(Cell::new(false));
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.set_widget_name("music-now-playing");
         widget.add_css_class("music-now-playing");
         widget.add_css_class("karin-font-primary");
         widget.set_hexpand(true);
         widget.set_vexpand(true);
+
+        let backdrop = Backdrop::new();
+        let foreground = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let layers = gtk::Overlay::new();
+        layers.set_hexpand(true);
+        layers.set_vexpand(true);
+        layers.set_child(Some(&backdrop));
+        layers.add_overlay(&foreground);
+        layers.set_measure_overlay(&foreground, true);
+        widget.append(&layers);
 
         let header = gtk::CenterBox::new();
         header.add_css_class("music-now-playing-header");
@@ -123,7 +145,7 @@ impl NowPlaying {
         let handle = gtk::WindowHandle::new();
         handle.set_widget_name("music-now-playing-window-handle");
         handle.set_child(Some(&header));
-        widget.append(&handle);
+        foreground.append(&handle);
 
         let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         tab_row.set_halign(gtk::Align::Center);
@@ -145,9 +167,10 @@ impl NowPlaying {
             button.set_group(Some(&tabs[0]));
         }
         tabs[0].set_active(true);
-        widget.append(&tab_row);
+        foreground.append(&tab_row);
 
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let split = layout::SplitLayout::mount(&body, &backdrop);
         let width_layout = adw::BreakpointBin::new();
         let height_layout = adw::BreakpointBin::new();
         for layout in [&width_layout, &height_layout] {
@@ -163,7 +186,9 @@ impl NowPlaying {
         height_layout.set_child(Some(&body_clamp));
         width_layout.set_child(Some(&height_layout));
         width_layout.set_vexpand(true);
-        widget.append(&width_layout);
+        let body_motion = layout::SectionMotion::new(&width_layout, "body");
+        body_motion.widget().set_vexpand(true);
+        foreground.append(body_motion.widget());
 
         let cover = gtk::Overlay::new();
         cover.add_css_class("music-now-playing-cover");
@@ -182,8 +207,10 @@ impl NowPlaying {
         cover.set_measure_overlay(&artwork, false);
         let cover_frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, false);
         cover_frame.set_height_request(376);
-        cover_frame.set_child(Some(&cover));
+        let (cover_slot, artwork_layout) = ArtworkLayout::mount(&cover);
+        cover_frame.set_child(Some(&cover_slot));
         cover_frame.set_widget_name("music-now-playing-cover");
+        backdrop.set_artwork(&cover);
 
         let title = track_label("music-now-playing-title", "music-now-playing-title", 2);
         let artist = track_label("music-now-playing-artist", "dim-label", 2);
@@ -214,7 +241,7 @@ impl NowPlaying {
         );
         let play = gtk::Button::new();
         play.set_widget_name("music-now-playing-play");
-        play.set_size_request(58, 58);
+        play.set_size_request(56, 56);
         play.set_valign(gtk::Align::Center);
         play.add_css_class("circular");
         play.add_css_class("suggested-action");
@@ -240,18 +267,18 @@ impl NowPlaying {
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_widget_name("music-now-playing-shuffle");
         shuffle.set_icon_name("karin-arrows-shuffle-symbolic");
-        shuffle.set_size_request(44, 44);
+        shuffle.set_size_request(34, 34);
         shuffle.set_valign(gtk::Align::Center);
         shuffle.add_css_class("flat");
         shuffle.add_css_class("circular");
         let repeat = player_bar::repeat_button();
         repeat.set_widget_name("music-now-playing-repeat");
-        repeat.set_size_request(44, 44);
+        repeat.set_size_request(34, 34);
         repeat.set_valign(gtk::Align::Center);
         repeat.add_css_class("flat");
         repeat.add_css_class("circular");
-        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        controls.set_halign(gtk::Align::Center);
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        controls.set_widget_name("music-now-playing-controls");
         controls.add_css_class("music-transport");
         controls.append(&shuffle);
         controls.append(&previous);
@@ -259,30 +286,30 @@ impl NowPlaying {
         controls.append(&next);
         controls.append(&repeat);
 
-        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        reactions_slot.set_widget_name("music-now-playing-reactions");
+        let reactions_slot = super::ReactionSlots::new(34);
         let volume_control = crate::ui::volume_readout::control("music-now-playing-volume", 0.0);
+        volume_control.menu.set_size_request(34, 34);
+        volume_control.widget.set_valign(gtk::Align::Center);
+        let action_row = reactions_slot.surround(&controls, Some(&volume_control.widget));
         let volume = volume_control.scale;
-        let additional = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        additional.add_css_class("music-now-playing-additional-controls");
-        additional.set_halign(gtk::Align::Center);
-        additional.append(&reactions_slot);
-        additional.append(&volume_control.widget);
 
         let status = track_label("music-now-playing-status", "dim-label", 2);
         status.add_css_class("caption");
         let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
         column.set_margin_top(10);
         column.set_margin_bottom(14);
-        column.set_margin_start(18);
-        column.set_margin_end(18);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
         column.set_valign(gtk::Align::Center);
+        column.set_widget_name("music-now-playing-layout");
+        let transport = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        transport.set_valign(gtk::Align::Center);
+        transport.append(&metadata);
+        transport.append(&timeline);
+        transport.append(&action_row);
+        transport.append(&status);
         column.append(&cover_frame);
-        column.append(&metadata);
-        column.append(&timeline);
-        column.append(&controls);
-        column.append(&additional);
-        column.append(&status);
+        column.append(&transport);
         let clamp = adw::Clamp::builder()
             .maximum_size(456)
             .tightening_threshold(362)
@@ -300,48 +327,26 @@ impl NowPlaying {
             .vexpand(true)
             .build();
         player.set_widget_name("music-now-playing-transport-view");
+        backdrop.set_player(&player, &metadata);
         body.append(&player);
 
         let panel_host = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel_host.set_widget_name("music-now-playing-panel");
         panel_host.add_css_class("music-now-playing-panel");
         panel_host.set_vexpand(true);
-        body.append(&panel_host);
+        let panel = DetailPanel::mount(&panel_host, &body_clamp, &backdrop);
+        body.append(&panel.widget);
 
-        // A narrower pane gives the active detail the full body. At wider
-        // sizes, transport stays in view next to the same real TrackPane.
-        let narrow = breakpoint(adw::BreakpointConditionLengthType::MaxWidth, 740.0);
-        narrow.connect_apply({
-            let (compact, section) = (Rc::clone(&compact), Rc::clone(&section));
-            let (player, panel) = (player.downgrade(), panel_host.downgrade());
-            let tabs = tabs.each_ref().map(gtk::ToggleButton::downgrade);
-            move |_| {
-                compact.set(true);
-                if let (Some(player), Some(panel)) = (player.upgrade(), panel.upgrade()) {
-                    let section = section.get();
-                    let tab = tabs[section as usize].upgrade();
-                    show_section(&player, &panel, section, true, tab.as_ref());
-                }
-            }
-        });
-        narrow.connect_unapply({
-            let (compact, section) = (Rc::clone(&compact), Rc::clone(&section));
-            let (player, panel) = (player.downgrade(), panel_host.downgrade());
-            move |_| {
-                compact.set(false);
-                if let (Some(player), Some(panel)) = (player.upgrade(), panel.upgrade()) {
-                    show_section(&player, &panel, section.get(), false, None);
-                }
-            }
-        });
-        width_layout.add_breakpoint(narrow);
-        // Install the tighter rules last, giving the playback buttons room
-        // even when the track title and artist each wrap onto two lines.
-        for (height, artwork) in [(625.0, 272_i32), (525.0, 202), (460.0, 144)] {
-            let short = breakpoint(adw::BreakpointConditionLengthType::MaxHeight, height);
-            short.add_setter(&cover_frame, "height-request", Some(&artwork.to_value()));
-            height_layout.add_breakpoint(short);
-        }
+        let layout = Rc::new(Layout::new(
+            cover_frame,
+            artwork_layout,
+            player,
+            panel,
+            (body_motion, split),
+            backdrop.clone(),
+            tabs.clone(),
+        ));
+        layout.watch(&width_layout, &height_layout);
 
         for (button, command) in [
             (&previous, MiniCommand::Previous),
@@ -382,9 +387,8 @@ impl NowPlaying {
             reactions_slot,
             back,
             tabs,
-            player,
-            section,
-            compact,
+            layout,
+            backdrop,
             artwork,
             title,
             artist,
@@ -405,17 +409,55 @@ impl NowPlaying {
         view
     }
 
+    pub(super) fn watch_window(&self, window: &impl IsA<gtk::Window>) {
+        self.layout.watch_window(window);
+    }
+
+    pub(super) fn sync_panel_gutter(&self) {
+        self.layout.sync_panel_gutter();
+    }
+
     pub(super) fn set_section(&self, section: Section) {
-        self.section.set(section);
-        let tab = &self.tabs[section as usize];
-        tab.set_active(true);
-        show_section(
-            &self.player,
-            &self.panel_host,
-            section,
-            self.compact.get(),
-            Some(tab),
-        );
+        self.layout.set_section(section);
+    }
+
+    pub(super) fn switch_section(&self, section: Section, update_content: impl FnOnce()) {
+        self.layout.switch_section(section, update_content);
+    }
+
+    pub(super) fn cancel_section_motion(&self) {
+        self.layout.cancel_section_motion();
+    }
+
+    pub(super) fn apply_preferences(
+        &self,
+        background: NowPlayingBackground,
+        visualization: NowPlayingVisualization,
+        layout: NowPlayingLayout,
+    ) {
+        self.layout.set_visualization(visualization);
+        self.backdrop.set_mode(background, visualization);
+        self.layout.set_preference(layout);
+    }
+
+    pub(super) fn sync_audio(
+        &self,
+        source: Option<AudioVisualization>,
+        playback: VisualizationPlayback,
+    ) {
+        self.backdrop.sync_audio(source, playback);
+    }
+
+    pub(super) fn set_palette(&self, palette: Option<ArtworkPalette>) {
+        self.backdrop.set_palette(palette);
+    }
+
+    pub(super) fn needs_artwork_palette(&self) -> bool {
+        self.backdrop.needs_palette()
+    }
+
+    pub(super) fn on_backdrop_mapped(&self, callback: impl Fn() + 'static) {
+        self.backdrop.connect_map(move |_| callback());
     }
 
     pub(super) fn set_queue_available(&self, available: bool) {
@@ -431,7 +473,7 @@ impl NowPlaying {
     }
 
     pub(super) fn is_compact(&self) -> bool {
-        self.compact.get()
+        self.layout.is_compact()
     }
 
     pub(super) fn render(
@@ -463,10 +505,10 @@ impl NowPlaying {
         }
         self.artwork.set_visible(cover.is_some());
 
-        player_bar::set_play_presentation(&self.play, snapshot.playing, snapshot.loading);
+        player_bar::set_play_presentation(&self.play, snapshot.playing(), snapshot.loading);
         let label = if snapshot.loading {
             "Загрузка трека"
-        } else if snapshot.playing {
+        } else if snapshot.playing() {
             "Пауза"
         } else if status.is_some() && snapshot.can_play_pause {
             "Повторить воспроизведение"
@@ -520,48 +562,11 @@ impl NowPlaying {
     }
 }
 
-fn breakpoint(kind: adw::BreakpointConditionLengthType, size: f64) -> adw::Breakpoint {
-    adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        kind,
-        size,
-        adw::LengthUnit::Px,
-    ))
-}
-
-fn show_section(
-    player: &gtk::ScrolledWindow,
-    panel: &gtk::Box,
-    section: Section,
-    compact: bool,
-    tab: Option<&gtk::ToggleButton>,
-) {
-    let detail = section != Section::Player;
-    let player_visible = !detail || !compact;
-    let hidden = if !detail {
-        Some(panel.upcast_ref::<gtk::Widget>())
-    } else if !player_visible {
-        Some(player.upcast_ref())
-    } else {
-        None
-    };
-    if let (Some(tab), Some(hidden)) = (tab, hidden)
-        && hidden
-            .root()
-            .and_then(|root| root.focus())
-            .is_some_and(|focus| focus == *hidden || focus.is_ancestor(hidden))
-    {
-        tab.grab_focus();
-    }
-    panel.set_width_request(if compact { -1 } else { 350 });
-    panel.set_hexpand(compact || section == Section::Lyrics);
-    panel.set_visible(detail);
-    player.set_visible(player_visible);
-}
-
 fn transport_button(name: &str, icon: &str, label: &str) -> gtk::Button {
     let button = icon_button(icon, label);
     button.set_widget_name(name);
-    button.set_size_request(44, 44);
+    button.set_size_request(34, 34);
+    button.set_valign(gtk::Align::Center);
     button.add_css_class("flat");
     button.add_css_class("circular");
     button

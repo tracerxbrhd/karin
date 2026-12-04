@@ -706,6 +706,7 @@ fn decoded_raster_cache_strips_padding_and_rejects_invalid_shapes() {
         rowstride: 4,
         alpha: false,
         bytes: vec![10, 20, 30, 0xff, 40, 50, 60],
+        palette_cacheable: false,
     };
     let encoded = encode_raster(&image).unwrap();
     assert_eq!(&encoded[..8], b"KARINRGB");
@@ -727,6 +728,7 @@ fn decoded_raster_cache_strips_padding_and_rejects_invalid_shapes() {
         rowstride: 513 * 4,
         alpha: true,
         bytes: vec![0; 513 * 4],
+        palette_cacheable: false,
     };
     assert!(encode_raster(&too_wide).is_none());
     let large = encode_raster(&decode(&png_size(512), "png", 512).unwrap()).unwrap();
@@ -743,6 +745,7 @@ fn raster_policy_bit_preserves_legacy_rgb_rgba_and_rejects_unknown_flags() {
             rowstride: 2 * channels,
             alpha,
             bytes: vec![0x44; 2 * channels],
+            palette_cacheable: false,
         };
         let legacy = encode_raster(&image).unwrap();
         assert_eq!(legacy[20], u8::from(alpha));
@@ -1175,4 +1178,38 @@ fn clearing_persistent_cache_during_http_cannot_repopulate_it_or_deliver_old_wor
     server.join().unwrap();
     assert_eq!(cache.usage().unwrap().entries, 0);
     assert!(loader.0.state.lock().unwrap().cache.is_empty());
+}
+
+#[test]
+fn derived_palette_memo_is_bounded_and_follows_the_cache_fence() {
+    let loader = ArtworkLoader::new().unwrap();
+    let stamp = loader.palette_stamp();
+    let mut image = CoverPixels {
+        width: 1,
+        height: 1,
+        rowstride: 3,
+        alpha: false,
+        bytes: vec![185, 34, 68],
+        palette_cacheable: true,
+    };
+    let first = loader.cover_palette(&image, stamp, stamp);
+    assert!(first.is_some());
+    assert_eq!(loader.cover_palette(&image, stamp, stamp), first);
+    assert_eq!(loader.0.state.lock().unwrap().palettes.len(), 1);
+    for value in 0..MAX_PALETTES + 4 {
+        image.bytes[1] = value as u8;
+        assert!(loader.cover_palette(&image, stamp, stamp).is_some());
+    }
+    assert_eq!(loader.0.state.lock().unwrap().palettes.len(), MAX_PALETTES);
+
+    loader.clear_cover_palettes();
+    let cleared = loader.palette_stamp();
+    assert_ne!(cleared, stamp);
+    assert_eq!(loader.cover_palette(&image, stamp, stamp), None);
+    assert!(loader.cover_palette(&image, cleared, stamp).is_some());
+    assert!(loader.0.state.lock().unwrap().palettes.is_empty());
+
+    image.palette_cacheable = false;
+    assert!(loader.cover_palette(&image, cleared, cleared).is_some());
+    assert!(loader.0.state.lock().unwrap().palettes.is_empty());
 }

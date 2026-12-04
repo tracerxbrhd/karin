@@ -146,6 +146,77 @@ fn assert_centered_music_cluster(pane: &TrackPane) {
     }
 }
 
+fn assert_track_replacement(window: &adw::ApplicationWindow, pane: &TrackPane) {
+    let settings = pane.widget.settings();
+    let animations = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let high_contrast = adw::StyleManager::default().is_high_contrast();
+    let (loader, cover) = crate::artwork::cached_cover_fixture();
+
+    let first = track("42", "Leaving track");
+    pane.set_track(Some(&first), None);
+    pane.set_playback("", true, true);
+    test_input::wait_for_layout(window, &pane.play);
+    let previous = pane.transition.previous();
+    let mut second = track("43", "Incoming track");
+    second.cover = Some(cover);
+    pane.set_track(Some(&second), Some(&loader));
+    pane.set_playback("", true, true);
+    assert_eq!(pane.selected().as_ref(), Some(&second));
+    assert_eq!(pane.title.text(), "Incoming track");
+    assert_eq!(previous.is_visible(), !high_contrast);
+    assert_eq!(pane.play.is_sensitive(), high_contrast);
+    assert!(!previous.can_target() && !previous.is_focusable());
+    if let Some(texture) = previous.paintable().and_downcast::<gtk::gdk::Texture>() {
+        assert!(texture.width() <= 560 && texture.height() <= 900);
+        let stride = texture.width() as usize * 4;
+        let mut pixels = vec![0; stride * texture.height() as usize];
+        texture.download(&mut pixels, stride);
+        assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
+        if let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") {
+            texture
+                .save_to_png(std::path::PathBuf::from(directory).join("track-pane-departing.png"))
+                .unwrap();
+        }
+    } else {
+        assert!(high_contrast, "the departing viewport is captured once");
+    }
+    pane.focus_menu();
+    pump_until(|| {
+        !previous.is_visible()
+            && pane.play.is_sensitive()
+            && gtk::prelude::GtkWindowExt::focus(window).is_some_and(|focus| {
+                focus == *pane.menu.upcast_ref::<gtk::Widget>() || focus.is_ancestor(&pane.menu)
+            })
+    });
+    assert!(previous.paintable().is_none());
+    assert_eq!(pane.scroll.opacity(), 1.0);
+
+    settings.set_gtk_enable_animations(false);
+    pane.set_track(Some(&first), Some(&loader));
+    pane.set_playback("", true, true);
+    assert_eq!(pane.scroll.opacity(), 1.0);
+    assert!(pane.play.is_sensitive() && previous.paintable().is_none());
+
+    settings.set_gtk_enable_animations(true);
+    test_input::wait_for_layout(window, &pane.play);
+    if !high_contrast {
+        let late = pane.transition.begin(true).expect("mapped old details");
+        assert!(previous.is_visible() && !pane.play.is_sensitive());
+        // A cover that cannot start or finish cannot keep the pane locked.
+        pump_until(|| !previous.is_visible() && pane.play.is_sensitive());
+        late();
+        assert!(previous.paintable().is_none());
+    }
+    pane.set_track(Some(&second), Some(&loader));
+    // Closing or clearing the pane retires the captured pixels immediately,
+    // even while its replaced thumbnail has a completion queued.
+    pane.set_track(None, None);
+    assert!(previous.paintable().is_none() && !previous.is_visible());
+    assert!(!pane.content.is_visible() && pane.empty.is_visible());
+    settings.set_gtk_enable_animations(animations);
+}
+
 #[test]
 #[ignore = "requires isolated Xvfb, xdotool and GTK; synthetic metadata only"]
 fn native_workspace_track_pane_actions_state_and_cleanup() {
@@ -587,6 +658,7 @@ fn native_workspace_track_pane_actions_state_and_cleanup() {
     assert_eq!(events.borrow().last(), Some(&"add_playlist"));
     assert!(!pane.playlist_action.is_enabled());
     reenter.set(false);
+    assert_track_replacement(&window, &pane);
     click(&window, id, &pane.close);
     assert_eq!(events.borrow().last(), Some(&"close"));
     window.set_content(gtk::Widget::NONE);

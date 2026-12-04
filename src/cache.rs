@@ -81,6 +81,14 @@ pub enum CacheError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct AccountScope([u8; 32]);
 impl AccountScope {
+    pub(crate) fn protected_identity(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn from_protected_identity(identity: [u8; 32]) -> Self {
+        Self(identity)
+    }
+
     pub(crate) fn audio_cache_key(&self) -> [u8; 32] {
         let mut context = b"Karin audio account namespace v2\0".to_vec();
         context.extend_from_slice(&self.0);

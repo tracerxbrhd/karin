@@ -3,6 +3,7 @@
 
 use super::super::{
     player::tests::resize_player_window,
+    test_input::{assert_inline_order, wait_for_layout},
     tests::{capture_native, pump_until},
     track_extras::tests::{Fixture, fixture_window, track},
     workspace::PanelMode,
@@ -11,6 +12,7 @@ use super::*;
 use crate::{
     playback::PlaybackState,
     queue::{ContextKind, PlaybackContext},
+    settings::NowPlayingVisualization,
 };
 use std::{collections::BTreeMap, process::Command, thread};
 
@@ -180,6 +182,42 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let found = String::from_utf8(found.stdout).unwrap();
     let window = found.lines().next().unwrap();
     input(&["windowfocus", window]);
+
+    let ordinary_preferences = this.persistence.borrow().values.clone();
+    let mut compact_preferences = ordinary_preferences.clone();
+    compact_preferences.personalization.player_bar_layout =
+        crate::settings::PlayerBarLayout::Compact;
+    let controls = [
+        this.widgets.play.upcast_ref::<gtk::Widget>(),
+        this.widgets.previous.upcast_ref::<gtk::Widget>(),
+        this.widgets.next.upcast_ref::<gtk::Widget>(),
+        this.widgets.current_info.upcast_ref::<gtk::Widget>(),
+        this.widgets.volume_menu.upcast_ref::<gtk::Widget>(),
+    ];
+    let targets = controls.map(|control| control.compute_bounds(&ui.window).unwrap());
+    let player_height = ui.music.player_bar.height();
+    let worker_position = playing.snapshot().position;
+    this.preferences_changed(compact_preferences.clone());
+    pump_until(|| ui.music.player_bar.height() < player_height);
+    for (control, ordinary) in controls.into_iter().zip(targets) {
+        let bounds = control.compute_bounds(&ui.window).unwrap();
+        assert!(control.is_mapped());
+        assert!(bounds.height() >= ordinary.height() - 1.0);
+        assert!(ui.window.height() as f32 - bounds.y() - bounds.height() >= 24.0);
+    }
+    assert!(this.widgets.progress.is_mapped());
+    assert_eq!(playing.snapshot().generation, generation);
+    assert_eq!(playing.snapshot().position, worker_position);
+    assert_eq!(this.music_serial(), serial);
+    let style = adw::StyleManager::default();
+    let scheme = style.color_scheme();
+    let gtk_settings = gtk::Settings::default().unwrap();
+    let animations = gtk_settings.is_gtk_enable_animations();
+    capture_native("personalization-player-compact");
+    style.set_color_scheme(scheme);
+    gtk_settings.set_gtk_enable_animations(animations);
+    this.preferences_changed(ordinary_preferences);
+    pump_until(|| ui.music.player_bar.height() == player_height);
 
     // Receipt at an ancestor's capture phase proves even a saturated gesture
     // was actually dispatched before checking its unchanged boundary value.
@@ -444,12 +482,33 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     click(&ui.window, window, &this.widgets.current_info);
     pump_until(|| this.panel_mode.get() == PanelMode::TrackInfo && reveal.is_child_revealed());
 
+    let dislike = this.widgets.footer_reactions.dislike.first_child().unwrap();
+    let like = this
+        .widgets
+        .footer_reactions
+        .like
+        .first_child()
+        .unwrap()
+        .first_child()
+        .unwrap();
+    let footer_controls = [
+        dislike,
+        this.widgets.shuffle.clone().upcast(),
+        this.widgets.previous.clone().upcast(),
+        this.widgets.play.clone().upcast(),
+        this.widgets.next.clone().upcast(),
+        this.widgets.repeat.clone().upcast(),
+        like,
+    ];
+    let timeline = this.widgets.progress.parent().unwrap();
     for (width, height, label) in [
         (420, 720, "compact"),
         (900, 650, "medium"),
         (1440, 900, "wide"),
     ] {
         resize_player_window(&ui, width, height);
+        wait_for_layout(&ui.window, &timeline);
+        assert_inline_order(&ui.window, &footer_controls);
         pump_until(|| this.widgets.lyrics.is_mapped() && this.widgets.volume_menu.is_mapped());
         let footer = ui.music.player_bar.compute_bounds(&ui.window).unwrap();
         for control in [
@@ -473,6 +532,22 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
             );
         }
         capture_native(&format!("v08-footer-lyrics-volume-{label}"));
+    }
+    this.preferences_changed(compact_preferences);
+    for (width, height) in [(1440, 900), (600, 720), (420, 720)] {
+        resize_player_window(&ui, width, height);
+        wait_for_layout(&ui.window, &timeline);
+        assert_inline_order(&ui.window, &footer_controls);
+        let track_position = timeline.compute_bounds(&ui.window).unwrap();
+        let seek = this.widgets.progress.compute_bounds(&ui.window).unwrap();
+        let play = this.widgets.play.compute_bounds(&ui.window).unwrap();
+        let center = play.x() + play.width() / 2.0;
+        assert!(
+            track_position.y() >= play.y() + play.height() - 1.0,
+            "compact seek bar remains below transport at width {width}"
+        );
+        assert!((track_position.x() + track_position.width() / 2.0 - center).abs() <= 2.0);
+        assert!(seek.x() < center && center < seek.x() + seek.width());
     }
     assert_eq!(this.music_serial(), serial);
     assert_eq!(
@@ -503,7 +578,7 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let find = |name| {
         let mut pending = vec![mini.clone().upcast::<gtk::Widget>()];
         loop {
-            let widget = pending.pop().expect("Mini volume control exists");
+            let widget = pending.pop().expect("Mini control exists");
             if widget.widget_name() == name {
                 break widget;
             }
@@ -517,6 +592,34 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     let mini_menu = find("karin-mini-volume-menu")
         .downcast::<gtk::MenuButton>()
         .unwrap();
+    let mini_controls = find("karin-mini-controls");
+    wait_for_layout(&mini, &mini_controls);
+    assert_inline_order(
+        &mini,
+        &[
+            "music-current-dislike",
+            "karin-mini-shuffle",
+            "karin-mini-previous",
+            "karin-mini-play",
+            "karin-mini-next",
+            "karin-mini-repeat",
+            "music-current-like",
+            "karin-mini-volume-menu",
+        ]
+        .map(find),
+    );
+    let play = find("karin-mini-play").compute_bounds(&mini).unwrap();
+    for control in [
+        find("music-current-like"),
+        find("music-current-dislike"),
+        mini_menu.clone().upcast(),
+    ] {
+        assert!(control.is_mapped());
+        let bounds = control.compute_bounds(&mini).unwrap();
+        assert!((bounds.y() + bounds.height() / 2.0 - play.y() - play.height() / 2.0).abs() <= 1.0);
+        assert!(bounds.width() >= 32.0 && bounds.height() >= 32.0);
+    }
+    assert!(mini.width() < 360 && mini.height() <= 215);
     let mini_feedback = find("karin-mini-volume-wheel-percent")
         .downcast::<gtk::Label>()
         .unwrap();
@@ -539,6 +642,114 @@ fn native_v08_footer_lyrics_and_volume_scroll() {
     input(&["key", "--clearmodifiers", "Escape"]);
     pump_until(|| !mini_popup.is_mapped());
     assert!(mini.is_mapped());
+
+    let visualization = this.music_audio_visualization().unwrap();
+    let backdrop = find("karin-mini-backdrop")
+        .downcast::<crate::ui::music::MiniBackdrop>()
+        .unwrap();
+    let mini_size = (mini.width(), mini.height());
+    let title_width = find("karin-mini-title").width();
+    let backdrop_node = || {
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
+            &snapshot,
+            f64::from(backdrop.width()),
+            f64::from(backdrop.height()),
+        );
+        snapshot.to_node().map(|node| node.serialize())
+    };
+    let configure = |mode, mini_enabled| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.personalization.now_playing_visualization = mode;
+        values.personalization.mini_player_visualization = mini_enabled;
+        this.preferences_changed(values);
+    };
+    let settings = mini.settings();
+    let animations = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    configure(NowPlayingVisualization::Wave, true);
+    assert_eq!(visualization.subscriber_count(), 0, "paused and muted Mini");
+    this.seek_music(std::time::Duration::ZERO);
+    this.set_music_volume(0.35);
+    this.toggle_music();
+    let high_contrast =
+        adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(&mini)).is_high_contrast();
+    if !high_contrast {
+        pump_until(|| {
+            visualization.subscriber_count() == 1
+                && !backdrop.audio_motion_is_neutral()
+                && backdrop_node().is_some()
+        });
+        assert_eq!((mini.width(), mini.height()), mini_size);
+        assert!(find("karin-mini-title").width() >= title_width);
+        let capture_mini = |label| {
+            if let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") {
+                let paintable = gtk::WidgetPaintable::new(Some(&mini));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, f64::from(mini.width()), f64::from(mini.height()));
+                let output = std::path::PathBuf::from(directory)
+                    .join(format!("personalization-mini-spectrum-{label}.png"));
+                mini.renderer()
+                    .unwrap()
+                    .render_texture(snapshot.to_node().unwrap(), None)
+                    .save_to_png(output)
+                    .unwrap();
+            }
+        };
+        capture_mini("playing");
+        this.toggle_music();
+        pump_until(|| visualization.subscriber_count() == 0);
+        pump_until(|| {
+            backdrop.audio_motion_is_neutral()
+                && backdrop.audio_motion_idle_for_test()
+                && backdrop_node().is_some()
+        });
+        let resting_spectrum = backdrop_node().unwrap();
+        capture_mini("paused");
+
+        configure(NowPlayingVisualization::Spectrum, true);
+        wait_for_layout(&mini, &backdrop);
+        assert_eq!(backdrop_node().as_ref(), Some(&resting_spectrum));
+        assert_eq!(visualization.subscriber_count(), 0);
+        assert!(backdrop.audio_motion_idle_for_test());
+        assert_eq!((mini.width(), mini.height()), mini_size);
+        assert_eq!(find("karin-mini-title").width(), title_width);
+
+        configure(NowPlayingVisualization::Off, true);
+        pump_until(|| backdrop_node().is_none());
+        assert_eq!(visualization.subscriber_count(), 0);
+        configure(NowPlayingVisualization::Spectrum, true);
+        pump_until(|| backdrop_node().as_ref() == Some(&resting_spectrum));
+        this.toggle_music();
+        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
+
+        configure(NowPlayingVisualization::Spectrum, false);
+        pump_until(|| visualization.subscriber_count() == 0 && backdrop_node().is_none());
+        configure(NowPlayingVisualization::Spectrum, true);
+        pump_until(|| visualization.subscriber_count() == 1 && !backdrop.audio_motion_is_neutral());
+        this.open_now_playing();
+        pump_until(|| visualization.subscriber_count() == 2);
+        assert!(this.close_now_playing(false));
+        pump_until(|| visualization.subscriber_count() == 1);
+        assert!(mini.is_mapped());
+        settings.set_gtk_enable_animations(false);
+        pump_until(|| visualization.subscriber_count() == 0 && backdrop.audio_motion_is_neutral());
+        settings.set_gtk_enable_animations(true);
+        pump_until(|| visualization.subscriber_count() == 1);
+        this.open_now_playing();
+        pump_until(|| visualization.subscriber_count() == 2);
+        mini.set_visible(false);
+        pump_until(|| !mini.is_mapped() && visualization.subscriber_count() == 1);
+        this.set_music_volume(0.0);
+        pump_until(|| visualization.subscriber_count() == 0);
+        assert!(this.close_now_playing(false));
+    } else {
+        pump_until(|| playing.snapshot().state == PlaybackState::Playing);
+        assert_eq!(visualization.subscriber_count(), 0);
+        assert!(backdrop.audio_motion_is_neutral());
+        assert!(backdrop_node().is_none());
+    }
+    settings.set_gtk_enable_animations(animations);
     drop(volume_subscription);
     let cleanup = ui.close_for_smoke();
     drop(this);

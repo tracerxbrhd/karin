@@ -19,11 +19,13 @@ mod catalog_view;
 mod collection_filter;
 mod collection_hero;
 mod collection_overview;
+mod collection_saved;
 mod continuous_loading;
 #[cfg(test)]
 mod design_tests;
 #[cfg(test)]
 mod diagnostic_tests;
+mod discovery;
 mod home;
 mod interactions;
 mod login;
@@ -33,11 +35,13 @@ mod navigation;
 mod navigation_tests;
 mod now_playing;
 mod now_playing_host;
+mod offline_page;
 mod open_catalog_link;
 mod persistence;
 mod playback_restore;
 mod player;
 mod player_bar;
+mod playlist_cache;
 mod playlist_creation;
 mod playlist_grid;
 mod playlist_management;
@@ -65,8 +69,10 @@ mod welcome;
 mod workspace;
 mod wrap_row;
 pub(super) use mini::{MiniCommand, MiniPlayback, MiniSnapshot};
+pub(super) use now_playing::MiniBackdrop;
 pub(super) use player::music_time as mini_time;
 pub(super) use player_bar::{repeat_button, set_order_presentation};
+pub(super) use reactions::ReactionSlots;
 use requests::{Operation, Requests};
 pub(super) use search_header::back_button_content;
 type PendingJob = Box<dyn FnOnce(&Rc<Controller>, u64)>;
@@ -105,6 +111,7 @@ pub(super) struct MusicPane {
 struct Model {
     token: Option<AccessToken>,
     account_valid: bool,
+    offline: bool,
     busy: bool,
     auth_busy: bool,
     closed: bool,
@@ -146,13 +153,17 @@ struct Widgets {
     home_recommendations: home::carousel::Carousel,
     home_wave: home::WaveParts,
     home_library: home::library::Library,
+    discovery: Rc<discovery::Discovery>,
+    offline_pages: [offline_page::Page; 4],
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
-    nav_labels: [gtk::Label; 3],
+    primary_segments: gtk::Box,
+    nav_labels: [gtk::Label; 4],
     nav_wave: gtk::ToggleButton,
     nav_liked: gtk::ToggleButton,
     nav_playlists: gtk::ToggleButton,
+    nav_discovery: gtk::ToggleButton,
     nav_search: gtk::Button,
     search_header: search_header::SearchHeader,
     library_feedback: gtk::Box,
@@ -183,7 +194,7 @@ struct Widgets {
     current_art: gtk::Box,
     current_art_button: gtk::Button,
     current_info: gtk::Button,
-    current_like_slot: gtk::Box,
+    footer_reactions: ReactionSlots,
     player_main: gtk::Box,
     player_revealer: gtk::Revealer,
     position: gtk::Label,
@@ -212,6 +223,8 @@ struct Controller {
     launch_browser: fn(&str) -> Result<(), AuthError>,
     window: glib::WeakRef<adw::ApplicationWindow>,
     login_dialog: RefCell<Option<LoginDialog>>,
+    login_generation: Cell<u64>,
+    offline_login_token: RefCell<Option<AccessToken>>,
     retiring_logins: RefCell<Vec<glib::WeakRef<adw::Dialog>>>,
     logout_confirmation: RefCell<Option<account::LogoutConfirmation>>,
     delivery_dialog: RefCell<Option<adw::Dialog>>,
@@ -221,6 +234,7 @@ struct Controller {
     search_input: search_view::SearchInput,
     mutation_busy: Cell<bool>,
     artwork: Option<ArtworkLoader>,
+    accent: super::style::AccentPresentation,
     player: RefCell<player::MusicPlayback>,
     radio: RefCell<radio::RadioLifecycle>,
     wave_settings_read: RefCell<Option<wave_settings::PendingRead>>,
@@ -234,6 +248,7 @@ struct Controller {
     navigation_history: navigation::History,
     info_selection: RefCell<Option<workspace::InfoSelection>>,
     info_host: RefCell<Option<workspace::InfoHost>>,
+    navigation_host: RefCell<Option<workspace::NavigationHost>>,
     info_observed: RefCell<Option<workspace::CurrentOccurrence>>,
     info_target_epoch: Cell<u64>,
     pending_catalog_link: Cell<Option<CatalogLink>>,
@@ -242,11 +257,12 @@ struct Controller {
     catalog_rows: RefCell<catalog_layout::CatalogRows>,
     current_art_cover: RefCell<Option<Option<CoverArt>>>,
     current_reactions: RefCell<Option<Rc<reactions::ReactionControls>>>,
-    mini_reactions_host: glib::WeakRef<gtk::Box>,
+    mini_reactions_host: RefCell<std::rc::Weak<ReactionSlots>>,
     detail_like_controls: RefCell<Vec<interactions::DetailLike>>,
     catalog: RefCell<Option<crate::catalog_cache::CachedCatalog>>,
     playlist_dialog: RefCell<Option<adw::Dialog>>,
     playlist_management: RefCell<playlist_management::State>,
+    playlist_cache: playlist_cache::State,
     can_create_playlist: Cell<bool>,
     detail_refresh: RefCell<Option<DetailRefresh>>,
     refreshing_detail: Cell<bool>,
@@ -310,15 +326,17 @@ impl MusicPane {
             Some(MusicService::for_application_fixture(&fixture.origin)),
             Arc::new(OfflineProvider),
             launch_system_browser,
-            persistence::State::application_fixture(),
+            persistence::State::application_fixture(fixture),
         );
         pane.controller.set_fixture_resolver(
             crate::stream::StreamResolver::for_application_fixture(&fixture.origin),
         );
         // Use the normal account-validation and library-loading worker path.
-        let controller = pane.controller.clone();
-        let token = fixture.token();
-        glib::idle_add_local_once(move || controller.authenticate(token));
+        if !fixture.restores_fixture_account() {
+            let controller = pane.controller.clone();
+            let token = fixture.token();
+            glib::idle_add_local_once(move || controller.authenticate(token));
+        }
         pane
     }
 
@@ -451,9 +469,16 @@ impl MusicPane {
             "Плейлисты",
             "win.music-playlists",
         );
-        nav_liked.set_group(Some(&nav_wave));
-        nav_playlists.set_group(Some(&nav_wave));
-        for button in [&nav_wave, &nav_liked, &nav_playlists] {
+        let (nav_discovery, label_discovery) = search_header::section_button(
+            "music-tab-discovery",
+            "karin-discover-symbolic",
+            "Что послушать",
+            "win.music-discovery",
+        );
+        for button in [&nav_liked, &nav_playlists, &nav_discovery] {
+            button.set_group(Some(&nav_wave));
+        }
+        for button in [&nav_wave, &nav_discovery, &nav_liked, &nav_playlists] {
             segments.append(button);
         }
         nav_wave.set_active(true);
@@ -472,6 +497,7 @@ impl MusicPane {
         // entire window even when the visible page fits a compact allocation.
         stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
+        stack.set_transition_duration(navigation::SECTION_FADE_MS);
         stack.set_widget_name("music-sections");
         // The window owns one adaptive navigation surface. Internal pages
         // expose this stack to that surface and to keyboard actions.
@@ -487,9 +513,13 @@ impl MusicPane {
             home_library,
         } = home::HomeParts::new();
         stack.add_titled(&home, Some("home"), "Главная");
-        // These retained discovery views are loaded only when shown.
+        // These retained views are loaded only when shown.
         stack.add_named(&wave_tools, Some("wave-tools"));
         stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
+        let discovery = Rc::new(discovery::Discovery::new());
+        stack.add_titled(&discovery.widget, Some("discovery"), "Что послушать");
+        let offline_pages =
+            offline_page::Section::ALL.map(|section| offline_page::Page::new(&stack, section));
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -638,6 +668,7 @@ impl MusicPane {
 
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 12);
         stack.add_named(&detail, Some("detail"));
+        navigation::keep_input_on_selected_page(&stack);
         let player_bar::PlayerBarParts {
             player_bar,
             arrange_for_width,
@@ -649,7 +680,7 @@ impl MusicPane {
             current_art,
             current_art_button,
             current_info,
-            current_like_slot,
+            footer_reactions,
             position,
             player_status,
             play,
@@ -701,13 +732,17 @@ impl MusicPane {
             home_recommendations,
             home_wave,
             home_library,
+            discovery,
+            offline_pages,
             stack,
             library_mode,
             primary_navigation: navigation,
-            nav_labels: [label_wave, label_liked, label_playlists],
+            primary_segments: segments,
+            nav_labels: [label_wave, label_discovery, label_liked, label_playlists],
             nav_wave,
             nav_liked,
             nav_playlists,
+            nav_discovery,
             nav_search,
             search_header,
             library_feedback,
@@ -738,7 +773,7 @@ impl MusicPane {
             current_art,
             current_art_button,
             current_info,
-            current_like_slot,
+            footer_reactions,
             player_main,
             player_revealer,
             position,
@@ -764,12 +799,15 @@ impl MusicPane {
             provider,
             launch_browser,
             login_dialog: RefCell::new(None),
+            login_generation: Cell::new(0),
+            offline_login_token: RefCell::new(None),
             retiring_logins: RefCell::new(Vec::new()),
             logout_confirmation: RefCell::new(None),
             delivery_dialog: RefCell::new(None),
             model: RefCell::new(Model {
                 token: None,
                 account_valid: false,
+                offline: false,
                 busy: false,
                 auth_busy: false,
                 closed: false,
@@ -795,6 +833,7 @@ impl MusicPane {
             search_input: search_view::SearchInput::default(),
             mutation_busy: Cell::new(false),
             artwork,
+            accent: super::style::AccentPresentation::new(window),
             player: RefCell::new(player::MusicPlayback::default()),
             radio: RefCell::new(radio::RadioLifecycle::default()),
             wave_settings_read: RefCell::new(None),
@@ -808,6 +847,7 @@ impl MusicPane {
             navigation_history: navigation::History::default(),
             info_selection: RefCell::new(None),
             info_host: RefCell::new(None),
+            navigation_host: RefCell::new(None),
             info_observed: RefCell::new(None),
             info_target_epoch: Cell::new(0),
             pending_catalog_link: Cell::new(None),
@@ -816,11 +856,12 @@ impl MusicPane {
             catalog_rows: RefCell::new(catalog_layout::CatalogRows::default()),
             current_art_cover: RefCell::new(None),
             current_reactions: RefCell::new(None),
-            mini_reactions_host: glib::WeakRef::new(),
+            mini_reactions_host: RefCell::default(),
             detail_like_controls: RefCell::new(Vec::new()),
             catalog: RefCell::new(None),
             playlist_dialog: RefCell::new(None),
             playlist_management: RefCell::new(playlist_management::State::default()),
+            playlist_cache: playlist_cache::State::default(),
             can_create_playlist: Cell::new(true),
             detail_refresh: RefCell::new(None),
             refreshing_detail: Cell::new(false),
@@ -859,7 +900,7 @@ impl MusicPane {
 
     pub(super) fn toolbar_with_player(&self, toolbar: &adw::ToolbarView) -> gtk::Box {
         toolbar.add_bottom_bar(&self.player_bar);
-        player_bar::toolbar_frame(toolbar, self.arrange_player_for_width.clone())
+        self.personalized_toolbar_frame(toolbar)
     }
 
     /// Explicit metadata-only delivery experiment using this Music session.
@@ -878,6 +919,7 @@ impl MusicPane {
                 self.controller.widgets.nav_liked.clone().upcast()
             }
             "music-playlists" => self.controller.widgets.nav_playlists.clone().upcast(),
+            "music-discovery" => self.controller.widgets.nav_discovery.clone().upcast(),
             "music-home" => self.controller.widgets.nav_wave.clone().upcast(),
             "music-queue" => self.controller.widgets.queue_rows.clone().upcast(),
             _ => self.controller.widgets.login.clone().upcast(),
@@ -886,21 +928,6 @@ impl MusicPane {
 
     pub(in crate::ui) fn header_navigation(&self) -> &gtk::Box {
         &self.controller.widgets.primary_navigation
-    }
-
-    pub(in crate::ui) fn add_compact_navigation_setters(&self, breakpoint: &adw::Breakpoint) {
-        self.add_navigation_label_setters(breakpoint);
-        breakpoint.add_setter(
-            &self.controller.widgets.nav_search,
-            "width-request",
-            Some(&20.to_value()),
-        );
-    }
-
-    pub(in crate::ui) fn add_navigation_label_setters(&self, breakpoint: &adw::Breakpoint) {
-        for label in &self.controller.widgets.nav_labels {
-            breakpoint.add_setter(label, "visible", Some(&false.to_value()));
-        }
     }
 
     pub(in crate::ui) fn workspace_surface(&self) -> gtk::Box {
@@ -1097,6 +1124,10 @@ impl Controller {
         self.connect_account_menu();
         self.connect_home_player();
         self.connect_home_carousels();
+        self.widgets.discovery.bind(self);
+        for page in &self.widgets.offline_pages {
+            page.bind(self);
+        }
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1177,16 +1208,9 @@ impl Controller {
                     {
                         this.close_global_search(false);
                     }
-                    this.widgets
-                        .nav_wave
-                        .set_active(route.as_deref() == Some("home"));
-                    this.widgets
-                        .nav_liked
-                        .set_active(matches!(route.as_deref(), Some("collection" | "library")));
-                    this.widgets
-                        .nav_playlists
-                        .set_active(route.as_deref() == Some("playlists"));
+                    this.sync_primary_navigation(route.as_deref());
                     this.model.borrow_mut().view_generation += 1;
+                    this.schedule_visible_feed_scroll_restore();
                     this.interrupt_feed_reads(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Delivery);
@@ -1261,6 +1285,7 @@ impl Controller {
                 "playlists",
                 &["<Primary>3", "<Primary>p"][..],
             ),
+            ("music-discovery", "discovery", &["<Primary>4"][..]),
             ("music-search", "search", &["<Primary>f"][..]),
         ] {
             let action = gio::SimpleAction::new(name, None);
@@ -1309,6 +1334,10 @@ impl Controller {
     fn render_controls(&self) {
         let model = self.model.borrow();
         let ready = model.account_valid && !model.closed;
+        let offline = model.offline;
+        if let Some(artwork) = &self.artwork {
+            artwork.set_offline(offline);
+        }
         let restoring = !ready && self.persistence.borrow().checking_saved_session();
         let signing_in = model.auth_busy || (model.busy && self.login_dialog.borrow().is_some());
         self.widgets.welcome.render(
@@ -1323,35 +1352,48 @@ impl Controller {
             self.widgets.home_player.render(None, self.artwork.as_ref());
             self.widgets.home_wave_presets.clear();
             self.widgets.home_recommendations.clear();
+            self.widgets.discovery.clear();
         }
         self.widgets.player_surface.set_visible(ready);
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
+        self.collection_overview.set_offline(offline);
+        self.collection_overview
+            .saved
+            .set_login_available(offline && self.offline_login_available());
+        let offline_busy = offline && self.requests.borrow().occupied(Operation::Account);
+        if offline {
+            let login = self.offline_login_available();
+            for page in &self.widgets.offline_pages {
+                page.update(login, offline_busy);
+            }
+        }
         self.widgets.nav_liked.set_sensitive(ready);
         self.widgets.nav_playlists.set_sensitive(ready);
+        self.widgets.nav_discovery.set_sensitive(ready);
         self.widgets.nav_search.set_sensitive(ready);
         self.widgets.library_refresh.set_sensitive(ready);
         // Independent lanes accept actions during unrelated work. Repeated
         // requests in one lane retain only the latest pending action.
-        self.widgets
-            .search
-            .set_sensitive(model.account_valid && !model.closed);
+        self.widgets.search.set_sensitive(ready && !offline);
         self.widgets.library_next.set_sensitive(ready);
         self.widgets.library_previous.set_sensitive(ready);
         self.widgets.search_next.set_sensitive(ready);
         self.widgets.search_previous.set_sensitive(ready);
         if let Some(window) = self.window.upgrade() {
             for name in [
+                "music-home",
                 "music-collection",
                 "music-library",
                 "music-playlists",
+                "music-discovery",
                 "music-search",
             ] {
                 if let Some(action) = window
                     .lookup_action(name)
                     .and_downcast::<gio::SimpleAction>()
                 {
-                    action.set_enabled(ready);
+                    action.set_enabled(name == "music-home" || ready);
                 }
             }
         }
@@ -1392,7 +1434,9 @@ impl Controller {
         self.close_playback_restore();
         self.retire_playlist_management();
         self.cancel_radio();
+        self.cancel_playlist_cache();
         self.close_persistence();
+        self.apply_discord_presence_preference(false);
         self.clear_cache_presence();
         self.dismiss_delivery_probe();
         self.dismiss_logout_confirmation();
@@ -1471,6 +1515,7 @@ impl Controller {
                 token.invalidate();
             }
             model.account_valid = false;
+            model.offline = false;
             model.auth_busy = false;
             model.busy = false;
             model.queue.clear();
@@ -1488,6 +1533,7 @@ impl Controller {
                 attempt.cancel();
             }
         }
+        self.stop_offline_reconnect();
         self.clear_track_feeds();
         self.dismiss_login();
         self.clear_workspace();
@@ -1508,6 +1554,7 @@ impl Controller {
         self.clear_search_feedback();
         clear_box(&self.widgets.library_feedback);
         clear_box(&self.widgets.library_hero);
+        self.collection_overview.set_offline(false);
         self.render_collection_overview();
         clear_box(&self.widgets.detail);
         self.widgets.library_next.set_visible(false);
@@ -1569,6 +1616,13 @@ impl Controller {
         work: impl FnOnce(MusicService, AccessToken) -> Result<R, MusicError> + Send + 'static,
         done: impl FnOnce(&Rc<Self>, Result<R, MusicError>) + 'static,
     ) {
+        if !matches!(operation, Operation::Account | Operation::SavedCollection)
+            && self.offline_session()
+        {
+            done(self, Err(MusicError::Network));
+            self.finish_job(operation, serial);
+            return;
+        }
         let (Some(app), Some(service)) = (self.app.upgrade(), self.service.clone()) else {
             done(self, Err(MusicError::Configuration));
             self.finish_job(operation, serial);
@@ -1588,7 +1642,21 @@ impl Controller {
             self.finish_job(operation, serial);
             return;
         };
-        if token.is_expired() {
+        if token.is_invalidated()
+            || (token.is_expired()
+                && !(self.offline_session() && operation == Operation::SavedCollection))
+        {
+            if !token.is_invalidated()
+                && (self.retain_expired_local_account()
+                    || (operation == Operation::Account
+                        && self.restore_offline_without_online_access()))
+            {
+                if self.requests.borrow().current(operation, serial) {
+                    done(self, Err(MusicError::Unauthenticated));
+                }
+                self.finish_job(operation, serial);
+                return;
+            }
             self.logout();
             self.widgets
                 .status
@@ -2378,6 +2446,7 @@ mod tests {
             "music-collection",
             "music-library",
             "music-playlists",
+            "music-discovery",
             "music-search",
             "music-queue",
         ] {
@@ -2842,20 +2911,6 @@ mod tests {
         // Retiring its loaded snapshot must restart at page zero/new epoch,
         // never append the next cursor to the former membership snapshot.
         let old_epoch = liked_feed.data.borrow().epoch;
-        let old_play = first_row
-            .child()
-            .and_downcast::<gtk::Box>()
-            .and_then(|body| {
-                let mut child = body.first_child();
-                while let Some(widget) = child {
-                    child = widget.next_sibling();
-                    if widget.widget_name() == "music-track-play" {
-                        return widget.downcast::<gtk::Button>().ok();
-                    }
-                }
-                None
-            })
-            .expect("retained source row Play action");
         let old_menu = first_row
             .child()
             .unwrap()
@@ -2914,7 +2969,9 @@ mod tests {
             50
         );
         assert!(this.model.borrow().queue.items().is_empty());
-        old_play.emit_clicked();
+        first_row
+            .activate_action("catalog-row.activate", None)
+            .unwrap();
         assert!(
             this.model.borrow().queue.items().is_empty(),
             "retired-source actions cannot play against a new membership cursor"

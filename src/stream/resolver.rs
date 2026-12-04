@@ -7,6 +7,7 @@ use gtk::glib::{Checksum, ChecksumType};
 
 use super::*;
 use crate::playback::{RemotePlaybackSource, permitted_media_host};
+use crate::settings::AudioQuality;
 
 // This fixed checksum prefix is part of the public legacy delivery protocol.
 const LEGACY_CHECKSUM_PREFIX: &[u8] = b"XGRlBW9FXlekgbPrRHuSiA";
@@ -21,6 +22,7 @@ pub(crate) struct HttpResourceIdentity {
     request: [u8; 32],
     locator: [u8; 32],
     binding: crate::audio_cache::http_policy::ResourceBinding,
+    bitrate: u32,
 }
 
 impl HttpResourceIdentity {
@@ -53,7 +55,7 @@ impl HttpResourceIdentity {
         schema: u8,
     ) -> Self {
         let host = parts.host.to_ascii_lowercase();
-        let bitrate = bitrate.to_be_bytes();
+        let bitrate_bytes = bitrate.to_be_bytes();
         // Retain the v1 locator recipe so existing complete records remain
         // candidates. Locator changes are not assertions about changed bytes.
         let locator = identity_hash(
@@ -63,7 +65,7 @@ impl HttpResourceIdentity {
                 host.as_bytes(),
                 parts.path.as_bytes(),
                 b"audio/mpeg;codec=mp3",
-                &bitrate,
+                &bitrate_bytes,
             ],
         );
         let binding = crate::audio_cache::http_policy::ResourceBinding {
@@ -82,7 +84,12 @@ impl HttpResourceIdentity {
             request: request_hash,
             locator,
             binding,
+            bitrate,
         }
+    }
+
+    pub(crate) fn bitrate(&self) -> u32 {
+        self.bitrate
     }
 
     pub(crate) fn hash(&self) -> [u8; 32] {
@@ -165,6 +172,10 @@ impl fmt::Debug for PreparedAudioOffer {
 }
 
 impl PreparedAudioOffer {
+    pub(crate) fn bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
     /// The original process-only admission deadline; local preparation must
     /// not extend it while waiting for disk work or the GTK/worker handoff.
     pub(crate) fn expires_at(&self) -> Instant {
@@ -229,10 +240,16 @@ impl PreparedAudioOffer {
 /// request's namespace/group/file path. Its XML host/path are physical placement
 /// and may be rewritten by regional delivery. Keep the complete opaque path;
 /// neither a basename nor the legacy MD5 address checksum identifies bytes.
+#[cfg(test)]
 fn logical_descriptor_object(url: &Url) -> Option<[u8; 32]> {
+    logical_descriptor_object_at(url, None)
+}
+
+fn logical_descriptor_object_at(url: &Url, fixture_origin: Option<&Url>) -> Option<[u8; 32]> {
     let trusted = url.scheme() == "https"
         && url.host_str() == Some("storage.mds.yandex.net")
-        && url.port_or_known_default() == Some(443);
+        && url.port_or_known_default() == Some(443)
+        || fixture_origin.is_some_and(|origin| url.origin() == origin.origin());
     #[cfg(test)]
     let trusted = trusted
         || (url.scheme() == "http"
@@ -309,6 +326,7 @@ fn logical_descriptor_object(url: &Url) -> Option<[u8; 32]> {
 pub struct StreamResolver {
     transport: DeliveryProbe,
     media_fixture_origin: Option<Url>,
+    quality: AudioQuality,
 }
 
 impl fmt::Debug for StreamResolver {
@@ -322,7 +340,13 @@ impl StreamResolver {
         Ok(Self {
             transport: DeliveryProbe::new()?,
             media_fixture_origin: None,
+            quality: AudioQuality::default(),
         })
+    }
+
+    pub(crate) fn with_audio_quality(mut self, quality: AudioQuality) -> Self {
+        self.quality = quality;
+        self
     }
 
     /// Resolve only after an explicit user playback action. Existing Music
@@ -442,7 +466,10 @@ impl StreamResolver {
             return Err(report);
         }
         let offer = PreparedAudioOffer {
-            logical: logical_descriptor_object(&url),
+            logical: logical_descriptor_object_at(
+                &url,
+                self.transport.metadata_fixture_origin.as_ref(),
+            ),
             url,
             bitrate,
             variant: selected_variant(bitrate, gain),
@@ -608,10 +635,9 @@ impl StreamResolver {
                 }
             };
             let bitrate = option.bitrate_in_kbps.unwrap_or(0);
-            if selected
-                .as_ref()
-                .is_none_or(|(selected_bitrate, _, _)| bitrate > *selected_bitrate)
-            {
+            if selected.as_ref().is_none_or(|(selected_bitrate, _, _)| {
+                bitrate_rank(self.quality, bitrate) > bitrate_rank(self.quality, *selected_bitrate)
+            }) {
                 selected = Some((bitrate, url, option.gain));
             }
         }
@@ -657,7 +683,26 @@ impl StreamResolver {
                 metadata_fixture_origin: Some(fixture(metadata_origin)),
             },
             media_fixture_origin: Some(fixture(media_origin)),
+            quality: AudioQuality::default(),
         }
+    }
+}
+
+fn bitrate_rank(quality: AudioQuality, bitrate: u32) -> (u8, u32) {
+    if bitrate == 0 {
+        // Missing optional metadata remains playable as a last resort.
+        return (0, 0);
+    }
+    let ceiling = match quality {
+        AudioQuality::Economy => 128,
+        AudioQuality::Standard => 192,
+        AudioQuality::High => u32::MAX,
+    };
+    if bitrate <= ceiling {
+        (2, bitrate)
+    } else {
+        // If every known offer exceeds the preference, choose the smallest.
+        (1, u32::MAX - bitrate)
     }
 }
 

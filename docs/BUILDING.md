@@ -122,6 +122,32 @@ Enable closing to the tray in Karin's settings and close the main window. Click 
 open and hide Karin Mini. Verify its transport, seek and volume against the same playback session.
 Use Open Karin to restore the main window and Quit from the tray menu to exit.
 
+### Offline playback acceptance
+
+Use the same committed source for the native executable and the Flatpak bundle.
+The executable fixture uses a private XDG profile, a synthetic account and
+original MP3 audio. Its cacheable HTTP reply includes Date, Age, a strong ETag
+and Last-Modified, with no explicit freshness lifetime.
+
+```sh
+dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
+  python3 scripts/test-application-fixture.py target/debug/karin \
+  --offline-cache-acceptance --out /tmp/karin-native-offline-proof
+```
+
+For Flatpak, install the candidate bundle in a separate user installation
+using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Repeat the command
+with the installed candidate executable as the first argument and add
+`--flatpak-ref io.github.tracerxbrhd.Karin/x86_64/master` (use the actual
+architecture and branch). Keep the isolated installation variables set for
+both installation and testing.
+
+The seed run signs in, saves the recording through the normal HTTP cache and
+closes. The next process runs in a separate Linux network namespace with no
+route and unreachable loopback. The fixture checks the saved collection,
+local cache source, and advancing GStreamer playback position through MPRIS.
+Its output lists the package revision and the namespace validation.
+
 ### Pinned release sources
 
 For a pushed, reviewed commit, generate the standalone manifest and corresponding packages.

@@ -549,6 +549,12 @@ fn current_access_renewal_can_reuse_the_existing_audio_cache() {
     )
     .unwrap();
     this.install_audio_cache_for_test(cache.clone(), scope);
+    // The fixture uses an unqualified catalog playlist and needs a retained copy.
+    this.persistence
+        .borrow_mut()
+        .values
+        .auto_audio_cache
+        .set(crate::settings::AutoCacheSource::Catalog, true);
     let engine = start_paused(this, "42");
     pump_until(|| {
         cache.stats().is_ok_and(|stats| stats.entries == 1) && this.cache_work_settled_for_test()

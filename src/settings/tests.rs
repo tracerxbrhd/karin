@@ -45,10 +45,29 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
     assert_eq!(missing, defaults(LoadStatus::Missing));
     assert!(missing.preferences.discord_presence);
     assert!(!missing.preferences.close_to_tray);
+    assert!(
+        !missing
+            .preferences
+            .personalization
+            .mini_player_visualization
+    );
     assert!(!fixture.file().exists());
     assert!(!fixture.file().parent().unwrap().exists());
     let preferences = Preferences {
         ui_style: UiStyle::Karin,
+        personalization: Personalization {
+            accent_mode: AccentMode::Custom,
+            custom_accent: AccentColor::new(0xbb, 0x44, 0x66),
+            navigation_position: NavigationPosition::Right,
+            navigation_presentation: NavigationPresentation::Icons,
+            info_panel_position: InfoPanelPosition::Left,
+            player_bar_layout: PlayerBarLayout::Compact,
+            interface_density: InterfaceDensity::Compact,
+            now_playing_background: NowPlayingBackground::Atmosphere,
+            now_playing_visualization: NowPlayingVisualization::Spectrum,
+            mini_player_visualization: true,
+            now_playing_layout: NowPlayingLayout::Vertical,
+        },
         appearance: Appearance::Dark,
         remember_login: false,
         forget_pending: true,
@@ -59,6 +78,8 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
         discord_presence: false,
         close_to_tray: true,
         volume_percent: 37,
+        audio_quality: AudioQuality::Economy,
+        auto_audio_cache: AutoAudioCache::default(),
     };
     store.save(&preferences).unwrap();
     let reopened = fixture.store().load().unwrap();
@@ -69,6 +90,11 @@ fn persistent_preferences_roundtrip_preserves_private_modes_and_all_choices() {
     assert_eq!(saved["preferences"]["discord_presence"], false);
     assert_eq!(saved["preferences"]["close_to_tray"], true);
     assert_eq!(saved["preferences"]["volume_percent"], 37);
+    assert_eq!(saved["preferences"]["audio_quality"], "economy");
+    assert_eq!(
+        saved["preferences"]["personalization"]["custom_accent"],
+        "#bb4466"
+    );
     let file = std::fs::metadata(fixture.file()).unwrap();
     let directory = std::fs::metadata(fixture.file().parent().unwrap()).unwrap();
     assert_eq!(file.permissions().mode() & 0o7777, 0o600);
@@ -174,6 +200,72 @@ fn omitted_new_preferences_use_safe_defaults_without_accepting_unknown_fields() 
 }
 
 #[test]
+fn audio_quality_roundtrips_and_invalid_values_preserve_other_preferences() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    for quality in AudioQuality::ALL {
+        let preferences = Preferences {
+            audio_quality: quality,
+            forget_pending: true,
+            ..Preferences::default()
+        };
+        store.save(&preferences).unwrap();
+        assert_eq!(store.load().unwrap().preferences, preferences);
+    }
+    for raw in [
+        br#"{"version":3,"preferences":{"forget_pending":true}}"#.as_slice(),
+        br#"{"version":3,"preferences":{"forget_pending":true,"audio_quality":"invalid"}}"#,
+    ] {
+        fixture.replace(raw);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.status, LoadStatus::Loaded);
+        assert!(loaded.preferences.forget_pending);
+        assert_eq!(loaded.preferences.audio_quality, AudioQuality::High);
+    }
+}
+
+#[test]
+fn automatic_audio_cache_defaults_to_collection_and_persists_source_choices() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    store.save(&Preferences::default()).unwrap();
+    assert_eq!(
+        AutoCacheSource::ALL.map(|source| AutoAudioCache::default().enabled(source)),
+        [true, false, false, false, false]
+    );
+
+    for raw in [
+        br#"{"version":1,"preferences":{"appearance":"light"}}"#.as_slice(),
+        br#"{"version":3,"preferences":{"appearance":"light","auto_audio_cache":{"wave":"invalid"}}}"#,
+    ] {
+        fixture.replace(raw);
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.status, LoadStatus::Loaded);
+        assert_eq!(loaded.preferences.appearance, Appearance::Light);
+        assert_eq!(loaded.preferences.auto_audio_cache, AutoAudioCache::default());
+    }
+    store
+        .update(|preferences| {
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Collection, false);
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Wave, true);
+            preferences
+                .auto_audio_cache
+                .set(AutoCacheSource::Search, true);
+        })
+        .unwrap();
+    let saved = fixture.store().load().unwrap().preferences;
+    assert_eq!(saved.appearance, Appearance::Light);
+    assert_eq!(
+        AutoCacheSource::ALL.map(|source| saved.auto_audio_cache.enabled(source)),
+        [false, true, true, false, false]
+    );
+}
+
+#[test]
 fn stored_discord_choices_survive_default_change_and_resave() {
     let fixture = Fixture::new();
     let store = fixture.store();
@@ -237,6 +329,7 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                 loaded.preferences,
                 Preferences {
                     ui_style: UiStyle::System,
+                    personalization: Personalization::default(),
                     appearance: color,
                     remember_login: false,
                     forget_pending: true,
@@ -247,6 +340,8 @@ fn adding_ui_style_migrates_both_old_schemas_without_losing_color_or_private_cho
                     discord_presence: false,
                     close_to_tray: false,
                     volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                    audio_quality: AudioQuality::default(),
+                    auto_audio_cache: AutoAudioCache::default(),
                 }
             );
             // Ordinary save upgrades the envelope, not another store or cache.
@@ -270,6 +365,7 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                 for private_choices in [false, true] {
                     let expected = Preferences {
                         ui_style: UiStyle::System,
+                        personalization: Personalization::default(),
                         appearance,
                         remember_login: private_choices,
                         forget_pending: !private_choices,
@@ -280,6 +376,8 @@ fn retired_style_migrates_to_system_and_roundtrips_every_independent_preference(
                         discord_presence: false,
                         close_to_tray: false,
                         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                        audio_quality: AudioQuality::default(),
+                        auto_audio_cache: AutoAudioCache::default(),
                     };
                     let mut values = serde_json::to_value(&expected).unwrap();
                     values["ui_style"] = serde_json::json!("liquid-glass");
@@ -317,6 +415,7 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
     let store = fixture.store();
     let expected = Preferences {
         ui_style: UiStyle::System,
+        personalization: Personalization::default(),
         appearance: Appearance::Dark,
         remember_login: false,
         forget_pending: true,
@@ -327,6 +426,8 @@ fn unknown_or_malformed_style_never_resets_session_deletion_barrier_or_cache_pol
         discord_presence: true,
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+        audio_quality: AudioQuality::default(),
+        auto_audio_cache: AutoAudioCache::default(),
     };
     store.save(&expected).unwrap();
     for style in [
@@ -367,6 +468,7 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
         for color in [ColorScheme::System, ColorScheme::Light, ColorScheme::Dark] {
             let values = Preferences {
                 ui_style: style,
+                personalization: Personalization::default(),
                 appearance: color,
                 remember_login: false,
                 forget_pending: true,
@@ -377,6 +479,8 @@ fn all_styles_and_color_schemes_roundtrip_independently_without_schema_change() 
                 discord_presence: true,
                 close_to_tray: false,
                 volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+                audio_quality: AudioQuality::default(),
+                auto_audio_cache: AutoAudioCache::default(),
             };
             store.save(&values).unwrap();
             assert_eq!(fixture.store().load().unwrap().preferences, values);
@@ -881,5 +985,129 @@ fn home_catalog_wave_pins_restore_typed_selectors_independently_of_collections()
         serde_json::json!({"source": "artist", "id": 1, "seed": "artist:9"}),
     ] {
         assert!(serde_json::from_value::<CatalogWave>(invalid).is_err());
+    }
+}
+
+#[test]
+fn personalization_migrates_legacy_values_and_recovers_fields_independently() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let legacy = Preferences {
+        appearance: Appearance::Dark,
+        remember_login: false,
+        forget_pending: true,
+        cache_enabled: false,
+        close_to_tray: true,
+        track_info_open: false,
+        volume_percent: 42,
+        ..Preferences::default()
+    };
+    store.save(&legacy).unwrap();
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    assert!(wire["preferences"].get("personalization").is_none());
+    assert_eq!(store.load().unwrap().preferences, legacy);
+
+    let mut expected = legacy.clone();
+    expected.appearance = Appearance::System;
+    expected.personalization.accent_mode = AccentMode::Custom;
+    expected.personalization.now_playing_layout = NowPlayingLayout::Vertical;
+    expected.personalization.info_panel_position = InfoPanelPosition::Left;
+    wire["preferences"]["appearance"] = serde_json::json!(["future-scheme"]);
+    wire["preferences"]["personalization"] = serde_json::json!({
+        "accent_mode": "custom",
+        "custom_accent": "#112233ff",
+        "navigation_position": "future-position",
+        "navigation_presentation": [],
+        "player_bar_layout": true,
+        "interface_density": null,
+        "info_panel_position": "left",
+        "now_playing_background": {"name": "bad format"},
+        "now_playing_motion": "future-motion",
+        "now_playing_wave_sync": "treble",
+        "mini_player_visualization": "not-a-boolean",
+        "now_playing_layout": "horizontal",
+        "future_field": "ignored"
+    });
+    fixture.replace(&serde_json::to_vec(&wire).unwrap());
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.status, LoadStatus::Loaded);
+    assert_eq!(loaded.preferences, expected);
+    store.save(&loaded.preferences).unwrap();
+    assert_eq!(store.load().unwrap().preferences, expected);
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    assert_eq!(
+        migrated["preferences"]["personalization"]["now_playing_layout"],
+        "vertical"
+    );
+    assert_eq!(
+        migrated["preferences"]["personalization"]["now_playing_visualization"],
+        "off"
+    );
+
+    wire["preferences"]["personalization"]["now_playing_motion"] =
+        serde_json::json!("audio-reactive");
+    fixture.replace(&serde_json::to_vec(&wire).unwrap());
+    expected.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
+    assert_eq!(store.load().unwrap().preferences, expected);
+    store.save(&expected).unwrap();
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.file()).unwrap()).unwrap();
+    let design = &migrated["preferences"]["personalization"];
+    assert_eq!(design["now_playing_visualization"], "wave");
+    assert!(design.get("now_playing_wave_sync").is_none());
+    assert_eq!(design["mini_player_visualization"], false);
+    assert!(design.get("now_playing_motion").is_none());
+
+    wire["preferences"]["personalization"] = serde_json::json!(42);
+    fixture.replace(&serde_json::to_vec(&wire).unwrap());
+    expected.personalization = Personalization::default();
+    assert_eq!(store.load().unwrap().preferences, expected);
+}
+
+#[test]
+fn restoring_appearance_leaves_nonvisual_preferences_intact() {
+    let nonvisual = Preferences {
+        remember_login: false,
+        forget_pending: true,
+        cache_enabled: false,
+        cache_limit: CacheLimit::MiB500,
+        track_info_open: false,
+        lyrics_external_auto: true,
+        discord_presence: false,
+        close_to_tray: true,
+        volume_percent: 19,
+        audio_quality: AudioQuality::Standard,
+        ..Preferences::default()
+    };
+    let mut changed = nonvisual.clone();
+    changed.appearance = Appearance::Light;
+    changed.ui_style = UiStyle::Karin;
+    changed.personalization.navigation_position = NavigationPosition::Left;
+    changed.personalization.now_playing_background = NowPlayingBackground::Glow;
+    changed.personalization.now_playing_visualization = NowPlayingVisualization::Wave;
+    changed.personalization.custom_accent = AccentColor::new(200, 70, 200);
+    changed.reset_appearance();
+    assert_eq!(changed, nonvisual);
+    changed.reset_appearance();
+    assert_eq!(changed, nonvisual);
+}
+
+#[test]
+fn custom_accent_is_validated_and_roundtrips_canonical_opaque_srgb() {
+    let color: AccentColor = serde_json::from_str(r##""#aA01ff""##).unwrap();
+    assert_eq!(color.channels(), [170, 1, 255]);
+    assert_eq!(serde_json::to_string(&color).unwrap(), r##""#aa01ff""##);
+    for invalid in [
+        "#abc",
+        "AA01FF",
+        "#11223344",
+        "#gg2233",
+        "#д2233",
+        "red",
+        " #112233",
+    ] {
+        assert!(AccentColor::try_from(invalid.to_string()).is_err());
     }
 }

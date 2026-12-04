@@ -153,6 +153,250 @@ fn home_recommendations_use_the_validated_account_and_normalize_the_landing_feed
     assert!(requests[0].starts_with("GET /landing3?blocks=personalplaylists%2Cnew-releases%2Cnew-playlists&eitherUserId=1234 HTTP/1.1"));
 }
 
+#[test]
+fn discovery_shelves_keep_categories_and_their_own_preview_capacity() {
+    use crate::music::home_recommendations::HomeRecommendation;
+
+    let editorial: Vec<_> = (1..=25)
+        .map(|kind| json!({"type":"playlist","data":{"uid":99,"kind":kind,"title":format!("Pick {kind}")}}))
+        .collect();
+    let body = json!({"result":{"blocks":[
+        {"type":"new-playlists","entities":editorial},
+        {"type":"new-releases","entities":"unsupported"},
+        {"type":"new-releases","entities":[
+            null,
+            {"type":"playlist","data":{"uid":1234,"kind":5,"title":"Wrong type"}},
+            {"type":"album","data":{"id":42,"title":"New album","artists":[{"id":91,"name":"Album artist"}]}},
+            {"type":"album","data":{"id":42,"title":"Duplicate album"}}
+        ]},
+        {"type":"personal-playlists","entities":[
+            {"type":"personal-playlist","data":{"ready":false,"data":{"uid":1234,"kind":6,"title":"Not ready"}}},
+            {"type":"personal-playlist","data":{"ready":true,"data":{"uid":1234,"kind":8,"title":"Playlist of the day","tracks":[
+                {"id":21,"track":{"id":21,"title":"Personal song","available":true}},
+                {"id":21,"track":{"id":21,"title":"Duplicate song","available":true}},
+                {"id":22,"track":{"id":22,"title":"Unavailable song","available":false}},
+                {"id":23}
+            ]}}}
+        ]}
+    ]}})
+    .to_string();
+    let (service, server, listener) = search_fixture(vec![(200, body)]);
+    let shelves = service.discovery_recommendations(&token()).unwrap();
+    assert_eq!(shelves.personal.len(), 1);
+    assert_eq!(shelves.personal[0].title(), "Playlist of the day");
+    assert_eq!(shelves.releases.len(), 1);
+    assert_eq!(shelves.releases[0].title(), "New album");
+    assert!(matches!(
+        &shelves.releases[0],
+        HomeRecommendation::Album { artists, .. } if artists == &["Album artist"]
+    ));
+    assert_eq!(shelves.editorial.len(), 24);
+    assert_eq!(shelves.editorial[0].title(), "Pick 1");
+    assert_eq!(shelves.editorial[23].title(), "Pick 24");
+    assert_eq!(shelves.tracks.len(), 1);
+    assert_eq!(shelves.tracks[0].title, "Personal song");
+    let requests = complete(server, listener);
+    assert!(requests[0].starts_with("GET /landing3?blocks=personalplaylists%2Cnew-releases%2Cnew-playlists&eitherUserId=1234 HTTP/1.1"));
+}
+
+#[test]
+fn discovery_personal_releases_accept_compact_album_credits_and_artwork() {
+    use crate::music::home_recommendations::HomeRecommendation;
+
+    let block = json!({"newReleases":[
+        {"album":{"id":42,"title":"A new album"},
+         "artists":[{"id":91,"name":"Artist"}],
+         "cover":{"uri":"avatars.yandex.net/get-music-content/1/release/%%"}},
+        {"album":{"id":42,"title":"Duplicate"}},
+        {"album":{"id":43,"title":"Unavailable","available":false}},
+        {"album":{"id":44,"title":"Another new album",
+            "cover":{"uri":"avatars.yandex.net/get-music-content/1/album/%%"}}},
+        {"album":{"title":"Bad entry"}}
+    ]});
+    let (service, server, listener) = search_fixture(vec![
+        (200, block.to_string()),
+        (200, json!({"result":block}).to_string()),
+        (204, String::new()),
+    ]);
+    for _ in 0..2 {
+        let releases = service.discovery_personal_releases(&token()).unwrap();
+        assert_eq!(
+            releases
+                .iter()
+                .map(HomeRecommendation::title)
+                .collect::<Vec<_>>(),
+            ["A new album", "Another new album"]
+        );
+        assert!(matches!(
+            &releases[0],
+            HomeRecommendation::Album { artists, .. } if artists == &["Artist"]
+        ));
+        assert!(releases.iter().all(|release| release.cover().is_some()));
+    }
+    assert!(
+        service
+            .discovery_personal_releases(&token())
+            .unwrap()
+            .is_empty()
+    );
+    let requests = complete(server, listener);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with("GET /landing-blocks/new-releases "))
+    );
+}
+
+#[test]
+fn discovery_tracks_expand_only_the_first_generated_playlists_and_skip_unavailable_tracks() {
+    let landing = json!({"result":{"blocks":[{"type":"personal-playlists","entities":(8..=10).map(|kind| json!({
+        "type":"personal-playlist","data":{"ready":true,"data":{"uid":1234,"kind":kind,"title":"Generated playlist"}}
+    })).collect::<Vec<_>>()}]}})
+        .to_string();
+    let rich_playlist = |first, last| {
+        let tracks: Vec<_> = (first..=last)
+            .map(|id| json!({"id":id,"track":{"id":id,"title":"Song","available":id != 23}}))
+            .collect();
+        json!({"result":{"tracks":tracks}}).to_string()
+    };
+    let (service, server, listener) = search_fixture(vec![
+        (200, landing),
+        (200, rich_playlist(21, 26)),
+        (200, rich_playlist(26, 31)),
+    ]);
+    let shelves = service.discovery_recommendations(&token()).unwrap();
+    assert!(shelves.tracks.is_empty());
+    let tracks = service
+        .discovery_tracks(&token(), &shelves.personal)
+        .unwrap();
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["21", "22", "24", "25", "26", "27", "28", "29"]
+    );
+    let requests = complete(server, listener);
+    assert!(
+        requests[1].starts_with("GET /users/1234/playlists/8?richTracks=true&page=0&pageSize=12 ")
+    );
+    assert!(
+        requests[2].starts_with("GET /users/1234/playlists/9?richTracks=true&page=0&pageSize=12 ")
+    );
+}
+
+#[test]
+fn discovery_mix_covers_follow_only_supported_destinations_and_resolve_tags_in_order() {
+    use crate::music::home_recommendations::{DiscoveryMixDestination, HomeRecommendation};
+
+    let mix = |title, link, covers| json!({"type":"mix","data":{"title":title,"covers":covers,"action":{"weblink":link}}});
+    let covers = json!(["avatars.yandex.net/get-music-misc/1/mix/%%"]);
+    let landing = json!({"items":[
+        mix("Seasonal", "/tag/season", covers.clone()),
+        mix("Genres", "/landing/music_genres", json!([
+            null,
+            "https://avatars.mds.yandex.net/get-music-misc/1/genre/orig"
+        ])),
+        mix("Duplicate", "/tag/season", covers.clone()),
+        mix("No artwork", "/tag/no-art", json!(["https://example.test/unknown/%%"])),
+        mix("Unsupported action", "/post/123", covers.clone()),
+        mix("External action", "https://example.test/tag/external", covers.clone()),
+        mix("Invalid tag", "/tag/../escape", covers),
+    ]})
+    .to_string();
+    let ids = json!({"result":{"ids":[{"uid":56,"kind":8},{"uid":42,"kind":9},{"uid":56,"kind":8},{"uid":0,"kind":9},null]}}).to_string();
+    let metadata = json!({"result":[
+        {"uid":42,"kind":9,"title":"Second"},
+        {"uid":99,"kind":9,"title":"Unrequested"},
+        {"uid":"56","kind":"8","title":"First","cover":{"uri":"avatars.yandex.net/get-music-user-playlist/1/mix/%%?123"}}
+    ]}).to_string();
+    let (service, server, listener) =
+        search_fixture(vec![(200, landing), (200, ids), (200, metadata)]);
+    let cards = service.discovery_mixes(&token()).unwrap();
+    assert_eq!(
+        cards
+            .iter()
+            .map(|mix| mix.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Seasonal", "Genres"]
+    );
+    assert!(cards[0].destination == DiscoveryMixDestination::Tag("season".into()));
+    assert!(cards[1].destination == DiscoveryMixDestination::Genre);
+    assert_eq!(
+        Some(cards[1].cover.clone()),
+        crate::artwork::CoverArt::parse("avatars.yandex.net/get-music-misc/1/genre/%%")
+    );
+    assert!(matches!(
+        service.discovery_mix_playlists(&token(), "../escape"),
+        Err(MusicError::InvalidInput)
+    ));
+    let cards = service.discovery_mix_playlists(&token(), "season").unwrap();
+    assert_eq!(
+        cards
+            .iter()
+            .map(HomeRecommendation::title)
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    assert!(cards[0].cover().is_some());
+    let requests = complete(server, listener);
+    assert!(requests[0].starts_with("GET /landing/block/mixes?fullList=true "));
+    assert!(requests[1].starts_with("GET /tags/season/playlist-ids "));
+    assert!(requests[2].starts_with("GET /playlists/list?playlist-ids=56%3A8%2C42%3A9 "));
+}
+
+#[test]
+fn discovery_chart_uses_the_nested_playlist_and_actual_ranks() {
+    use crate::music::home_recommendations::DiscoveryChartProgress;
+
+    let (unvalidated, server, listener) = fixture(vec![]);
+    assert!(unvalidated.discovery_chart(&token()).is_err());
+    assert!(complete(server, listener).is_empty());
+
+    let item = |position, id, progress| {
+        json!({
+            "id": id,
+            "track":{"id":id,"title":format!("Chart song {id}"),"artists":[{"id":91,"name":"Artist"}],"available":true},
+            "chart":{"position":position,"progress":progress,"shift":1,"listeners":500}
+        })
+    };
+    let mut tracks = vec![
+        item(5, 23, "unsupported"),
+        item(3, 21, "down"),
+        item(1, 21, "up"),
+        item(1, 29, "new"),
+        item(2, 22, "new"),
+        item(0, 27, "new"),
+        json!({"id":99,"track":false,"chart":{"position":3}}),
+    ];
+    tracks.extend((6..=108).map(|position| item(position, 30 + position, "same")));
+    let body = json!({"result":{"type":"chart","title":"Trend page",
+        "chart":{"owner":{"uid":42},"uid":42,"kind":9,"title":"Chart","trackCount":108,
+            "cover":{"uri":"avatars.yandex.net/get-music-content/1/chart/%%"},"tracks":tracks}
+    }})
+    .to_string();
+    let (service, server, listener) = search_fixture(vec![(200, body)]);
+    let chart = service.discovery_chart(&token()).unwrap();
+    assert_eq!(chart.playlist.title, "Chart");
+    assert_eq!(chart.playlist.id.owner, "42");
+    assert_eq!(chart.playlist.id.kind, "9");
+    assert_eq!(chart.playlist.track_count, Some(108));
+    assert!(chart.playlist.cover.is_some());
+    assert_eq!(chart.tracks.len(), 100);
+    assert_eq!(chart.tracks[0].position, 1);
+    assert_eq!(chart.tracks[0].track.id, "21");
+    assert_eq!(chart.tracks[0].track.artists, ["Artist"]);
+    assert!(chart.tracks[0].progress == Some(DiscoveryChartProgress::Up));
+    assert_eq!(chart.tracks[1].position, 2);
+    assert!(chart.tracks[1].progress == Some(DiscoveryChartProgress::New));
+    assert_eq!(chart.tracks[2].position, 5);
+    assert!(chart.tracks[2].progress.is_none());
+    assert_eq!(chart.tracks[3].position, 6);
+    assert!(chart.tracks[3].progress == Some(DiscoveryChartProgress::Same));
+    assert_eq!(chart.tracks.last().unwrap().position, 102);
+    assert!(complete(server, listener)[0].starts_with("GET /landing3/chart HTTP/1.1"));
+}
+
 fn assert_redacted(value: impl fmt::Debug) {
     let visible = format!("{value:?}");
     for private in [
@@ -309,6 +553,30 @@ fn delayed_validation_cannot_restore_account_after_logout() {
     assert_eq!(
         retained.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn account_refusal_survives_expiry_during_the_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = MusicService::for_test(&format!("http://{}/", listener.local_addr().unwrap()));
+    let expires_at = Instant::now() + Duration::from_secs(1);
+    let account_token = AccessToken::new(Zeroizing::new(TOKEN.to_owned()), Some(expires_at));
+    let server = thread::spawn(move || {
+        let mut stream = accept(&listener);
+        assert!(read_request(&mut stream).starts_with("GET /account/status HTTP/1.1"));
+        thread::sleep(expires_at.saturating_duration_since(Instant::now()));
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+
+    assert_eq!(service.account(&account_token), Err(MusicError::Forbidden));
+    server.join().unwrap();
+    assert!(account_token.is_expired());
+    assert_eq!(
+        service.validate_session(&account_token),
+        Err(MusicError::Unauthenticated)
     );
 }
 

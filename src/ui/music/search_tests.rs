@@ -621,6 +621,11 @@ fn native_search_retry_normalized_results_and_density() {
         .find_map(|w| w.downcast::<gtk::Expander>().ok())
         .unwrap();
     assert!(!details.is_expanded());
+    let diagnostics = details
+        .next_sibling()
+        .and_downcast::<gtk::Revealer>()
+        .unwrap();
+    assert!(!diagnostics.is_child_revealed());
     let plain = mapped_text(this.widgets.search_feedback.upcast_ref());
     assert!(plain.contains("Не удалось выполнить поиск"));
     assert!(
@@ -637,10 +642,23 @@ fn native_search_retry_normalized_results_and_density() {
     }
     capture_native("search-error-retry-collapsed");
     click_expander_heading(window, id, &details);
-    wait_for_step("expand-safe-diagnostics", || details.is_expanded());
-    assert!(contains_text(details.upcast_ref(), "HTTP: 503"));
+    wait_for_step("expand-safe-diagnostics", || {
+        details.is_expanded() && diagnostics.is_child_revealed()
+    });
+    assert!(contains_text(diagnostics.upcast_ref(), "HTTP: 503"));
     click_expander_heading(window, id, &details);
-    wait_for_step("collapse-safe-diagnostics", || !details.is_expanded());
+    wait_for_step("collapse-safe-diagnostics", || {
+        !details.is_expanded() && !diagnostics.is_child_revealed()
+    });
+    assert!(details.grab_focus());
+    input(&["key", "space"]);
+    wait_for_step("keyboard-expand-safe-diagnostics", || {
+        diagnostics.is_child_revealed()
+    });
+    input(&["key", "space"]);
+    wait_for_step("keyboard-collapse-safe-diagnostics", || {
+        !diagnostics.is_child_revealed()
+    });
     click(window, id, &retry);
     wait_for_step("unified-normalized-search", || {
         counts.lock().unwrap().searches.len() == 2 && !this.model.borrow().busy
@@ -697,9 +715,10 @@ fn native_search_retry_normalized_results_and_density() {
         ));
         assert!(!contains_text(row.upcast_ref(), "synthetic-search-display"));
         assert_eq!(row.is_activatable(), track_id != 47);
-        assert_eq!(
-            named_button(row.upcast_ref(), "music-track-play").is_sensitive(),
-            track_id != 47
+        assert!(
+            descendants(row.upcast_ref())
+                .iter()
+                .all(|widget| widget.widget_name() != "music-track-play")
         );
     }
     assert!(result_rows[0].grab_focus());
@@ -770,11 +789,10 @@ fn native_search_retry_normalized_results_and_density() {
             (60..=72).contains(&row.height()),
             "song row height must preserve the approved compact music rhythm"
         );
-        let play = named_button(row.upcast_ref(), "music-track-play");
-        let target = play.compute_bounds(window).unwrap();
+        let target = row.compute_bounds(window).unwrap();
         assert!(
             target.width() >= 32.0 && target.height() >= 32.0,
-            "Play remains a native usable hit target"
+            "The song row remains a native usable hit target"
         );
     }
     capture_native("search-normalized-dense-medium");

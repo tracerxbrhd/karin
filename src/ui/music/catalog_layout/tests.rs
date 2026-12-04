@@ -122,6 +122,7 @@ fn assert_liked_action_geometry(window: &adw::ApplicationWindow, hero: &gtk::Box
     let buttons = [
         "music-collection-play",
         "music-liked-wave",
+        "music-liked-cache",
         "music-liked-refresh",
     ]
     .map(|name| {
@@ -270,11 +271,7 @@ fn assert_collection_preview(window: &adw::ApplicationWindow, this: &Rc<Controll
 
     // Start from the second preview column before the full feed exists.
     this.clear_track_feeds();
-    let play = preview
-        .iter()
-        .find(|widget| widget.widget_name() == "music-track-play")
-        .unwrap();
-    input(play, true);
+    input(row.upcast_ref(), true);
     pump_until(|| {
         this.model.borrow().queue.context().is_some_and(|context| {
             context.source_kind() == ContextKind::LikedTracks
@@ -351,12 +348,8 @@ fn assert_collection_preview(window: &adw::ApplicationWindow, this: &Rc<Controll
     );
 
     let first = this.widgets.library_rows.row_at_index(0).unwrap();
-    let full_play = children(&first)
-        .into_iter()
-        .find(|widget| widget.widget_name() == "music-track-play")
-        .unwrap();
-    wait_for_layout(window, &full_play);
-    input(&full_play, true);
+    wait_for_layout(window, &first);
+    input(first.upcast_ref(), true);
     pump_until(|| first.has_css_class("music-current"));
     let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
     gtk::prelude::WidgetExt::activate_action(window, "win.music-collection", None).unwrap();
@@ -681,16 +674,21 @@ fn native_catalog_native_music_layout() {
                     .iter()
                     .find(|widget| widget.has_css_class("music-track-duration"))
                     .unwrap();
-                let play = descendants
+                assert!(
+                    descendants
+                        .iter()
+                        .all(|widget| widget.widget_name() != "music-track-play")
+                );
+                let menu = descendants
                     .iter()
-                    .find(|widget| widget.widget_name() == "music-track-play")
+                    .find(|widget| widget.is::<gtk::MenuButton>())
                     .unwrap();
                 let cache_bounds = cache.compute_bounds(window).unwrap();
                 let duration_bounds = duration.compute_bounds(window).unwrap();
-                let play_bounds = play.compute_bounds(window).unwrap();
+                let menu_bounds = menu.compute_bounds(window).unwrap();
                 assert_eq!(cache.width(), 16);
                 assert!(cache_bounds.x() + cache_bounds.width() <= duration_bounds.x());
-                assert!(duration_bounds.x() + duration_bounds.width() <= play_bounds.x());
+                assert!(duration_bounds.x() + duration_bounds.width() <= menu_bounds.x());
                 if let Some(expected) = cache_column_x {
                     assert!(
                         (cache_bounds.x() - expected).abs() <= 1.0,
@@ -784,6 +782,7 @@ fn native_catalog_native_music_layout() {
                         "music-liked-facts",
                         "music-collection-play",
                         "music-liked-wave",
+                        "music-liked-cache",
                     ]
                     .contains(&widget.widget_name().as_str())
                     {
@@ -836,6 +835,10 @@ fn native_catalog_native_music_layout() {
                     .iter()
                     .find(|widget| widget.widget_name() == "music-liked-wave")
                     .unwrap();
+                let download = hero_widgets
+                    .iter()
+                    .find(|widget| widget.widget_name() == "music-liked-cache")
+                    .unwrap();
                 let play_bounds = play.compute_bounds(window).unwrap();
                 let wave_bounds = wave.compute_bounds(window).unwrap();
                 assert!(play_bounds.x() + play_bounds.width() <= wave_bounds.x());
@@ -843,6 +846,7 @@ fn native_catalog_native_music_layout() {
                 for action in [
                     play.upcast_ref::<gtk::Widget>(),
                     wave,
+                    download,
                     this.widgets.library_refresh.upcast_ref(),
                     filter.upcast_ref(),
                 ] {

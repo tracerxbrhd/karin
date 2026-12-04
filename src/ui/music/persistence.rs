@@ -19,6 +19,8 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+mod offline;
+
 #[cfg(test)]
 use crate::settings::Appearance;
 
@@ -96,6 +98,10 @@ pub(super) struct State {
     discord_allowed: bool,
     started: bool,
     retry_connected: bool,
+    network_watch: Option<(gio::NetworkMonitor, glib::SignalHandlerId)>,
+    reconnect_timer: Option<glib::SourceId>,
+    #[cfg(test)]
+    network_disconnected_for_test: Option<bool>,
     pub(super) closed: bool,
     settings: Option<SettingsStore>,
     manager: Option<SessionPersistence>,
@@ -155,11 +161,13 @@ impl State {
     pub(super) fn disabled() -> Self {
         Self::new(false)
     }
-    pub(super) fn application_fixture() -> Self {
+    pub(super) fn application_fixture(
+        fixture: &crate::application_fixture::ApplicationFixture,
+    ) -> Self {
         let mut state = Self::new(true);
         state.injected = Some((
             SettingsStore::for_application().expect("private fixture settings location"),
-            CredentialStore::with_backend(crate::application_fixture::NoCredentials),
+            fixture.credential_store(),
         ));
         state
     }
@@ -214,6 +222,10 @@ impl State {
             discord_allowed: false,
             started: false,
             retry_connected: false,
+            network_watch: None,
+            reconnect_timer: None,
+            #[cfg(test)]
+            network_disconnected_for_test: None,
             closed: false,
             settings: None,
             manager: None,
@@ -488,6 +500,7 @@ impl Controller {
                 p.audio_permission.clone(),
             )
         };
+        self.watch_offline_connectivity();
         if !self.persistence.borrow().retry_connected {
             self.persistence.borrow_mut().retry_connected = true;
             let weak = Rc::downgrade(self);
@@ -742,7 +755,13 @@ impl Controller {
             },
         );
     }
-    pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope) {
+    pub(super) fn session_validated(self: &Rc<Self>, scope: AccountScope, display_name: &str) {
+        let saved_account = crate::credentials::SavedAccount::new(scope.clone(), display_name);
+        let migrate_identity = self.model.borrow_mut().token.as_mut().is_some_and(|token| {
+            let changed = token.saved_account() != Some(&saved_account);
+            token.set_saved_account(saved_account);
+            changed
+        });
         let home_store = self.persistence.borrow().settings.clone();
         self.bind_home_account(scope.clone(), home_store);
         let playback_scope = scope.clone();
@@ -770,6 +789,15 @@ impl Controller {
         if let Some((Some(manager), ticket)) = restored {
             let mut p = self.persistence.borrow_mut();
             if manager.accept_restored(&ticket).is_ok() {
+                if migrate_identity {
+                    // Upgrade a legacy token only after the account has been
+                    // freshly validated by Music with that exact token.
+                    drop(p);
+                    self.persist_current_session();
+                    self.reload_cache_stats();
+                    self.start_playback_restore(playback_scope);
+                    return;
+                }
                 p.status = "Вход восстановлен и проверен Яндекс Музыкой.".into();
             } else {
                 p.status = "Текущий вход проверен; сохранение сессии не подтверждено.".into();
@@ -790,10 +818,7 @@ impl Controller {
     }
     pub(super) fn session_validation_failed(self: &Rc<Self>, error: MusicError) {
         self.retire_playback_restore();
-        let revoked = matches!(
-            error,
-            MusicError::Unauthenticated | MusicError::AccessDenied | MusicError::Http(401)
-        );
+        let revoked = error == MusicError::Unauthenticated || error.confirms_access_refusal();
         let restored = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled {
@@ -846,7 +871,7 @@ impl Controller {
     fn persist_current_session(self: &Rc<Self>) {
         let token = {
             let model = self.model.borrow();
-            if !model.account_valid || model.closed {
+            if !model.account_valid || model.offline || model.closed {
                 return;
             }
             let Some(token) = model.token.as_ref().filter(|token| !token.is_expired()) else {
@@ -982,6 +1007,7 @@ impl Controller {
                     (!p.values.forget_pending).then(|| p.scope.clone()).flatten()
                 };
                 if let Some(scope) = scope {
+                    this.refresh_downloads_if_visible();
                     this.start_playback_restore(scope);
                 }
             },
@@ -1208,6 +1234,10 @@ impl Controller {
         );
     }
     fn retry_persistence(self: &Rc<Self>) {
+        if self.offline_session() {
+            self.retry_offline_session_manually();
+            return;
+        }
         let action = {
             let p = self.persistence.borrow();
             if p.critical || p.phase != Phase::Idle {
@@ -1258,13 +1288,16 @@ impl Controller {
         p.audio_cache = Some(cache);
     }
     pub(super) fn audio_cache_binding(&self) -> Option<(AudioCache, AudioLease)> {
+        if !self.persistence.borrow().values.cache_enabled {
+            return None;
+        }
+        self.audio_cache_scope_binding()
+    }
+
+    /// Keep confirmed-denial retirement scoped even while cache reuse is disabled.
+    pub(super) fn audio_cache_scope_binding(&self) -> Option<(AudioCache, AudioLease)> {
         let p = self.persistence.borrow();
-        if p.closed
-            || !p.ready
-            || !p.values.cache_enabled
-            || p.values.forget_pending
-            || p.audio_purge_pending
-        {
+        if p.closed || !p.ready || p.values.forget_pending || p.audio_purge_pending {
             return None;
         }
         let cache = p.audio_cache.clone()?;
@@ -1293,7 +1326,7 @@ impl Controller {
                 // request_audio_purge owns this fence. Reapplying appearance
                 // or other preferences must not refence a completed worker
                 // before GTK receives its successful cleanup result.
-            } else if !p.ready || !p.values.cache_enabled || p.values.forget_pending {
+            } else if !p.ready || p.values.forget_pending {
                 let _ = cache.bind(None);
             } else {
                 let current = match (cache.lease(), p.scope.as_ref()) {
@@ -1315,6 +1348,9 @@ impl Controller {
         if let Some(window) = self.window.upgrade() {
             super::super::style::apply(&values, &window);
         }
+        self.apply_workspace_layout_preferences(values.personalization);
+        self.apply_now_playing_preferences(&values);
+        self.sync_artwork_appearance(values.personalization);
         let tray = self.tray.borrow().upgrade();
         if let Some(tray) = tray {
             tray.set_enabled(close_to_tray);
@@ -1322,8 +1358,14 @@ impl Controller {
     }
     pub(super) fn render_persistence(&self) {
         let p = self.persistence.borrow();
+        let (account_valid, offline) = {
+            let model = self.model.borrow();
+            (model.account_valid, model.offline)
+        };
+        let show_session = !offline || p.values.forget_pending || p.phase != Phase::Idle;
         let visible = p.enabled
-            && (self.model.borrow().account_valid || !p.checking_saved_session())
+            && show_session
+            && (account_valid || !p.checking_saved_session())
             && (p.phase != Phase::Idle
                 || p.retry != Retry::None
                 || p.values.forget_pending
@@ -1437,35 +1479,42 @@ impl Controller {
         self.reload_cache_stats();
     }
     pub(super) fn preferences_changed(self: &Rc<Self>, values: Preferences) {
-        let (remember_changed, cache_changed, limit_only, enabled) = {
+        let (remember_changed, cache_changed, automatic_cache_changed, limit_only, enabled) = {
             let mut p = self.persistence.borrow_mut();
             if p.closed || p.critical || !p.ready || values.validate().is_err() {
                 return;
             }
             let previous = p.values.clone();
             p.values.appearance = values.appearance;
+            p.values.personalization = values.personalization;
             p.values.ui_style = values.ui_style;
             p.values.track_info_open = values.track_info_open;
             p.values.lyrics_external_auto = values.lyrics_external_auto;
             p.values.discord_presence = values.discord_presence;
             p.values.close_to_tray = values.close_to_tray;
+            p.values.audio_quality = values.audio_quality;
             p.values.cache_enabled = values.cache_enabled;
             p.values.cache_limit = values.cache_limit;
+            p.values.auto_audio_cache = values.auto_audio_cache;
             if !values.remember_login || (p.supported && !p.values.forget_pending) {
                 p.values.remember_login = values.remember_login;
             }
             p.settings_dirty = p.enabled;
             let cache_changed = previous.cache_limit != p.values.cache_limit
                 || previous.cache_enabled != p.values.cache_enabled;
+            let automatic_cache_changed = previous.auto_audio_cache != p.values.auto_audio_cache;
             let limit_only = previous.cache_limit != p.values.cache_limit
                 && previous.cache_enabled == p.values.cache_enabled
                 && previous.appearance == p.values.appearance
+                && previous.personalization == p.values.personalization
                 && previous.ui_style == p.values.ui_style
                 && previous.remember_login == p.values.remember_login
                 && previous.track_info_open == p.values.track_info_open
                 && previous.lyrics_external_auto == p.values.lyrics_external_auto
                 && previous.discord_presence == p.values.discord_presence
-                && previous.close_to_tray == p.values.close_to_tray;
+                && previous.close_to_tray == p.values.close_to_tray
+                && previous.audio_quality == p.values.audio_quality
+                && !automatic_cache_changed;
             if cache_changed {
                 if let Some(budget) = &p.cache_budget {
                     let _ =
@@ -1479,16 +1528,16 @@ impl Controller {
                 if !p.audio_purge_pending
                     && let Some(audio) = &p.audio_cache
                 {
-                    let _ = audio.bind(
-                        p.cache_admission_enabled()
-                            .then(|| p.scope.clone())
-                            .flatten(),
-                    );
+                    let scope = (!p.values.forget_pending)
+                        .then(|| p.scope.clone())
+                        .flatten();
+                    let _ = audio.bind(scope);
                 }
             }
             (
                 previous.remember_login != p.values.remember_login,
                 cache_changed,
+                automatic_cache_changed,
                 limit_only,
                 p.enabled,
             )
@@ -1496,11 +1545,16 @@ impl Controller {
         if cache_changed && !self.persistence.borrow().values.cache_enabled {
             self.clear_cache_presence();
             self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::CacheDisabled);
+        } else if automatic_cache_changed {
+            self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::PolicyChanged);
         }
         self.apply_window_preferences();
         // Admission changes are memory-only and immediate; no in-flight writer
         // may bypass Disable while the latest disk maintenance is debounced.
         self.apply_persistence_policy();
+        if cache_changed {
+            self.refresh_downloads_if_visible();
+        }
         self.sync_info_visibility();
         if !enabled {
             self.render_persistence();
@@ -1511,7 +1565,11 @@ impl Controller {
         }
         let remember = self.persistence.borrow().values.remember_login;
         if remember_changed && !remember {
-            self.forget_persistent_session(false);
+            if self.offline_session() {
+                self.logout();
+            } else {
+                self.forget_persistent_session(false);
+            }
         } else {
             if !limit_only {
                 self.flush_preferences();
@@ -1617,6 +1675,7 @@ impl Controller {
     }
     fn clear_persistent_cache(self: &Rc<Self>) {
         self.clear_cache_presence();
+        self.clear_artwork_palette_cache();
         self.cache_operation(CacheTask::Clear);
     }
     fn cache_operation(self: &Rc<Self>, kind: CacheTask) {
@@ -1760,6 +1819,9 @@ impl Controller {
                 drop(p);
                 this.apply_persistence_policy();
                 this.render_persistence();
+                if matches!(kind, CacheTask::Clear | CacheTask::Trim) {
+                    this.refresh_downloads_if_visible();
+                }
                 if clear {
                     this.clear_persistent_cache();
                 } else if trim {
@@ -1799,12 +1861,16 @@ impl Controller {
         self.flush_preferences();
     }
     pub(super) fn close_persistence(&self) {
+        self.stop_offline_reconnect();
         let (flush, queued, view) = {
             let mut p = self.persistence.borrow_mut();
             if p.closed {
                 return;
             }
             p.closed = true;
+            if let Some((monitor, watch)) = p.network_watch.take() {
+                monitor.disconnect(watch);
+            }
             if let Some(cache) = p.audio_cache.take() {
                 let _ = cache.fence();
             }

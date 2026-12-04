@@ -60,10 +60,14 @@ records the result. [#35](https://github.com/tracerxbrhd/karin/issues/35) covers
 the desktop login changes.
 
 Native uses Secret Service. Flatpak stores an encrypted token envelope backed
-by the Secret Portal. Unavailable storage permits memory-only login. Restore
-requires fresh Music validation. Logout fences late work, drops the credential
-and purges retired personal data. An uncertain cleanup keeps a visible Retry
-and prevents restore. Ordinary playback continuation stores bounded,
+by the Secret Portal. Both backends validate the saved account envelope,
+including the token within it. Native confirms that Secret Service returns the
+same bytes before completing a protected save. The D-Bus fixture covers legacy
+text tokens and the binary account envelope ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Unavailable storage permits memory-only login. Online restore requires fresh
+Music validation. The offline admission rules below use a previously verified
+account. Logout fences late work, drops the credential and purges retired
+personal data. An uncertain cleanup keeps a visible Retry and prevents restore. Ordinary playback continuation stores bounded,
 account-bound selectors, order and position. A normal exit also records whether
 the current track was playing. After fresh account and track validation, Karin
 resumes that occurrence from the saved position if it was playing. Paused
@@ -76,8 +80,20 @@ Navigation and membership reads have independent ownership. Ordinary views
 stop at 2,000 positions or 100 pages. Opening Liked Tracks displays the first
 page and continues through the collection index in batches of up to 50 tracks.
 A search in an eligible playlist can use the same 20,000-position and 4 MiB
-index. The UI mounts a bounded row window and sorts and filters the available
-index. Count and duration reflect the verified coverage. Cached metadata may
+index. The UI mounts an overlapping bounded row window and sorts and filters
+the available index. An anchor row keeps its screen position as scrolling
+moves the mounted window. Downloads append from the verified local snapshot,
+keeping existing rows and their cache indicators mounted. A new batch updates
+the model and mounts its rows together. A short,
+capped opacity stagger applies to newly visible rows without changing their
+allocation, focus or interaction. Reduced Motion and High Contrast skip it
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Click or keyboard activation of a playable catalog or queue row starts
+its selected occurrence. Auxiliary row actions remain separately focusable.
+The Liked Tracks heart uses the same verified reaction as playback controls.
+Confirmed removals update the visible list and counts in place, retaining the
+scroll anchor and the original source positions already in the playback queue.
+Count and duration reflect the verified coverage. Cached metadata may
 support labelled transport-error fallback. Current account or resource refusal
 takes precedence over saved data.
 
@@ -95,10 +111,11 @@ viewport moves the exact upcoming occurrence in the current queue.
 
 Library writes serialize under the validated account. Each intent sends one
 write and requires independent readback. Uncertain results reconcile through
-GET. Playlist edits use a complete revisioned snapshot and the exact server
-position of the chosen occurrence. Compact playlist responses supply album
-selectors and revisions for edit checks and readback. The editor attaches rich
-track metadata only after matching the playlist revision and ordered positions.
+GET. A confirmed unlike updates the loaded Liked Tracks view in place while
+retaining its scroll anchor, filter, sort and existing playback queue. Playlist
+edits use a complete revisioned snapshot and the exact server position of the
+chosen occurrence. Compact playlist responses supply album selectors and
+revisions for edit checks and readback. The editor attaches rich track metadata only after matching the playlist revision and ordered positions.
 Revisions and ordered sequences are checked again before writing. Playlist
 metadata edits and deletes can race with another client between independent
 reads. Only confirmed Dislike for the current occurrence advances to the next
@@ -111,6 +128,16 @@ exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
 once for the same occurrence and then restore the confirmed position.
+
+The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
+is captured for each new playback occurrence and kept for retries and source
+renewal of that occurrence. Playback settings list all three modes and their
+bitrate descriptions directly, with one active choice. High chooses the
+greatest available MP3 bitrate.
+Standard and Economy prefer the greatest known bitrate up to 192 and 128 kbit/s
+respectively, then the smallest higher known bitrate if needed. Unknown bitrate
+remains playable as a last resort. The selected MP3 bitrate remains part of
+cache admission even when playback falls back to another bitrate.
 
 My Wave starts on request and uses the same player and feedback for every source.
 Rotor receives a typed seed through `POST /rotor/session/new`.
@@ -135,15 +162,72 @@ the same source. Manual future-order editing is unavailable during Wave.
 One default-on 2 GiB budget coordinates metadata, artwork and audio. Private
 staging, atomic publication, integrity checks and shared LRU protect stored
 data. Unlimited retains disk headroom and bounds on work. Clear, Disable,
-logout and account changes fence pending admission. Eligible, selected audio
-can be saved independently after online playback starts. Storage failure
-preserves admitted playback.
+logout and account changes fence pending admission. Automatic audio writes
+default to Favorites and playlists in My Collection. Wave, search, other
+catalog sources, and manually selected tracks each have an opt-in preference.
+The Download all action in Favorites and in owned or liked playlists uses the
+bounded catalog snapshot rather than the visible page (PR #63). It uses the
+selected quality, shared quota and the same MP3 storage admission. The job
+confirms membership of a foreign liked playlist again before requesting
+audio. Completion reports the distinct records still in the cache and which
+of those qualify for offline playback. Storage errors leave admitted online
+playback usable.
 
-Audio reuse requires current Music access, a matching offer, complete MP3
-integrity and a fresh HTTP lease or positive revalidation. Validators apply to
-the exact compatible media URI. `no-store` retires retained data,
-`no-cache` requires validation and an inconclusive comparison plays online.
-A stored file indicates local presence. Offline playback is unavailable.
+A track has three separate cache states. **Presence** describes complete,
+integrity-checked local bytes. **Online reuse** compares the current Music
+offer with the cached variant and uses compatible HTTP freshness or positive
+revalidation. **Offline reuse** is a local decision from a previously verified
+account, the exact recorded representation and the admission rules below. A
+fresh online offer can avoid contacting the CDN on a cache hit. Offline
+resolution opens the verified local file directly through the same GStreamer
+player.
+
+HTTP offline admission requires the saved full, unprotected MP3 response,
+its authenticated application binding and a reliable recorded age. Fresh
+responses use the private HTTP freshness calculation. While disconnected,
+otherwise eligible stale responses can play up to 30 days of corrected age.
+That limit is Karin's local policy. Responses requiring validation through
+`no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
+retires local data. An explicit provider refusal fences local playback,
+including across process restarts. A connection failure preserves an eligible
+record and triggers offline resolution when network loss is confirmed.
+Independently licensed exact bytes can use their own offline grant.
+
+The private HTTP path uses the response policy and authenticated representation
+saved by the existing cache format. A prior Yandex CDN response with a strong
+ETag and Last-Modified can qualify even without an explicit freshness lifetime.
+Protected streams and previews are excluded by the existing resolver. The
+provider's official download feature remains a separate capability.
+[RFC 9111, disconnected reuse](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2.4) ·
+[Yandex Music help](https://yandex.ru/support/music/ru/listening-and-settings/app-settings)
+A completed audio record can include bounded normalized Track metadata in an
+optional header attribute, published atomically with the media and counted by
+the same budget. Downloads in My Collection lists verified records for the
+bound account and can recover names from saved collection pages when the audio
+record has no description. Filters on that view project the same verified
+account-scoped snapshot by offline eligibility. My Dislikes reads track
+membership and metadata through the existing reaction library. Its Artists
+tab reads the provider's bounded artist array for the validated account on
+demand. Both lists keep their search local to the data already received.
+
+A remembered credential in protected storage carries the account scope and
+display name established during successful online account validation. A cold
+start with confirmed disconnection opens account-scoped collection metadata,
+cached artwork and the eligible occurrences of the saved queue. Offline cache
+reads retry brief disk contention on their worker. A still-busy store leaves
+the saved queue eligible for retry. The original position is restored for the
+same occurrence. If that entry is unavailable, the next available local
+selection stays paused. A lapsed online token can
+still carry the previously verified local identity. Reconnect revalidates
+the account before enabling online actions and preserves current local
+playback. An explicit account denial or logout retires the saved session.
+Primary navigation stays available offline. Routes that need live catalog
+access use an offline status page while My Collection exposes the saved
+library. A six-second timer checks connectivity during offline sessions,
+in addition to system network-change notifications. Only one account check
+can run at a time. On reconnection the selected route returns to its normal
+view, while a lapsed credential offers sign-in and keeps the local library.
+See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 
 ## Presentation and desktop
@@ -153,7 +237,70 @@ resize. Lyrics follows the actual position of the current occurrence. Yandex
 plain text requires an explicit rights indication. Synchronized lookup in
 LRCLIB requires consent and sends public track metadata. Lyrics stay in memory.
 Similar tracks and external lyrics load only for the relevant visible view.
+The track pane shows the admitted MP3 bitrate below similar tracks for the
+current occurrence, including on pause and on a verified cache hit. When
+only decoder bitrate is available for a local file, the pane marks it as
+approximate.
+When a different track replaces visible details, the pane can keep one
+noninteractive snapshot of the old viewport while the new cover loads. It
+releases the snapshot on completion or after a short maximum wait. Selection
+and request identity change immediately. Reduced Motion and High Contrast
+apply the new details directly ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 System styling follows Libadwaita, with High Contrast and Reduced Motion.
+Personalization lives in the same private preferences as the color scheme.
+The left-hand settings navigation slides the current section's categories into
+view. A category shortcut scrolls to its group and highlights it briefly. Reduced
+Motion makes category disclosure and scrolling immediate
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Appearance and layout choices are
+visible as soon as their preferences page opens. Simplified previews show the
+affected elements, and a visible selection mark follows the saved choice.
+The custom accent palette uses a measured two-row grid so its controls stay
+inside the Appearance group when it is revealed at narrow or wide widths.
+The Integrations page owns the Discord toggle and connection status.
+Navigation, its labels, panel side, footer density, and Now Playing layout
+are independent. The workspace moves the existing navigation and search
+widgets. Width constraints change only the effective layout. The controller,
+queue, navigation history, and playback worker remain the same.
+
+Adaptive accent and Now Playing share the decoded current cover. A bounded
+in-memory palette cache keys results to the artwork loader's epoch, and the
+owner admits only results for the current playback occurrence. Scoped CSS
+changes the accent on music controls. Native dialogs and semantic colors keep
+their Libadwaita treatment. Now Playing rasterizes album-derived gradients off
+the GTK thread and dithers color before 8-bit quantization to reduce banding.
+A cached GSK node keeps the texture across audio frames. While the latest
+texture is prepared, smooth GTK gradients cover the view. The independent
+visualizer is off by default. Both modes use measurements from the existing
+playback worker.
+Each analysis window is timestamped against the playback clock. Spectrum
+displays the three band levels. Wave maps short, consecutive segments of
+decoded audio to points on a single contour. A rolling energy envelope moves
+deformations along it, while sustained energy drives the slower motion. The
+halo follows sustained sound, variations in the envelope, and gradual
+swells. A broadband attack adds a brief pulse. GTK interpolates between
+measurements, and a fallback wakes the backdrop if the frame clock stalls.
+Legacy audio-reactive backgrounds still map to Wave, and configurations that
+stored separate Wave frequency accents load without those fields.
+The effects can run over the system background or a cover-derived background.
+Now Playing fits the wave around the cover and adapts the spectrum to the
+available space. In a split layout the details pane blurs a bounded portion of
+the cached static backdrop behind its controls and text. When the window
+is maximized or fullscreen, equal vertical insets keep the pane centered.
+The detail surface can use spare space to the right of the centered layout
+without changing the original player allocation.
+The list of similar tracks can use that wider detail allocation. The shared
+track pane briefly softens a snapshot of the previous view while awaiting
+new artwork. The live view fades in once artwork settles or a short deadline
+is reached. Departing controls cannot accept input. High Contrast and Reduced
+Motion present the new view immediately. High Contrast also restores the
+untreated panel backdrop. An opt-in enables the compact
+Spectrum in Karin Mini for either active Now Playing visualization.
+Each presentation releases its analysis subscription on pause, eases to a
+visible, steady resting state, then stops requesting animation frames.
+Muting audio, hiding or minimizing the presentation, enabling Reduced Motion,
+or enabling High Contrast also releases the subscription and hides the effect.
+
 Karin's navigation, controls and titles use bundled Montserrat. Secondary
 metadata, lyrics and numeric readouts use bundled Inter Variable. Test the
 fonts used for actual Cyrillic glyphs and digits at normal and HiDPI scales.
@@ -184,11 +331,24 @@ initial anchor when no active preset matches. The looping copies stay mounted
 through resizing, and the viewport settles after GTK allocates it. Refresh updates the choices
 without starting a session. Mouse-wheel, primary-button drag, buttons and
 keyboard navigation share the carousel. A drag is claimed after the horizontal
-threshold so it cannot accidentally start playback. Album and playlist
-recommendations retain their account-bound landing feed and catalog routes in
-an internal collection discovery page. Expanded Wave scenarios, pins and recent
-catalog state retain their existing services. Pins and local ordering use a separate
-private account-bound record removed through the forget barrier. Track,
+threshold so it cannot accidentally start playback.
+
+[PR #63](https://github.com/tracerxbrhd/karin/pull/63) adds «Что послушать»
+after Home. «Для вас» shows the account’s playlists, tracks and releases. When
+landing supplies playlists without embedded tracks, a separate request samples
+tracks from the first two playlists and labels their provenance. The two shelves
+for playlists and tracks share a row on wide content and stack at narrow widths.
+Wave scenarios use directly visible category filters, service artwork when
+available, and a width-driven grid. Entries without artwork use a text action.
+«Тренды» shows mixes, releases, an editorial shelf and a ranked chart preview.
+Mix cards route to typed catalog tags or Wave categories. Catalog tags are
+resolved to playlist IDs and native playlist tiles. Opening a cover reuses the
+normal detail route. Playing a chart track loads the returned chart order into
+the common queue. Discovery rails use finite scroll, pointer drag, horizontal
+wheel or Shift+wheel, and native keyboard focus. Vertical wheel scrolls the page.
+Sources keep their last successful content during a refresh and drop outstanding
+results on account change. Empty shelves are omitted. Pins and local ordering
+use a separate private account-bound record removed through the forget barrier. Track,
 artist, album and playlist Wave actions retain their usual source admission.
 The Liked Tracks Wave shortcut uses the existing collection seed.
 
@@ -196,6 +356,13 @@ The header Back action unwinds the current overlay or nested catalog route
 before restoring the previous primary section and scroll position. The
 navigation history is bounded and cleared on account teardown. The main header
 keeps its Back icon at compact widths and includes the label when space allows.
+The top navigation adds spacing between its four labeled tabs at wide widths.
+Primary navigation and the two Discovery tabs blend their GTK stack pages
+briefly. The selected page owns focus, requests and navigation state as soon
+as it is selected, and only that page receives pointer input. Track feeds save
+their scroll before the outgoing page can be remeasured during the transition.
+Reduced Motion and High Contrast select the next page immediately
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 
 The app menu and Ctrl+O accept public track and album links from
 `https://music.yandex.ru` and `https://music.yandex.com`. The explicit
@@ -218,14 +385,27 @@ side panel intent. The heading shows the admitted playback source across tabs,
 including the selected Wave preset. Restored queues recover their typed source
 without storing display titles. Now Playing borrows the existing Info, Lyrics
 and Queue surface in the expanded layout and follows the active synchronized
-lyric line.
+lyric line. The details enter from the right, slide horizontally between tabs
+and leave to the right when the player is selected. Its blur follows the panel's
+translated allocation even when playback is paused. Section and playback state
+update immediately. Reduced Motion and High Contrast skip the slide
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+The cover always sits above the transport. Automatic layout can show
+a detail panel next to the player in a wide window. The player eases between
+centered and split widths as details slide in or out, and shifts with transitions
+into and out of the wider Lyrics section.
+Single-section layout gives each view the full space. The former horizontal
+setting loads as single-section layout.
 Now Playing, Mini and the footer share the player's transport, queue order,
-volume and verified reaction state. The volume icon reflects the current level,
+volume and verified reaction state. Dislike sits before Shuffle, and Like sits
+after Repeat in each transport. The volume icon reflects the current level,
 shows the percentage and opens the slider on click. Wheel adjustments use the
 same control and display the new level immediately. Karin saves the whole
 percentage in the profile's preferences. Queue controls are available for
 editable playback contexts. Now Playing preserves the saved regular side panel
-preference.
+preference. The compact footer keeps its seek bar below transport at every
+width so the control stays in the same place when the layout changes
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 
 Discord Rich Presence is enabled for new profiles and can be disabled under
 Integrations. Earlier settings files represented an unchecked switch by omitting
@@ -235,11 +415,16 @@ process. It retires the current IPC session and suppresses updates until the
 toggle is switched off or Karin exits. Switching it off resumes Discord only
 when the saved integration preference is enabled. Playback, MPRIS and Music
 service events use their normal paths.
-The local IPC worker sends track, transport and seek events without periodic
-position updates. The title links to the public album-track page. Collection
-selectors that include an album suffix must match the track's catalog album
-metadata. The artist and distinct album share one line, and the cover uses an
-eligible public image URL.
+While enabled and visible, Karin sends `Idling` without track metadata at
+startup and after playback stops. A paused track remains visible for up to
+five minutes measured from the confirmed pause. The IPC worker replaces that
+activity at the deadline even without another playback event. Resuming sends
+track activity immediately ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+The worker sends track, transport and seek events
+without periodic position updates. The title links to the public album-track
+page. Collection selectors with an album suffix must match the track's
+catalog album metadata. The artist and distinct album share one line, and the
+cover uses an eligible public image URL.
 Flatpak grants read-only access to `xdg-run/discord-ipc-0` and
 `xdg-run/app/com.discordapp.Discord`.
 When the native Discord socket is missing or stale, the worker uses a short-lived
@@ -254,9 +439,11 @@ application open so playback and media controls keep using the same controller.
 The tray icon toggles Karin Mini. Middle-click toggles playback and vertical
 scroll adjusts the shared volume. Mini hides when focus leaves it, allowing its
 native popovers to finish first. While mapped, Mini reads the same player's
-state and sends commands to that player. When the tray supplies screen
-coordinates, Mini opens inward from the nearest edge of that output, using
-Wayland Layer Shell where available or placement through an X11 window
+state and sends commands to that player. Mini puts reactions and volume beside
+transport to fit tighter tray layouts
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)). When the tray supplies
+screen coordinates, Mini opens inward from the nearest edge of that output,
+using Wayland Layer Shell where available or placement through an X11 window
 manager. Without a usable position and backend, the window manager places
 Mini as an ordinary window. The tray menu, ordinary application activation
 and Mini's Open Karin button present the main window. Losing the

@@ -347,6 +347,40 @@ fn filtering_is_bounded_cached_and_cannot_create_provider_requests() {
 }
 
 #[test]
+fn liked_preview_resolves_exact_remaining_occurrences_after_an_earlier_unlike() {
+    let duplicate = track();
+    let mut removed = track();
+    removed.id = "43:7".into();
+    let mut more = track();
+    more.id = "44".into();
+    let preview = [duplicate.clone(), duplicate.clone()];
+    let mut view = LoadedTracks::new(ContextKind::LikedTracks, None, 12);
+    view.append(
+        0,
+        Page {
+            items: vec![removed, duplicate.clone(), duplicate, more],
+            has_more: false,
+        },
+    );
+    assert!(view.set_liked_membership("43", false));
+    let first = view.liked_preview_index(&preview, 0).unwrap();
+    let second = view.liked_preview_index(&preview, 1).unwrap();
+    let current = view.context(first).unwrap();
+    assert_eq!((first, second), (1, 2));
+    assert_eq!(current.items().len(), 3);
+    assert_eq!(current.source_position(current.current_index()), Some(1));
+    assert!(view.matches_current(first, &current));
+    assert!(!view.matches_current(second, &current));
+    assert!(view.liked_preview_index(&preview, 2).is_none());
+
+    let mut changed_preview = preview.clone();
+    changed_preview[0].id = "44".into();
+    assert!(view.liked_preview_index(&changed_preview, 0).is_none());
+    assert!(view.set_sort(collection_filter::CollectionSort::ReverseProvider));
+    assert!(view.liked_preview_index(&preview, 0).is_none());
+}
+
+#[test]
 fn liked_preview_and_full_rows_match_only_the_same_provider_occurrence() {
     let duplicate = track();
     let mut middle = track();
@@ -383,6 +417,7 @@ fn liked_preview_and_full_rows_match_only_the_same_provider_occurrence() {
             omitted: 1,
         },
         None,
+        0,
     );
     assert!(indexed.matches_current(1, &preview));
     assert!(!indexed.matches_current(0, &preview));
@@ -434,7 +469,7 @@ fn liked_markers_match_the_paginated_and_indexed_ids_of_the_same_occurrence() {
         .unwrap();
     assert_eq!(batch.tracks[0].1.id, "100000:7");
     let mut full = LoadedTracks::new(ContextKind::LikedTracks, None, 84);
-    full.append_indexed(&batch, Some(&snapshot));
+    full.append_indexed(&batch, Some(&snapshot), 0);
     assert!(full.matches_current(0, &preview));
     assert!(full.matches_current(0, &from_existing_feed));
     assert!(liked_preview_matches_current(
@@ -485,6 +520,7 @@ fn indexed_sorted_projection_beyond_old_limit_preserves_source_holes_queue_and_d
                 omitted: 0,
             },
             None,
+            0,
         );
     }
     assert_eq!(view.items.len(), 2_402);
@@ -528,6 +564,7 @@ fn indexed_context_cache_shares_one_collection_without_retiring_the_active_queue
                 omitted: 0,
             },
             None,
+            0,
         );
     }
     let mut queue = MusicQueue::new();

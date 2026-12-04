@@ -3,7 +3,7 @@
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-pub(in crate::ui) const MINI_WIDTH: i32 = 360;
+pub(in crate::ui) const MINI_WIDTH: i32 = 344;
 const GAP: i32 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

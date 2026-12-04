@@ -2,8 +2,8 @@
 //! Local private-cache candidates, deliberately not provider entitlements.
 //!
 //! OnlineStreamAuthority separately fences current playback access. A candidate
-//! cannot publish through the ordinary writer or become a direct cache hit:
-//! actual response policy and representation revalidation are mandatory.
+//! needs verified full-response policy to publish. Disconnected local playback
+//! uses its own admission based on that persisted response and current scope.
 
 use super::*;
 

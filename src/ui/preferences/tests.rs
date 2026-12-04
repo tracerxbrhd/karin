@@ -2,6 +2,7 @@
 //! Synthetic view snapshots/callbacks; no settings, keyring or account access.
 
 use super::*;
+use crate::settings::Appearance;
 use gtk::{gio, glib};
 use std::{
     process::Command,
@@ -76,6 +77,7 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
     let values = Preferences {
         ui_style: UiStyle::Karin,
         appearance: Appearance::Light,
+        personalization: Default::default(),
         remember_login: false,
         forget_pending: true,
         cache_enabled: false,
@@ -85,6 +87,8 @@ fn preference_edits_preserve_nonvisible_lifecycle_and_pane_fields() {
         discord_presence: true,
         close_to_tray: false,
         volume_percent: crate::settings::DEFAULT_VOLUME_PERCENT,
+        audio_quality: AudioQuality::Standard,
+        auto_audio_cache: Default::default(),
     };
     let state = State {
         values: RefCell::new(values.clone()),
@@ -464,7 +468,129 @@ fn capture(window_id: &str, name: &str) {
     }
 }
 
+fn preferences_named(view: &PreferencesView, name: &str) -> gtk::Widget {
+    fn find(node: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+        if node.widget_name() == name {
+            return Some(node.clone());
+        }
+        let mut next = node.first_child();
+        while let Some(child) = next {
+            if let Some(found) = find(&child, name) {
+                return Some(found);
+            }
+            next = child.next_sibling();
+        }
+        None
+    }
+    find(view.dialog.upcast_ref(), name)
+        .unwrap_or_else(|| panic!("preferences widget {name} is missing"))
+}
+
+fn mapped_label(widget: &gtk::Widget, text: &str) -> Option<gtk::Label> {
+    if !widget.is_mapped() {
+        return None;
+    }
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.label() == text
+    {
+        return Some(label.clone());
+    }
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+        .find_map(|child| mapped_label(&child, text))
+}
+
+fn assert_audio_quality_readable(view: &PreferencesView) -> [gtk::Widget; 3] {
+    [
+        ("economy", "Экономное", "До 128 кбит/с"),
+        ("standard", "Стандартное", "До 192 кбит/с"),
+        ("high", "Высокое", "Максимальный битрейт для трека"),
+    ]
+    .map(|(id, title, subtitle)| {
+        let row = preferences_named(view, &format!("preferences-audio-quality-{id}-row"));
+        let viewport = &view.page.widget;
+        for text in [title, subtitle] {
+            let label = mapped_label(&row, text)
+                .unwrap_or_else(|| panic!("audio quality text {text:?} is missing"));
+            let bounds = label.compute_bounds(viewport).unwrap();
+            assert!(
+                !label.layout().is_ellipsized()
+                    && bounds.x() >= 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.x() + bounds.width() <= viewport.width() as f32
+                    && bounds.y() + bounds.height() <= viewport.height() as f32,
+                "audio quality text {text:?} must fit in the viewport: {bounds:?}",
+            );
+        }
+        row
+    })
+}
+
+fn section(view: &PreferencesView, name: &str) -> gtk::ToggleButton {
+    preferences_named(view, &format!("preferences-section-{name}"))
+        .downcast()
+        .unwrap()
+}
+
+fn assert_accent_palette_placement(view: &PreferencesView) {
+    let palette = &view.personalization.color_row;
+    let appearance = preferences_named(view, "preferences-group-appearance");
+    let style = preferences_named(view, "preferences-group-interface-style");
+    let content = appearance.parent().unwrap();
+    let palette_bounds = palette.compute_bounds(&content).unwrap();
+    let style_bounds = style.compute_bounds(&content).unwrap();
+    assert!(
+        palette_bounds.y() + palette_bounds.height() <= style_bounds.y(),
+        "the accent palette and interface style groups must not overlap",
+    );
+    let picker = view.personalization.color.upcast_ref::<gtk::Widget>();
+    for control in (0..6)
+        .map(|index| {
+            view.personalization
+                .preset(index)
+                .upcast_ref::<gtk::Widget>()
+        })
+        .chain(std::iter::once(picker))
+    {
+        let bounds = control.compute_bounds(palette).unwrap();
+        assert!(
+            control.is_mapped()
+                && bounds.width() > 0.0
+                && bounds.height() > 0.0
+                && bounds.x() >= 0.0
+                && bounds.y() >= 0.0
+                && bounds.x() + bounds.width() <= palette.width() as f32 + 0.5
+                && bounds.y() + bounds.height() <= palette.height() as f32 + 0.5,
+            "accent control {} must be inside the palette: {bounds:?}",
+            control.widget_name(),
+        );
+    }
+}
+
+fn assert_now_playing_order(container: &gtk::Widget, rows: &[gtk::Widget]) {
+    let mut previous_bottom = None;
+    for row in rows.iter().filter(|row| row.is_visible()) {
+        let bounds = row.compute_bounds(container).unwrap();
+        assert!(
+            bounds.height() > 0.0
+                && bounds.x() >= -1.0
+                && bounds.x() + bounds.width() <= container.width() as f32 + 1.0,
+            "{} must fit the settings column: {bounds:?}",
+            row.widget_name()
+        );
+        if let Some(bottom) = previous_bottom {
+            assert!(
+                bounds.y() >= bottom + 7.0,
+                "{} needs space below the previous control: {bounds:?}, previous bottom {bottom}",
+                row.widget_name()
+            );
+        }
+        previous_bottom = Some(bounds.y() + bounds.height());
+    }
+}
+
 fn reveal_discord_group(view: &PreferencesView) {
+    section(view, "integrations").set_active(true);
+    pump_until(|| view.discord.is_mapped());
     let group = view
         .discord
         .ancestor(adw::PreferencesGroup::static_type())
@@ -602,6 +728,11 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     window.present();
     view.present(&window);
     pump_until(|| view.dialog.is_mapped());
+    assert!(section(&view, "general").is_active());
+    assert_eq!(view.dialog.content_width(), 1020);
+    assert_eq!(view.dialog.content_height(), 840);
+    assert!(!view.discord.is_mapped());
+    assert!(!view.system_style_row.is_mapped());
     let output = Command::new("xdotool")
         .args([
             "search",
@@ -615,7 +746,26 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     let id = String::from_utf8(output.stdout).unwrap();
     let id = id.lines().next().unwrap();
     input(&["windowfocus", id]);
+    let sidebar = preferences_named(&view, "preferences-navigation");
+    let cache_jump = preferences_named(&view, "preferences-category-cache");
+    let discord_jump = preferences_named(&view, "preferences-category-discord");
+    let left_of_content = |content: &gtk::ScrolledWindow| {
+        let sidebar = sidebar.compute_bounds(&window).unwrap();
+        let content = content.compute_bounds(&window).unwrap();
+        assert!(sidebar.x() + sidebar.width() <= content.x() + 1.0);
+    };
+    settle();
     capture(id, "preferences-seamless-medium");
+    left_of_content(&view.page.widget);
+    assert_audio_quality_readable(&view);
+    assert!(
+        cache_jump.is_mapped() && !discord_jump.is_mapped(),
+        "only current categories show in the wide rail (dialog width {}, sidebar width {}, cache mapped {}, discord mapped {})",
+        view.dialog.width(),
+        sidebar.width(),
+        cache_jump.is_mapped(),
+        discord_jump.is_mapped(),
+    );
     let switch = view
         .remember
         .activatable_widget()
@@ -624,7 +774,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().len() == 1);
     assert!(!changes.borrow()[0].remember_login);
     assert!(!changes.borrow()[0].track_info_open);
-    view.scheme.set_selected(2);
+    view.personalization.scheme.set_selected(2);
     assert_eq!(changes.borrow().len(), 2);
     assert_eq!(
         changes.borrow().last().unwrap().appearance,
@@ -636,6 +786,63 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| changes.borrow().last().unwrap().close_to_tray);
     click(&window, id, &tray_switch);
     pump_until(|| !changes.borrow().last().unwrap().close_to_tray);
+    let general_branch = preferences_named(&view, "preferences-branch-general")
+        .downcast::<gtk::Revealer>()
+        .unwrap();
+    let integrations_branch = preferences_named(&view, "preferences-branch-integrations")
+        .downcast::<gtk::Revealer>()
+        .unwrap();
+    let full_general_height = general_branch.height();
+    let heights = Rc::new(RefCell::new(Vec::new()));
+    let record_height = sidebar.add_tick_callback({
+        let general = general_branch.clone();
+        let integrations = integrations_branch.clone();
+        let heights = Rc::clone(&heights);
+        move |_, _| {
+            heights
+                .borrow_mut()
+                .push((general.height(), integrations.height()));
+            glib::ControlFlow::Continue
+        }
+    });
+    let gtk_settings = window.settings();
+    gtk_settings.set_gtk_enable_animations(true);
+    let integrations_tab = section(&view, "integrations");
+    click(&window, id, &integrations_tab);
+    pump_until(|| {
+        integrations_branch.is_child_revealed()
+            && !general_branch.is_child_revealed()
+            && !cache_jump.is_mapped()
+            && discord_jump.is_mapped()
+            && view.discord.is_mapped()
+    });
+    record_height.remove();
+    let full_integrations_height = integrations_branch.height();
+    assert!(
+        heights
+            .borrow()
+            .iter()
+            .any(|(old, _)| *old > 0 && *old < full_general_height),
+        "the outgoing categories collapse through intermediate heights"
+    );
+    assert!(
+        heights
+            .borrow()
+            .iter()
+            .any(|(_, new)| *new > 0 && *new < full_integrations_height),
+        "the incoming categories expand through intermediate heights"
+    );
+
+    gtk_settings.set_gtk_enable_animations(false);
+    section(&view, "general").set_active(true);
+    assert!(general_branch.is_child_revealed());
+    assert!(!integrations_branch.is_child_revealed());
+    integrations_tab.set_active(true);
+    assert!(!general_branch.is_child_revealed());
+    assert!(integrations_branch.is_child_revealed());
+    pump_until(|| discord_jump.is_mapped() && view.discord.is_mapped());
+    assert!(!cache_jump.is_mapped());
+    assert!(!view.close_to_tray.is_mapped());
     assert!(view.discord.is_active());
     assert_eq!(
         view.discord_status.subtitle().as_deref(),
@@ -669,6 +876,69 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| {
         view.discord_status.subtitle().as_deref() == Some(DiscordStatus::Disabled.label())
     });
+    click(&window, id, &section(&view, "general"));
+    pump_until(|| view.page.widget.is_mapped() && cache_jump.is_mapped());
+    let general_scroll = view.page.widget.vadjustment();
+    let cache = preferences_named(&view, "preferences-group-cache");
+    let highlight = "karin-preferences-jump-highlight";
+    let recorded_positions = Rc::new(RefCell::new(Vec::new()));
+    let record_position = general_scroll.connect_value_changed({
+        let recorded_positions = Rc::clone(&recorded_positions);
+        move |scroll| recorded_positions.borrow_mut().push(scroll.value())
+    });
+    let gtk_settings = window.settings();
+    gtk_settings.set_gtk_enable_animations(true);
+    general_scroll.set_value(0.0);
+    recorded_positions.borrow_mut().clear();
+    click(&window, id, &cache_jump);
+    pump_until(|| {
+        cache.has_css_class(highlight)
+            && general_scroll.value() > 0.0
+            && coordinates(&window, view.cache_limit.upcast_ref()).is_some()
+    });
+    let final_position = general_scroll.value();
+    assert!(
+        recorded_positions
+            .borrow()
+            .iter()
+            .any(|position| { *position > 1.0 && *position < final_position - 1.0 }),
+        "animated category navigation passes through intermediate scroll positions"
+    );
+    let focus = GtkWindowExt::focus(&window).unwrap();
+    assert!(focus == cache || focus.is_ancestor(&cache));
+    pump_until(|| !cache.has_css_class(highlight));
+
+    general_scroll.set_value(0.0);
+    cache_jump
+        .clone()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until(|| general_scroll.value() > 0.0 && general_scroll.value() < final_position);
+    general_scroll.set_value(0.0);
+    settle();
+    assert_eq!(
+        general_scroll.value(),
+        0.0,
+        "external scrolling cancels the jump"
+    );
+    assert!(!cache.has_css_class(highlight));
+
+    gtk_settings.set_gtk_enable_animations(false);
+    general_scroll.set_value(0.0);
+    recorded_positions.borrow_mut().clear();
+    click(&window, id, &cache_jump);
+    pump_until(|| cache.has_css_class(highlight));
+    let final_position = general_scroll.value();
+    assert!(final_position > 0.0);
+    assert!(
+        recorded_positions
+            .borrow()
+            .iter()
+            .all(|position| (*position - final_position).abs() < 1.01),
+        "reduced motion goes straight to the category"
+    );
+    general_scroll.disconnect(record_position);
     // Exercise the real native Scale with keyboard input, not only set_value.
     assert!(view.cache_limit.grab_focus());
     input(&["key", "End"]);
@@ -760,13 +1030,15 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     capture(id, "preferences-discord-compact");
     window.set_default_size(1440, 900);
     pump_until(|| window.width() >= 1400);
+    section(&view, "general").set_active(true);
+    pump_until(|| view.page.widget.is_mapped());
     assert!(view.cache_limit.grab_focus());
     pump_until(|| coordinates(&window, view.cache_limit.upcast_ref()).is_some());
     capture(id, "preferences-seamless-wide");
     snapshot.borrow_mut().session_busy = true;
     view.update(&snapshot.borrow());
     assert!(
-        view.scheme.is_sensitive(),
+        view.personalization.scheme.row.is_sensitive(),
         "ordinary session work must not freeze unrelated settings"
     );
     assert!(view.cache_clear.is_sensitive());
@@ -777,7 +1049,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.settings_ready = false;
     }
     view.update(&snapshot.borrow());
-    assert!(!view.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.row.is_sensitive());
     assert!(!view.style_system.is_sensitive());
     assert!(!view.close_to_tray.is_sensitive());
     assert!(!view.remember.is_sensitive());
@@ -785,7 +1057,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     view.session_retry.emit_clicked();
     view.cache_clear.emit_clicked();
     view.cache_refresh.emit_clicked();
-    view.scheme.set_selected(0);
+    view.personalization.scheme.set_selected(0);
     assert_eq!(changes.borrow().len(), count);
     assert_eq!(retry.get(), 1);
     assert_eq!(clear.get(), 1);
@@ -808,7 +1080,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         "quota gestures coalesce while work is running"
     );
     assert!(!view.cache_clear.is_sensitive());
-    assert!(view.scheme.is_sensitive());
+    assert!(view.personalization.scheme.row.is_sensitive());
     capture(id, "preferences-seamless-cache-busy");
     {
         let mut next = snapshot.borrow_mut();
@@ -930,7 +1202,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         next.session_status = "Каталог настроек пока недоступен.".into();
     }
     view.update(&snapshot.borrow());
-    assert!(!view.scheme.is_sensitive());
+    assert!(!view.personalization.scheme.row.is_sensitive());
     assert!(
         view.session_retry.is_sensitive(),
         "typed setup Retry remains available while editable settings are frozen"
@@ -948,7 +1220,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     view.update(&snapshot.borrow());
     assert!(!view.session_retry.is_visible());
     reenter.set(true);
-    view.scheme.set_selected(2);
+    view.personalization.scheme.set_selected(2);
     assert_eq!(
         changes.borrow().len(),
         count + 2,
@@ -966,6 +1238,8 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     }
     view.update(&snapshot.borrow());
     assert_eq!(changes.borrow().len(), count + 2);
+    section(&view, "personalization").set_active(true);
+    pump_until(|| view.system_style_row.is_mapped());
     assert!(view.style_system.is_active());
     assert!(!view.style_karin.is_active());
     assert!(!view.style_karin.is_sensitive());
@@ -993,7 +1267,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     // including during a reentrant render of the real preferences dialog.
     let before_color = changes.borrow().len();
     let mut expected = snapshot.borrow().values.clone();
-    view.scheme.set_selected(1);
+    view.personalization.scheme.set_selected(1);
     expected.appearance = Appearance::Light;
     assert_eq!(changes.borrow().last(), Some(&expected));
     assert_eq!(changes.borrow().len(), before_color + 1);
@@ -1004,6 +1278,295 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     settle();
     assert_eq!(changes.borrow().len(), before_color + 1);
     assert_eq!(snapshot.borrow().values, expected);
+    section(&view, "personalization").set_active(true);
+    pump_until(|| view.personalization.page.widget.is_mapped());
+    capture(id, "preferences-personalization-narrow");
+    window.set_default_size(1200, 960);
+    pump_until(|| window.width() >= 1160 && window.height() >= 920);
+    left_of_content(&view.personalization.page.widget);
+    let wave_button = preferences_named(&view, "preferences-visualization-wave");
+    let spectrum_button = preferences_named(&view, "preferences-visualization-spectrum");
+    let off = preferences_named(&view, "preferences-visualization-off");
+    let player_jump = preferences_named(&view, "preferences-category-now-playing");
+    let player_group = preferences_named(&view, "preferences-group-now-playing");
+    let player_controls = preferences_named(&view, "preferences-now-playing-controls");
+    let mini_visualization = preferences_named(&view, "preferences-mini-visualization")
+        .downcast::<adw::SwitchRow>()
+        .unwrap();
+    let player_rows = [
+        preferences_named(&view, "preferences-now-playing-background"),
+        preferences_named(&view, "preferences-now-playing-visualization"),
+        mini_visualization.clone().upcast(),
+        preferences_named(&view, "preferences-now-playing-layout"),
+    ];
+    let scroll = view.personalization.page.widget.vadjustment();
+    scroll.set_value(0.0);
+    let sampled_frames = Rc::new(Cell::new(0));
+    let scroll_watch = scroll.connect_value_changed({
+        let control = player_controls.clone();
+        let rows = player_rows.clone();
+        let sampled_frames = sampled_frames.clone();
+        move |_| {
+            if rows
+                .iter()
+                .filter(|widget| widget.is_visible())
+                .all(|widget| widget.height() > 0)
+            {
+                assert_now_playing_order(&control, &rows);
+                sampled_frames.set(sampled_frames.get() + 1);
+            }
+        }
+    });
+    let animations = window.settings().is_gtk_enable_animations();
+    window.settings().set_gtk_enable_animations(true);
+    click(&window, id, &player_jump);
+    pump_until(|| {
+        player_group.has_css_class(highlight) && coordinates(&window, &wave_button).is_some()
+    });
+    scroll.disconnect(scroll_watch);
+    window.settings().set_gtk_enable_animations(animations);
+    assert!(
+        sampled_frames.get() > 1,
+        "check order across the animated scroll"
+    );
+    assert_now_playing_order(&player_controls, &player_rows);
+    use crate::settings::NowPlayingVisualization::{Off, Spectrum, Wave};
+    let before_choice = changes.borrow().len();
+    let prior = snapshot.borrow().values.personalization;
+    for (index, (choice, widget)) in [
+        (Off, &off),
+        (Wave, &wave_button),
+        (Spectrum, &spectrum_button),
+    ]
+    .iter()
+    .cycle()
+    .skip(prior.now_playing_visualization as usize + 1)
+    .take(3)
+    .enumerate()
+    {
+        click(&window, id, *widget);
+        pump_until(|| changes.borrow().len() == before_choice + index + 1);
+        let value = changes.borrow().last().unwrap().personalization;
+        assert_eq!(value.now_playing_visualization, *choice);
+        assert_eq!(value.now_playing_background, prior.now_playing_background);
+        assert_eq!(mini_visualization.is_sensitive(), *choice != Off);
+    }
+    assert!(!mini_visualization.is_active());
+    assert_eq!(
+        mini_visualization.is_sensitive(),
+        prior.now_playing_visualization != Off,
+    );
+    if prior.now_playing_visualization != Wave {
+        click(&window, id, &wave_button);
+    }
+    pump_until(|| mini_visualization.is_mapped() && mini_visualization.is_sensitive());
+    assert_now_playing_order(&player_controls, &player_rows);
+    click(
+        &window,
+        id,
+        &mini_visualization.activatable_widget().unwrap(),
+    );
+    pump_until(|| {
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    assert!(mini_visualization.grab_focus());
+    input(&["key", "space"]);
+    pump_until(|| {
+        !snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    input(&["key", "space"]);
+    pump_until(|| {
+        snapshot
+            .borrow()
+            .values
+            .personalization
+            .mini_player_visualization
+    });
+    click(&window, id, &spectrum_button);
+    assert!(mini_visualization.is_active() && mini_visualization.is_sensitive());
+    click(&window, id, &off);
+    pump_until(|| !mini_visualization.is_sensitive());
+    assert!(mini_visualization.is_active());
+    let design_changes = changes.borrow().len();
+    capture(id, "preferences-personalization");
+    let appearance_jump = preferences_named(&view, "preferences-category-appearance");
+    let appearance_group = preferences_named(&view, "preferences-group-appearance");
+    click(&window, id, &appearance_jump);
+    pump_until(|| {
+        // The jump targets the group, whose header must be visible. GTK's
+        // focus scroll and center-point picking within the first preview
+        // button are independent from a successful category jump.
+        appearance_group.has_css_class(highlight)
+            && appearance_group
+                .compute_bounds(&view.personalization.page.widget)
+                .is_some_and(|bounds| (-1.0..64.0).contains(&bounds.y()))
+    });
+    assert!(!view.personalization.color_row.is_visible());
+    click(&window, id, view.personalization.accent.button(2));
+    pump_until(|| view.personalization.color_row.is_mapped());
+    assert_accent_palette_placement(&view);
+    assert_eq!(
+        changes.borrow().last().unwrap().personalization.accent_mode,
+        crate::settings::AccentMode::Custom
+    );
+    let pink_preset = view.personalization.preset(4);
+    pump_until(|| pink_preset.is_mapped() && pink_preset.width() > 0 && pink_preset.height() > 0);
+    assert!(pink_preset.grab_focus());
+    // The swatch row was just inserted by the Custom selection. After GTK
+    // transfers focus, position the swatch well inside the real viewport
+    // rather than relying on a center hit at the clipped scroll boundary.
+    let scroll_area = &view.personalization.page.widget;
+    let bounds = pink_preset.compute_bounds(scroll_area).unwrap();
+    let position = scroll.value() + f64::from(bounds.y() + bounds.height() / 2.0);
+    let maximum = (scroll.upper() - scroll.page_size()).max(scroll.lower());
+    scroll.set_value((position - scroll.page_size() / 2.0).clamp(scroll.lower(), maximum));
+    click(&window, id, pink_preset);
+    assert!(pink_preset.is_active());
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .custom_accent,
+        crate::settings::AccentColor::new(0xc1, 0x4d, 0x79)
+    );
+    // The native dialog button emits the same property notification after
+    // a user selects an arbitrary opaque color.
+    view.personalization
+        .color
+        .set_rgba(&gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0));
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .custom_accent
+            .channels(),
+        [51, 102, 153]
+    );
+    capture(id, "preferences-personalization-custom");
+    click(&window, id, &view.personalization.reset);
+    pump_until(|| changes.borrow().len() == design_changes + 4);
+    let mut expected = expected.clone();
+    expected.reset_appearance();
+    assert_eq!(changes.borrow().last(), Some(&expected));
+    assert_eq!(view.personalization.scheme.selected(), 0);
+    assert!(!view.personalization.reset.is_sensitive());
+
+    let background = &view.personalization.background;
+    assert!(background.button(3).is_mapped());
+    assert!(background.button(2).grab_focus());
+    pump_until(|| coordinates(&window, background.button(2).upcast_ref()).is_some());
+    let rows = [0, 1, 2, 3].map(|index| {
+        background
+            .button(index)
+            .compute_bounds(&background.row)
+            .unwrap()
+            .y()
+    });
+    capture(id, "preferences-background-previews");
+    assert!(
+        rows.iter().all(|row| *row == rows[0]),
+        "four background options must fit in one row in the wide settings: {rows:?}"
+    );
+
+    let navigation = &view.personalization.navigation;
+    let labels = &view.personalization.labels;
+    let before_navigation = changes.borrow().len();
+    assert!(navigation.button(1).is_mapped());
+    assert!(labels.button(1).is_mapped());
+    assert_eq!(navigation.selected(), 0);
+    let left = navigation.button(1);
+    click(&window, id, left);
+    pump_until(|| left.is_active() && changes.borrow().len() == before_navigation + 1);
+    click(&window, id, left);
+    assert!(left.is_active());
+    assert_eq!(changes.borrow().len(), before_navigation + 1);
+    capture(id, "preferences-navigation-previews-wide");
+    let right = navigation.button(2);
+    assert!(right.grab_focus());
+    input(&["key", "space"]);
+    pump_until(|| right.is_active() && changes.borrow().len() == before_navigation + 2);
+    assert!(!left.is_active());
+    assert_eq!(
+        changes
+            .borrow()
+            .last()
+            .unwrap()
+            .personalization
+            .navigation_position,
+        crate::settings::NavigationPosition::Right
+    );
+
+    assert!(labels.button(1).grab_focus());
+    pump_until(|| coordinates(&window, labels.button(1).upcast_ref()).is_some());
+    assert!(right.is_active() && right.is_mapped());
+    assert!(background.button(3).is_mapped());
+    let rows = [0, 1, 2].map(|index| {
+        labels
+            .button(index)
+            .compute_bounds(&labels.row)
+            .unwrap()
+            .y()
+    });
+    assert!(rows.iter().all(|row| *row == rows[0]));
+    capture(id, "preferences-navigation-labels");
+
+    assert!(player_jump.grab_focus());
+    let personalization_tab = section(&view, "personalization");
+    window.set_default_size(420, 720);
+    pump_until(|| {
+        window.width() <= 444 && !player_jump.is_mapped() && personalization_tab.has_focus()
+    });
+    let narrow_snapshot = snapshot.borrow().clone();
+    assert!(!view.personalization.color_row.is_visible());
+    let mut custom_snapshot = narrow_snapshot.clone();
+    custom_snapshot.values.personalization.accent_mode = crate::settings::AccentMode::Custom;
+    view.update(&custom_snapshot);
+    pump_until(|| view.personalization.color_row.is_mapped());
+    settle();
+    assert_accent_palette_placement(&view);
+    view.update(&narrow_snapshot);
+    assert!(!view.personalization.color_row.is_visible());
+    assert!(right.grab_focus());
+    pump_until(|| coordinates(&window, right.upcast_ref()).is_some());
+    capture(id, "preferences-navigation-previews-compact");
+    left_of_content(&view.personalization.page.widget);
+    assert!(!player_jump.is_mapped());
+    let compact = preferences_named(&view, "preferences-categories-personalization");
+    assert!(compact.is_mapped());
+    click(&window, id, &compact);
+    let compact_jump = preferences_named(&view, "preferences-compact-category-now-playing");
+    pump_until(|| compact_jump.is_mapped());
+    click(&window, id, &compact_jump);
+    let now_playing_group = preferences_named(&view, "preferences-group-now-playing");
+    pump_until(|| {
+        !compact_jump.is_mapped()
+            && now_playing_group.has_css_class(highlight)
+            && coordinates(
+                &window,
+                view.personalization.background.button(0).upcast_ref(),
+            )
+            .is_some()
+    });
+    assert_eq!(changes.borrow().len(), before_navigation + 2);
+    assert_now_playing_order(&player_controls, &player_rows);
+    click(&window, id, &wave_button);
+    pump_until(|| mini_visualization.is_mapped() && mini_visualization.is_sensitive());
+    assert_now_playing_order(&player_controls, &player_rows);
+
+    click(&window, id, &section(&view, "general"));
+    pump_until(|| view.page.widget.is_mapped());
     let before_external = changes.borrow().len();
     assert!(!view.external_lyrics.is_active());
     let external_switch = view.external_lyrics.activatable_widget().unwrap();
@@ -1013,7 +1576,39 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     click(&window, id, &external_switch);
     pump_until(|| changes.borrow().len() == before_external + 2);
     assert!(!changes.borrow().last().unwrap().lyrics_external_auto);
-    view.dialog.close();
+
+    let compact_general = preferences_named(&view, "preferences-categories-general");
+    click(&window, id, &compact_general);
+    let quality_jump = preferences_named(&view, "preferences-compact-category-playback");
+    pump_until(|| quality_jump.is_mapped());
+    click(&window, id, &quality_jump);
+    pump_until(|| {
+        !quality_jump.is_mapped() && view.audio_quality.iter().all(|button| button.is_mapped())
+    });
+    let quality_rows = assert_audio_quality_readable(&view);
+    capture(id, "preferences-audio-quality-compact");
+    let active_quality = || {
+        view.audio_quality
+            .iter()
+            .map(|button| button.is_active())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(active_quality(), [false, false, true]);
+    for (offset, quality) in AudioQuality::ALL.into_iter().enumerate() {
+        let index = quality.index() as usize;
+        click(&window, id, &quality_rows[index]);
+        pump_until(|| view.audio_quality[index].is_active());
+        assert_eq!(
+            active_quality(),
+            AudioQuality::ALL.map(|value| value == quality)
+        );
+        assert_eq!(changes.borrow().len(), before_external + 3 + offset);
+        assert_eq!(changes.borrow().last().unwrap().audio_quality, quality);
+    }
+    click(&window, id, &quality_rows[2]);
+    assert_eq!(active_quality(), [false, false, true]);
+    assert_eq!(changes.borrow().len(), before_external + 5);
+    input(&["key", "Escape"]);
     pump_until(|| !view.dialog.is_mapped());
     window.close();
     let weak = view.dialog.downgrade();

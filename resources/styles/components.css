@@ -95,6 +95,37 @@
     min-height: 36px;
     padding: 0;
 }
+.karin-presentation-root .music-offline-page { padding: 28px 16px; }
+.karin-presentation-root .music-offline-skull { color: @accent_color; }
+.karin-presentation-root.karin-high-contrast .music-offline-skull { color: @window_fg_color; }
+.karin-presentation-root .music-offline-search-current {
+    background: alpha(@theme_fg_color, .10);
+    border-radius: 8px;
+    box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, .14);
+}
+.karin-presentation-root .music-saved-heading { padding-top: 6px; padding-bottom: 8px; }
+.karin-presentation-root .music-saved-emblem {
+    background: alpha(@accent_color, .13);
+    color: @accent_color;
+    border-radius: 14px;
+}
+.karin-presentation-root .music-saved-emblem.saved-dislikes {
+    background: alpha(@theme_fg_color, .09);
+    color: @theme_fg_color;
+}
+.karin-presentation-root .music-saved-choice {
+    padding: 5px 13px;
+    border-radius: 999px;
+}
+.karin-presentation-root .music-saved-choice:checked {
+    background: alpha(@accent_color, .17);
+    box-shadow: inset 0 0 0 1px @accent_color;
+}
+.karin-presentation-root.karin-high-contrast .music-saved-choice:checked,
+.karin-presentation-root.karin-high-contrast .music-saved-emblem {
+    box-shadow: inset 0 0 0 2px @window_fg_color;
+    color: @window_fg_color;
+}
 .karin-presentation-root .music-back-button { min-height: 40px; border-radius: 8px; }
 .karin-presentation-root .music-header-tab {
     min-width: 18px;
@@ -166,6 +197,50 @@
 .karin-presentation-root .music-catalog-results { background: transparent; }
 .karin-presentation-root .music-catalog-grid-row { padding: 0; background: transparent; }
 .karin-presentation-root .music-catalog-grid > flowboxchild { padding: 0; }
+.karin-presentation-root .music-collection-saved-grid > flowboxchild {
+  padding: 0;
+  background: transparent;
+}
+.karin-presentation-root .music-discovery-title { font-size: 1.8em; font-weight: 800; }
+.karin-presentation-root button.music-discovery-switch {
+    min-height: 34px;
+    padding: 0 12px;
+    border-radius: 6px 6px 0 0;
+    border-bottom: 2px solid transparent;
+}
+.karin-presentation-root button.music-discovery-switch:checked {
+    background: transparent;
+    border-bottom-color: @accent_color;
+}
+.karin-presentation-root.karin-high-contrast button.music-discovery-switch:checked {
+    border-bottom-color: @theme_fg_color;
+}
+.karin-presentation-root .music-discovery-cover-card { padding: 4px; }
+.karin-presentation-root .music-discovery-cover-card picture { border-radius: 10px; }
+.karin-presentation-root .music-discovery-scenario-grid > flowboxchild { padding: 0; }
+.karin-presentation-root .music-discovery-scenario-card {
+    border-radius: 9px;
+    background: alpha(@theme_fg_color, .06);
+    padding: 5px 9px;
+}
+.karin-presentation-root .music-discovery-scenario-filter {
+    padding: 0 12px;
+    min-height: 34px;
+    border-radius: 17px;
+}
+.karin-presentation-root .music-discovery-scenario-cover picture { border-radius: 7px; }
+.karin-presentation-root .music-discovery-scenario-play { opacity: .65; }
+.karin-presentation-root .music-discovery-scenario-card:hover .music-discovery-scenario-play,
+.karin-presentation-root .music-discovery-scenario-card:focus-visible .music-discovery-scenario-play {
+    opacity: 1;
+}
+.karin-presentation-root .music-discovery-scenario-card:hover { background: alpha(@theme_fg_color, .11); }
+.karin-presentation-root .music-discovery-scenario-active {
+    box-shadow: inset 0 0 0 1px @accent_color;
+}
+.karin-presentation-root.karin-high-contrast .music-discovery-scenario-active {
+    box-shadow: inset 0 0 0 1px @theme_fg_color;
+}
 .karin-presentation-root .music-artist-art { border-radius: 999px; }
 .karin-presentation-root .music-collection-hero image, .karin-presentation-root .music-collection-hero picture,
 .karin-presentation-root .karin-playlist-cover, .karin-presentation-root .music-catalog-tile picture { border-radius: 10px; }
@@ -208,6 +283,11 @@
     background-color: @window_bg_color;
     background-image: linear-gradient(to bottom, alpha(@accent_bg_color, .14), transparent 72%);
 }
+/* The cover colors can raise a dark background or tint a light one. Keep
+   metadata readable in this view while keeping the native text color. */
+.karin-presentation-root .music-now-playing-artwork-background .dim-label {
+    opacity: .88;
+}
 .karin-presentation-root .music-now-playing-header { min-height: 42px; }
 .karin-presentation-root .music-now-playing-tabs {
     background: alpha(@theme_fg_color, .07);
@@ -239,7 +319,7 @@
     font-size: .8em;
     font-weight: 600;
 }
-.karin-presentation-root .music-now-playing-panel { margin: 0 12px 12px; }
+.karin-presentation-root .music-now-playing-panel { margin: 0 12px; }
 .karin-presentation-root .music-now-playing-panel .music-information-view,
 .karin-presentation-root.karin-high-contrast .music-now-playing-panel .music-information-view {
     background: transparent;
@@ -255,4 +335,117 @@ window.karin-mini-popup {
     background-color: @window_bg_color;
     border-radius: 16px;
     border: 1px solid alpha(@theme_fg_color, .16);
+}
+
+#preferences-personalization button.karin-preference-option {
+    background: @view_bg_color;
+    border: 1px solid alpha(@theme_fg_color, .18);
+    border-radius: 10px;
+    padding: 6px 9px 7px;
+}
+#preferences-personalization .karin-preference-preview {
+    /* Computed colors invalidate the drawing when the system scheme or accent changes. */
+    color: @accent_bg_color;
+    background-color: alpha(@window_bg_color, .01);
+}
+#preferences-personalization button.karin-preference-option:hover {
+    background: alpha(@theme_fg_color, .07);
+}
+#preferences-personalization button.karin-preference-option:checked {
+    background: alpha(@accent_bg_color, .09);
+    border-color: @accent_color;
+}
+#preferences-personalization .karin-preference-selection {
+    color: @theme_fg_color;
+}
+.karin-high-contrast #preferences-personalization button.karin-preference-option {
+    border-color: @theme_fg_color;
+}
+.karin-high-contrast #preferences-personalization .karin-preference-preview {
+    color: @theme_fg_color;
+}
+.karin-high-contrast #preferences-personalization button.karin-preference-option:checked {
+    background: @view_bg_color;
+    box-shadow: inset 0 0 0 1px @theme_fg_color;
+}
+
+#preferences-personalization .karin-preference-choice { margin-bottom: 12px; }
+#preferences-now-playing-controls > .karin-preference-choice { margin-bottom: 0; }
+#preferences-personalization .karin-preference-choice flowboxchild { padding: 0; }
+#preferences-personalization button.karin-preference-swatch {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    border-radius: 999px;
+}
+#preferences-personalization button.karin-preference-swatch:checked {
+    box-shadow: inset 0 0 0 1px @accent_color;
+}
+#preferences-personalization colorbutton { margin-left: 4px; }
+
+.karin-presentation-root .music-now-playing #music-now-playing-controls > button:not(.suggested-action),
+.karin-presentation-root .music-now-playing #music-now-playing-reactions button,
+.karin-presentation-root .music-now-playing #music-now-playing-volume-menu > button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+}
+
+#karin-preferences .karin-preferences-content { padding: 18px 16px 24px; }
+#karin-preferences .karin-preferences-navigation {
+    border-right: 1px solid alpha(@theme_fg_color, .13);
+    background-color: alpha(@theme_fg_color, .035);
+}
+#karin-preferences .karin-preferences-navigation-content { padding: 12px 7px; }
+#karin-preferences .karin-preferences-section {
+    min-height: 34px;
+    padding: 3px 9px;
+    border-radius: 9px;
+}
+#karin-preferences .karin-preferences-section:checked {
+    box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, .20);
+    font-weight: 650;
+}
+#karin-preferences .karin-preferences-categories {
+    padding-left: 10px;
+}
+#karin-preferences .karin-preferences-category {
+    min-height: 30px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    color: alpha(@theme_fg_color, .76);
+}
+.karin-high-contrast #karin-preferences .karin-preferences-category {
+    color: @theme_fg_color;
+}
+#karin-preferences .karin-preferences-jump-highlight {
+    border-radius: 10px;
+    background-color: alpha(@accent_bg_color, .13);
+    box-shadow: 0 0 0 5px alpha(@accent_bg_color, .13);
+}
+#karin-preferences .karin-preferences-jump-motion {
+    animation: karin-preferences-jump-fade 670ms ease-out forwards;
+}
+@keyframes karin-preferences-jump-fade {
+    0% {
+        background-color: alpha(@accent_bg_color, .13);
+        box-shadow: 0 0 0 5px alpha(@accent_bg_color, .13);
+    }
+    62% {
+        background-color: alpha(@accent_bg_color, .13);
+        box-shadow: 0 0 0 5px alpha(@accent_bg_color, .13);
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: 0 0 0 5px transparent;
+    }
+}
+.karin-high-contrast #karin-preferences .karin-preferences-jump-highlight {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px @theme_fg_color;
+}
+#karin-preferences .karin-preferences-quick > button {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
 }

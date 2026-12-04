@@ -24,6 +24,46 @@ fn stored_tokens_are_bounded_opaque_and_redacted() {
 }
 
 #[test]
+fn protected_account_payload_roundtrips_with_its_token_and_legacy_load_has_no_identity() {
+    let legacy = Zeroizing::new(b"synthetic-original-token".to_vec());
+    let mut token = restored_token(legacy).unwrap();
+    assert!(token.saved_account().is_none());
+    let account = SavedAccount::new(
+        AccountScope::from_account_id("42").unwrap(),
+        "Аккаунт для теста",
+    );
+    token.set_saved_account(account.clone());
+    let encoded = credential_payload(&token.clone_for_storage().unwrap());
+    assert!(encoded.starts_with(ACCOUNT_HEADER));
+    let restored = restored_token(encoded.clone()).unwrap();
+    assert_eq!(restored.expose(), token.expose());
+    assert!(restored.saved_account() == Some(&account));
+    assert_ne!(
+        restored.saved_account().unwrap().scope.protected_identity(),
+        AccountScope::from_account_id("43")
+            .unwrap()
+            .protected_identity(),
+    );
+    for bad in [
+        &encoded[..ACCOUNT_HEADER.len() + 2],
+        &encoded[..encoded.len() - token.expose().len()],
+    ] {
+        assert!(matches!(
+            restored_token(Zeroizing::new(bad.to_vec())),
+            Err(StorageError::Corrupt)
+        ));
+    }
+    let expired = credentials_with_known_elapsed_lifetime(account);
+    assert!(restored_token(expired).unwrap().is_expired());
+}
+
+fn credentials_with_known_elapsed_lifetime(account: SavedAccount) -> Zeroizing<Vec<u8>> {
+    let mut token = AccessToken::for_test("synthetic-expired-credential", Duration::ZERO);
+    token.set_saved_account(account);
+    credential_payload(&token)
+}
+
+#[test]
 fn backend_errors_never_retain_service_payloads_or_secrets() {
     for (name, expected) in [
         (
@@ -271,6 +311,14 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
     const PROMPT: &str = "/org/freedesktop/secrets/prompt/fixture";
     const PORTAL_ROOT: &str = "/org/freedesktop/portal/desktop";
     type Secret = (ObjectPath, Vec<u8>, Vec<u8>, String);
+    type StoredSecret = (Vec<u8>, String);
+
+    fn bare_secret(token: &AccessToken) -> StoredSecret {
+        (
+            token.expose().as_bytes().to_vec(),
+            "text/plain; charset=utf-8".into(),
+        )
+    }
     fn object(value: &str) -> ObjectPath {
         ObjectPath::try_from(value).unwrap()
     }
@@ -336,7 +384,7 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
     }
     #[derive(Default)]
     struct State {
-        token: Option<String>,
+        token: Option<StoredSecret>,
         locked: bool,
         dismiss_prompt: bool,
         fail_delete: bool,
@@ -358,7 +406,7 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
         prompt_dismisses: usize,
         defer_create_item: bool,
         create_rejection: Option<&'static str>,
-        pending_create_item: Option<(gio::DBusMethodInvocation, String)>,
+        pending_create_item: Option<(gio::DBusMethodInvocation, StoredSecret)>,
         registrations: Vec<gio::RegistrationId>,
     }
     let context = glib::MainContext::new();
@@ -410,7 +458,7 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
             if let Some(error)=s.create_rejection {invocation.return_dbus_error(error,"synthetic create rejection");return;}
             if s.locked { invocation.return_dbus_error("org.freedesktop.Secret.Error.IsLocked","synthetic-private-payload"); return; }
             let (properties,secret,replace)=parameters.get::<(BTreeMap<String,glib::Variant>,Secret,bool)>().unwrap(); assert!(replace); assert_eq!(secret.0,object(SESSION)); assert!(secret.1.is_empty()); assert!(properties.contains_key("org.freedesktop.Secret.Item.Attributes"));
-            let value=String::from_utf8(secret.2).unwrap();
+            let value = (secret.2, secret.3);
             if s.defer_create_item { s.pending_create_item=Some((invocation,value));return; }
             s.token=Some(value); invocation.return_value(Some(&(object(ITEM),object("/")).to_variant()));
         }).build().unwrap(); state.borrow_mut().registrations.push(registration);
@@ -418,7 +466,15 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
         let info=gio::DBusNodeInfo::for_xml(xml).unwrap().lookup_interface("org.freedesktop.Secret.Item").unwrap(); let changed=state.clone();
         let registration=bus.register_object(ITEM,&info).method_call(move |_,_,_,_,method,_,invocation| {
             let mut s=changed.borrow_mut(); match method {
-                "GetSecret" => { let value=if s.malformed { "invalid\nsynthetic" } else { s.token.as_deref().unwrap_or("") }; let secret:Secret=(object(SESSION),Vec::new(),value.as_bytes().to_vec(),"text/plain; charset=utf-8".into()); invocation.return_value(Some(&(secret,).to_variant())); }
+                "GetSecret" => {
+                    let (value, content_type) = if s.malformed {
+                        (b"invalid\nsynthetic".to_vec(), "text/plain".into())
+                    } else {
+                        s.token.clone().unwrap_or_default()
+                    };
+                    let secret: Secret = (object(SESSION), Vec::new(), value, content_type);
+                    invocation.return_value(Some(&(secret,).to_variant()));
+                }
                 "Delete" => { if !s.fail_delete { s.token=None; } invocation.return_value(Some(&(object("/"),).to_variant())); }
                 _ => invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod","unsupported fixture method"),
             }
@@ -468,6 +524,41 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
         state.borrow_mut().fail_delete=true;let store=native.clone();assert_eq!(pump(&context,move||store.delete(&Cancellation::new())),Err(StorageError::Unconfirmed));state.borrow_mut().fail_delete=false;let store=native.clone();assert_eq!(pump(&context,move||store.delete(&Cancellation::new())),Ok(()));
         state.borrow_mut().unavailable=true;let store=native.clone();assert_eq!(pump(&context,move||store.probe(&Cancellation::new())),Err(StorageError::Unavailable));state.borrow_mut().unavailable=false;
 
+        // Normal Karin login adds the verified account before saving. The
+        // wallet must retain its binary credential and bind it after reopening.
+        let account = SavedAccount::new(
+            AccountScope::from_account_id("42").unwrap(),
+            "Синтетический аккаунт",
+        );
+        let mut remembered = token.clone();
+        remembered.set_saved_account(account.clone());
+        let store = native.clone();
+        assert_eq!(
+            pump(&context, move || store.save_validated(&remembered, &Cancellation::new())),
+            Ok(())
+        );
+        assert!(!native_directory.join("native-write.pending").exists());
+        assert_eq!(state.borrow().token.as_ref().map(|(_, mime)| mime.as_str()), Some("application/octet-stream"));
+        let reopened = CredentialStore::for_environment(false, native_directory.clone());
+        let loaded = pump(&context, move || reopened.load(&Cancellation::new()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.expose(), token.expose());
+        assert!(loaded.saved_account() == Some(&account));
+
+        // An older Native build could leave this already written record behind
+        // a pending marker after its read-back failed.
+        let marker = portal::Directory::native_marker(&native_directory, false).unwrap().unwrap();
+        marker.write(b"Karin native CreateItem pending v1\n", &Cancellation::new()).unwrap();
+        let store = native.clone();
+        assert!(matches!(
+            pump(&context, move || store.load(&Cancellation::new())),
+            Err(StorageError::Unconfirmed)
+        ));
+        let store = native.clone();
+        assert_eq!(pump(&context, move || store.delete(&Cancellation::new())), Ok(()));
+        assert!(marker.read().unwrap().is_none());
+
         // These two exact remote errors conclusively reject the write. They
         // must not leave an unresolved fence that prevents ordinary retry.
         for (rejection,expected) in [("org.freedesktop.DBus.Error.AccessDenied",StorageError::Permission),("org.freedesktop.Secret.Error.IsLocked",StorageError::Locked)] {
@@ -486,13 +577,13 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
         assert!(native_directory.join("native-write.pending").is_file());
         let store=native.clone();assert!(matches!(pump(&context,move||store.load(&Cancellation::new())),Err(StorageError::Unconfirmed)));
         let store=native.clone();assert_eq!(pump(&context,move||store.delete(&Cancellation::new())),Err(StorageError::Unconfirmed));
-        state.borrow_mut().create_rejection=None;state.borrow_mut().token=Some(token.expose().to_owned());
+        state.borrow_mut().create_rejection=None;state.borrow_mut().token=Some(bare_secret(&token));
         let store=native.clone();assert_eq!(pump(&context,move||store.delete(&Cancellation::new())),Ok(()));
         assert!(!native_directory.join("native-write.pending").exists());
 
         // Cancel while Prompt() itself has not returned. A client-side RPC
         // cancellation must not leave the already-created wallet prompt alive.
-        state.borrow_mut().token=Some(token.expose().to_owned());
+        state.borrow_mut().token=Some(bare_secret(&token));
         state.borrow_mut().locked=true;
         state.borrow_mut().defer_prompt_start=true;
         let dismisses=state.borrow().prompt_dismisses;
@@ -541,7 +632,7 @@ fn native_secure_storage_secret_service_and_portal_protocol() {
         assert!(marker.read().unwrap().is_some(),"an unresolved write fence must remain durable");
         // Simulate observing the late committed item. Only verified removal
         // of that item can now settle the earlier unknown mutation.
-        state.borrow_mut().token=Some(token.expose().to_owned());
+        state.borrow_mut().token=Some(bare_secret(&token));
         let store=restarted.clone();assert_eq!(pump(&context,move||store.delete(&Cancellation::new())),Ok(()));
         assert!(marker.read().unwrap().is_none());assert!(state.borrow().token.is_none());
         let store=restarted.clone();assert!(pump(&context,move||store.load(&Cancellation::new())).unwrap().is_none());

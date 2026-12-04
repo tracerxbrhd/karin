@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A liked collection's native identity and truthful loaded-source summary.
 //!
-//! The controller supplies the Play, Wave and Refresh buttons and the admitted
-//! source snapshot. This component neither requests music nor owns playback.
+//! The controller supplies the buttons and the admitted source snapshot.
+//! This component neither requests music nor owns playback.
 
 use std::cell::Cell;
 
@@ -22,7 +22,13 @@ pub(super) struct LikedCollectionHero {
 impl LikedCollectionHero {
     /// The caller retains action sensitivity, request epochs and lifecycle.
     /// Supplied buttons must be unparented before insertion into this hero.
-    pub(super) fn new(play: &gtk::Button, wave: &gtk::Button, refresh: &gtk::Button) -> Self {
+    pub(super) fn new(
+        play: &gtk::Button,
+        wave: &gtk::Button,
+        download: &gtk::Button,
+        refresh: &gtk::Button,
+        download_status: &gtk::Label,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         widget.set_widget_name("music-liked-hero");
         widget.add_css_class("music-liked-hero");
@@ -76,11 +82,12 @@ impl LikedCollectionHero {
         play.add_css_class("pill");
         wave.add_css_class("pill");
         refresh.set_widget_name("music-liked-refresh");
-        for button in [play, wave, refresh] {
+        for button in [play, wave, download, refresh] {
             button.set_valign(gtk::Align::Center);
             actions.append(button);
         }
         metadata.append(&actions);
+        metadata.append(download_status);
         widget.append(&metadata);
 
         // Observe the real content width, including an open pinned panel. No
@@ -121,9 +128,14 @@ impl LikedCollectionHero {
     /// `complete` is false for remote continuation, omitted records, a local
     /// bound, retired data or an incomplete/error snapshot. No remote total is
     /// inferred from a page length or metadata's unverified count hint.
-    pub(super) fn update(&self, items: &[Track], complete: bool) {
-        self.wave.set_sensitive(!complete || !items.is_empty());
-        let value = collection_facts(items, complete);
+    pub(super) fn update<'a>(
+        &self,
+        count: usize,
+        items: impl Iterator<Item = &'a Track>,
+        complete: bool,
+    ) {
+        self.wave.set_sensitive(!complete || count > 0);
+        let value = collection_facts(count, items, complete);
         self.facts.set_text(&value);
         self.facts
             .update_property(&[gtk::accessible::Property::Label(&value)]);
@@ -148,19 +160,21 @@ fn profile_sizes(profile: u8) -> (i32, i32) {
     }
 }
 
-fn collection_facts(items: &[Track], complete: bool) -> String {
-    let count = super::track_count_text(items.len() as u64);
+pub(super) fn collection_facts<'a>(
+    item_count: usize,
+    mut items: impl Iterator<Item = &'a Track>,
+    complete: bool,
+) -> String {
+    let count = super::track_count_text(item_count as u64);
     if !complete {
         return format!("Загружено: {count}");
     }
-    if items.is_empty() {
+    if item_count == 0 {
         return count;
     }
     // Sum musical occurrences, including repeated IDs. One missing duration
     // or overflow makes a total unknowable; it never becomes a partial sum.
-    let duration = items
-        .iter()
-        .try_fold(0_u64, |total, track| total.checked_add(track.duration_ms?));
+    let duration = items.try_fold(0_u64, |total, track| total.checked_add(track.duration_ms?));
     match duration {
         Some(duration) => format!("{count} · {}", duration_summary(duration)),
         None => count,
@@ -198,18 +212,22 @@ mod tests {
         }
     }
 
+    fn facts(items: &[Track], complete: bool) -> String {
+        collection_facts(items.len(), items.iter(), complete)
+    }
+
     #[test]
     fn partial_collection_never_claims_a_total_or_duration() {
         let items = [track(Some(180_000)), track(Some(240_000))];
-        assert_eq!(collection_facts(&items, false), "Загружено: 2 трека");
-        assert_eq!(collection_facts(&[], false), "Загружено: 0 треков");
+        assert_eq!(facts(&items, false), "Загружено: 2 трека");
+        assert_eq!(facts(&[], false), "Загружено: 0 треков");
     }
 
     #[test]
     fn complete_duration_counts_occurrences_not_distinct_ids() {
         let repeated = track(Some(180_000));
         assert_eq!(
-            collection_facts(&[repeated.clone(), repeated], true),
+            facts(&[repeated.clone(), repeated], true),
             "2 трека · 6 мин"
         );
         assert_eq!(duration_summary(3_660_000), "1 ч 1 мин");
@@ -218,15 +236,12 @@ mod tests {
 
     #[test]
     fn unknown_overflow_or_empty_duration_is_not_a_partial_total() {
+        assert_eq!(facts(&[track(Some(180_000)), track(None)], true), "2 трека");
         assert_eq!(
-            collection_facts(&[track(Some(180_000)), track(None)], true),
+            facts(&[track(Some(u64::MAX)), track(Some(1))], true),
             "2 трека"
         );
-        assert_eq!(
-            collection_facts(&[track(Some(u64::MAX)), track(Some(1))], true),
-            "2 трека"
-        );
-        assert_eq!(collection_facts(&[], true), "0 треков");
+        assert_eq!(facts(&[], true), "0 треков");
     }
 
     #[test]

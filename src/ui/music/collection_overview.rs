@@ -4,6 +4,9 @@
 use super::*;
 
 mod marquee;
+pub(super) fn install_track_marquee(row: &gtk::ListBoxRow) {
+    marquee::install(row);
+}
 
 const TRACK_PREVIEW: usize = 6;
 const PLAYLIST_PREVIEW: usize = 8;
@@ -22,7 +25,10 @@ pub(super) struct CollectionOverview {
     pub widget: gtk::Box,
     pub open_liked: gtk::Button,
     pub open_playlists: gtk::Button,
+    pub(super) saved: collection_saved::CollectionSaved,
     liked_rows: gtk::Box,
+    liked_section: gtk::Box,
+    playlist_section: gtk::Box,
     liked_columns: [gtk::ListBox; 2],
     liked_scroll: gtk::ScrolledWindow,
     liked_status: gtk::Label,
@@ -32,6 +38,7 @@ pub(super) struct CollectionOverview {
     playlist_liked: gtk::ToggleButton,
     playlist_grid: playlist_grid::PlaylistGrid,
     track_state: RefCell<Section<Page<Track>>>,
+    track_generation: Cell<Option<u64>>,
     playlist_state: RefCell<Section<Vec<Playlist>>>,
 }
 
@@ -45,13 +52,15 @@ impl CollectionOverview {
         let heading = text("Моя коллекция", "title-1");
         heading.set_margin_top(4);
         widget.append(&heading);
+        let saved = collection_saved::CollectionSaved::new();
+        widget.append(&saved.offline);
 
         let liked = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let open_liked = section_link(
             "Мне нравится",
             "karin-heart-symbolic",
             "music-collection-open-liked",
-            "win.music-library",
+            Some("win.music-library"),
         );
         let liked_header = gtk::CenterBox::new();
         liked_header.set_start_widget(Some(&open_liked));
@@ -103,7 +112,7 @@ impl CollectionOverview {
             "Мои плейлисты",
             "karin-playlist-symbolic",
             "music-collection-open-playlists",
-            "win.music-playlists",
+            Some("win.music-playlists"),
         );
         playlists.append(&open_playlists);
         let playlist_options = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -125,11 +134,15 @@ impl CollectionOverview {
         playlist_grid.clear();
         playlists.append(&playlist_grid.widget);
         widget.append(&playlists);
+        widget.append(&saved.previews);
         Self {
             widget,
             open_liked,
             open_playlists,
+            saved,
             liked_rows,
+            liked_section: liked,
+            playlist_section: playlists,
             liked_columns,
             liked_scroll,
             liked_status,
@@ -139,12 +152,20 @@ impl CollectionOverview {
             playlist_liked,
             playlist_grid,
             track_state: RefCell::new(Section::Hidden),
+            track_generation: Cell::new(None),
             playlist_state: RefCell::new(Section::Hidden),
         }
     }
 
     pub(super) fn is_showing_liked_playlists(&self) -> bool {
         self.playlist_liked.is_active()
+    }
+
+    pub(super) fn set_offline(&self, offline: bool) {
+        self.saved.offline.set_visible(offline);
+        self.saved.set_offline(offline);
+        self.liked_section.set_visible(!offline);
+        self.playlist_section.set_visible(!offline);
     }
 }
 
@@ -206,12 +227,17 @@ fn preview_arrow(glyph: &str, description: &str, direction: &str) -> gtk::Button
     button
 }
 
-fn section_link(title: &str, icon: &str, name: &str, action: &str) -> gtk::Button {
+pub(super) fn section_link(
+    title: &str,
+    icon: &str,
+    name: &str,
+    action: Option<&str>,
+) -> gtk::Button {
     let button = gtk::Button::new();
     button.set_widget_name(name);
     button.set_halign(gtk::Align::Start);
     button.add_css_class("flat");
-    button.set_action_name(Some(action));
+    button.set_action_name(action);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let art = gtk::Image::from_icon_name(icon);
     art.set_pixel_size(22);
@@ -231,6 +257,7 @@ fn section_link(title: &str, icon: &str, name: &str, action: &str) -> gtk::Butto
 
 impl Controller {
     pub(super) fn connect_collection_overview(self: &Rc<Self>) {
+        self.connect_collection_saved();
         self.collection_overview
             .open_liked
             .set_tooltip_text(Some("Открыть все избранные треки"));
@@ -282,6 +309,10 @@ impl Controller {
 
     pub(super) fn show_collection_overview(self: &Rc<Self>) {
         self.render_collection_overview();
+        self.load_saved_collection_previews(false);
+        if self.offline_session() {
+            return;
+        }
         self.refresh_catalog_notice();
         let (need_liked, need_owned, need_saved) = {
             let model = self.model.borrow();
@@ -326,6 +357,11 @@ impl Controller {
     }
 
     pub(super) fn refresh_collection(self: &Rc<Self>) {
+        self.load_saved_collection_previews(true);
+        if self.offline_session() {
+            self.retry_offline_session();
+            return;
+        }
         self.load_liked_tracks(true);
         self.load_playlist_sections(true);
         self.render_collection_overview();
@@ -352,9 +388,15 @@ impl Controller {
 
     pub(super) fn render_collection_overview(self: &Rc<Self>) {
         let overview = &self.collection_overview;
+        {
+            let model = self.model.borrow();
+            overview.saved.set_preview_account(
+                (model.account_valid && !model.closed).then_some((model.generation, model.offline)),
+            );
+        }
         let liked_playlists = overview.is_showing_liked_playlists();
         let (_, liked_busy, _, _) = self.collection_busy();
-        let (tracks, playlists) = {
+        let (tracks, playlists, generation) = {
             let model = self.model.borrow();
             if model.account_valid && !model.closed {
                 if self.widgets.stack.visible_child_name().as_deref() != Some("collection") {
@@ -381,13 +423,15 @@ impl Controller {
                         None => Section::Loading,
                     }
                 };
-                (tracks, playlists)
+                (tracks, playlists, Some(model.generation))
             } else {
-                (Section::Hidden, Section::Hidden)
+                (Section::Hidden, Section::Hidden, None)
             }
         };
 
-        if *overview.track_state.borrow() != tracks {
+        if overview.track_generation.replace(generation) != generation
+            || *overview.track_state.borrow() != tracks
+        {
             overview
                 .liked_spinner
                 .set_spinning(tracks == Section::Loading);
@@ -434,14 +478,14 @@ impl Controller {
                     let marker_snapshot = snapshot.clone();
                     let marker_owner = weak.clone();
                     let marker: catalog_layout::CatalogMarker = Rc::new(move |current| {
-                        marker_owner
-                            .upgrade()
-                            .is_some_and(|this| this.model.borrow().generation == generation)
-                            && continuous_loading::liked_preview_matches_current(
-                                marker_snapshot.items(),
-                                index,
-                                current,
-                            )
+                        marker_owner.upgrade().is_some_and(|this| {
+                            this.model.borrow().generation == generation
+                                && this.liked_overview_matches_current(
+                                    marker_snapshot.items(),
+                                    index,
+                                    current,
+                                )
+                        })
                     });
                     let resolve = Rc::new(move || {
                         let this = weak.upgrade()?;
@@ -458,7 +502,7 @@ impl Controller {
                         Some(marker),
                         None,
                     );
-                    marquee::install(&row);
+                    install_track_marquee(&row);
                 }
                 overview.liked_scroll.set_visible(true);
             }

@@ -12,6 +12,7 @@ use gtk::{gio, glib};
 mod artwork;
 mod auth;
 mod diagnostics;
+mod disclosure;
 mod fonts;
 mod icons;
 mod mini_player;
@@ -37,7 +38,8 @@ pub fn prepare_typography() -> Result<(), FontError> {
 
 use crate::{application::ConnectionService, config};
 
-const NAV_LABELS_MIN_WIDTH: i32 = 760;
+// Four destinations share the native title slot with the window controls.
+const NAV_LABELS_MIN_WIDTH: i32 = 960;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -108,7 +110,7 @@ impl MainWindow {
     pub fn show_page(&self, name: &str) {
         match name {
             "music-home" | "music-search" | "music-queue" | "music-collection"
-            | "music-library" | "music-playlists" => {
+            | "music-library" | "music-playlists" | "music-discovery" => {
                 self.stack.set_visible_child_name("home");
                 let _ = gtk::prelude::WidgetExt::activate_action(
                     &self.window,
@@ -153,6 +155,7 @@ impl MainWindow {
             "music-collection",
             "music-library",
             "music-playlists",
+            "music-discovery",
             "music-search",
             "music-queue",
         ] {
@@ -190,7 +193,11 @@ impl MainWindow {
         if header.y() < 0.0 || header.height() < 48.0 {
             return Err(format!("HeaderBar clipped or too short: {header:?}"));
         }
-        for item in self.header_items.iter().filter(|item| item.is_visible()) {
+        for item in self
+            .header_items
+            .iter()
+            .filter(|item| item.is_visible() && item.is_ancestor(&self.header))
+        {
             let bounds = item
                 .compute_bounds(&self.window)
                 .ok_or("Header item missing allocation")?;
@@ -531,7 +538,8 @@ fn build_shell(
         .width_request(320)
         .height_request(200)
         .build();
-    workspace_bin.set_child(Some(&track_info));
+    let workspace = music.attach_adaptive_navigation(&header_center, &track_info);
+    workspace_bin.set_child(Some(&workspace));
     toolbar.set_content(Some(&workspace_bin));
     let toasts = adw::ToastOverlay::new();
     let shell = gtk::Stack::new();
@@ -688,23 +696,9 @@ fn build_shell(
         Some(&300_i32.to_value()),
     );
     workspace_bin.add_breakpoint(compact_information);
-    let narrow_header = adw::Breakpoint::new(
-        adw::BreakpointCondition::parse(&format!("max-width: {}sp", NAV_LABELS_MIN_WIDTH - 1))
-            .expect("constant breakpoint"),
-    );
-    // The full title can clip beside the native title-bar controls before
-    // the information pane needs its own page. Keep that boundary independent.
-    music.add_navigation_label_setters(&narrow_header);
-    narrow_header.add_setter(
-        &information_view,
-        "width-request",
-        Some(&300_i32.to_value()),
-    );
-    workspace_bin.add_breakpoint(narrow_header);
     let compact_navigation = adw::Breakpoint::new(
         adw::BreakpointCondition::parse("max-width: 719sp").expect("constant breakpoint"),
     );
-    music.add_compact_navigation_setters(&compact_navigation);
     compact_navigation.add_setter(&back_label, "visible", Some(&false.to_value()));
     compact_navigation.add_setter(&start_group, "spacing", Some(&0.to_value()));
     compact_navigation.add_setter(&refresh, "width-request", Some(&20_i32.to_value()));
@@ -763,6 +757,7 @@ fn build_shell(
         "music-collection",
         "music-library",
         "music-playlists",
+        "music-discovery",
         "music-search",
         "music-queue",
         "overview",
@@ -814,6 +809,7 @@ fn build_shell(
                         "music-collection" => Some("collection"),
                         "music-library" => Some("library"),
                         "music-playlists" => Some("playlists"),
+                        "music-discovery" => Some("discovery"),
                         "music-queue" => None,
                         _ => None,
                     };

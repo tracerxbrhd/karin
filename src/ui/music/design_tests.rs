@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::music::{PlaylistId, SearchPlaylist};
-use gtk::gdk;
+use gtk::{gdk, glib::translate::ToGlibPtr, gsk};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -153,9 +153,9 @@ fn reply(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) {
     let _ = stream.write_all(body);
 }
 
-// The same original four-second encoding used by the playback regressions.
-// This fixture traverses StreamResolver and the normal GStreamer worker before
-// pausing for static evidence; queue selection alone never makes the footer active.
+// Serve the original encoding used by the playback regressions. The fixture
+// traverses StreamResolver and the normal GStreamer worker before pausing;
+// queue selection alone never makes the footer active.
 pub(super) fn serve_original_media(stream: &mut TcpStream, headers: &str, media: &[u8]) {
     let range = headers.lines().skip(1).find_map(|line| {
         let (name, value) = line.split_once(':')?;
@@ -207,10 +207,15 @@ struct Fixture {
     media_requests: Arc<AtomicUsize>,
     search_error: Arc<AtomicBool>,
     search_hold: Arc<AtomicBool>,
+    disliked_tracks: Arc<AtomicBool>,
     server: Option<JoinHandle<()>>,
 }
 impl Fixture {
-    fn new() -> Self {
+    fn new(media_seconds: i32) -> Self {
+        Self::with_similar_tracks(media_seconds, false)
+    }
+
+    fn with_similar_tracks(media_seconds: i32, similar_tracks: bool) -> Self {
         let mut art = BTreeMap::new();
         for size in [200, 400, 1000] {
             for (index, color) in [
@@ -260,13 +265,15 @@ impl Fixture {
         let images = Arc::new(AtomicUsize::new(0));
         let search_error = Arc::new(AtomicBool::new(false));
         let search_hold = Arc::new(AtomicBool::new(false));
+        let disliked_tracks = Arc::new(AtomicBool::new(false));
         let media_requests = Arc::new(AtomicUsize::new(0));
-        let media = player::tests::generated_mp3();
+        let media = player::tests::generated_mp3_for_seconds(media_seconds);
         let server = {
             let stop = stop.clone();
             let images = images.clone();
             let search_error = search_error.clone();
             let search_hold = search_hold.clone();
+            let disliked_tracks = disliked_tracks.clone();
             let media_requests = media_requests.clone();
             let origin = origin.clone();
             thread::spawn(move || {
@@ -408,7 +415,16 @@ impl Fixture {
                         }
                         "/users/1234/dislikes/tracks" => {
                             assert!(headers.starts_with("GET "));
-                            json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}})
+                            let tracks = if disliked_tracks.load(Ordering::Acquire) {
+                                &references[2..]
+                            } else {
+                                &[]
+                            };
+                            json!({"result":{"library":{"uid":1234,"revision":1,"tracks":tracks}}})
+                        }
+                        "/users/1234/dislikes/artists" => {
+                            assert!(headers.starts_with("GET "));
+                            json!({"result":[{"id":11,"name":"Aster Field","cover":{"uri":cover(1)}}]})
                         }
                         "/users/1234/playlists/list" => {
                             json!({"result":(0..3).map(playlist).collect::<Vec<_>>()})
@@ -429,6 +445,9 @@ impl Fixture {
                             assert!(headers.starts_with("GET "));
                             json!({"result":{"tracks":tracks,"pager":{"page":0,"perPage":50,"total":8}}})
                         }
+                        "/tracks/1/similar" if similar_tracks => json!({"result": {
+                            "track": {"id": 1}, "similarTracks": [{"id": 2}, {"id": 3}, {"id": 4}]
+                        }}),
                         "/tracks" => {
                             let form = reqwest::Url::parse(&format!(
                                 "http://127.0.0.1/?{}",
@@ -490,6 +509,7 @@ impl Fixture {
             media_requests,
             search_error,
             search_hold,
+            disliked_tracks,
             server: Some(server),
         }
     }
@@ -731,13 +751,15 @@ fn assert_footer_geometry(ui: &crate::ui::MainWindow) {
             "whole current-track activation must include its visible metadata: {bounds:?}/{metadata:?}"
         );
     }
-    assert!(
-        !this
-            .widgets
-            .current_like_slot
-            .is_ancestor(&this.widgets.current_art_button),
-        "Like/Dislike stay outside the metadata button, preserving independent input/focus"
-    );
+    for reaction in [
+        &this.widgets.footer_reactions.like,
+        &this.widgets.footer_reactions.dislike,
+    ] {
+        assert!(
+            !reaction.is_ancestor(&this.widgets.current_art_button),
+            "Like/Dislike stay outside the metadata button, preserving independent input/focus"
+        );
+    }
     let badge = player_bar::repeat_one_badge(&this.widgets.repeat)
         .expect("stable native literal-one badge");
     assert_eq!(badge.text(), "1");
@@ -823,34 +845,27 @@ fn assert_footer_geometry(ui: &crate::ui::MainWindow) {
             .all(|widget| widget.widget_name() != "music-playback-modes" || !widget.is_mapped()),
         "an obsolete playback-modes menu must not duplicate the visible controls"
     );
-    let metadata = this
-        .widgets
-        .current_art_button
-        .compute_bounds(&ui.window)
-        .unwrap();
-    let like = named_widget(&ui.music.player_bar, "music-current-like")
-        .compute_bounds(&ui.window)
-        .unwrap();
-    assert!(
-        (like.width() - like.height()).abs() <= 1.0,
-        "the confirmed circular Like target must not stretch into a capsule: {like:?}"
-    );
-    let like_gap = like.x() - metadata.x() - metadata.width();
-    assert!(
-        (-1.0..=16.0).contains(&like_gap),
-        "confirmed Like must stay adjacent to the track block: {like:?}/{metadata:?}"
-    );
-    let dislike = named_widget(&ui.music.player_bar, "music-current-dislike")
-        .compute_bounds(&ui.window)
-        .unwrap();
-    assert!(
-        (dislike.width() - dislike.height()).abs() <= 1.0,
-        "the confirmed Dislike target must stay square: {dislike:?}"
-    );
-    let reaction_gap = dislike.x() - like.x() - like.width();
-    assert!(
-        (-1.0..=16.0).contains(&reaction_gap),
-        "independent reactions must stay adjacent: {like:?}/{dislike:?}"
+    let like = named_widget(&ui.music.player_bar, "music-current-like");
+    let dislike = named_widget(&ui.music.player_bar, "music-current-dislike");
+    for reaction in [&like, &dislike] {
+        let bounds = reaction.compute_bounds(&ui.window).unwrap();
+        assert!(
+            (bounds.width() - bounds.height()).abs() <= 1.0,
+            "{} must retain a square hit target: {bounds:?}",
+            reaction.widget_name()
+        );
+    }
+    super::test_input::assert_inline_order(
+        &ui.window,
+        &[
+            dislike,
+            this.widgets.shuffle.clone().upcast(),
+            this.widgets.previous.clone().upcast(),
+            this.widgets.play.clone().upcast(),
+            this.widgets.next.clone().upcast(),
+            this.widgets.repeat.clone().upcast(),
+            like,
+        ],
     );
     if ui.music.player_bar.width() >= 720 {
         let transport = named_widget(&ui.music.player_bar, "music-transport")
@@ -1329,7 +1344,7 @@ fn evidence(ui: &crate::ui::MainWindow, name: &str) {
             .unwrap();
         for theme in ["light", "dark"] {
             let collection = &themed_collection_layouts[theme];
-            writeln!(file,"{}",json!({"capture":format!("{name}-{theme}.png"),"logical_width":ui.window.width(),"logical_height":ui.window.height(),"scale":scale,"maximized":ui.window.is_maximized(),"pane_open":pane_open(&ui.music.controller),"panel_mode":format!("{:?}",ui.music.controller.panel_mode.get()),"renderer":ui.window.renderer().unwrap().type_().name(),"rows":heights,"fully_visible_rows":visible,"collection":collection,"source":"synthetic-loopback-musicservice-http-decoded-artwork","tracks":8,"footer_art_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_track_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_cover_size":[ui.music.controller.widgets.current_art.width(),ui.music.controller.widgets.current_art.height()],"footer_like_mapped":ui.music.controller.widgets.current_like_slot.is_mapped(),"footer_title_width":ui.music.controller.widgets.current.width(),"player_requested_visible":ui.music.controller.widgets.player_revealer.reveals_child(),"player_child_revealed":ui.music.controller.widgets.player_revealer.is_child_revealed(),"player_height":ui.music.player_bar.height(),"footer_safe_geometry":safe_footer_geometry(ui),"player_state":format!("{:?}",ui.music.controller.music_snapshot().map(|snapshot|snapshot.state))})).unwrap();
+            writeln!(file,"{}",json!({"capture":format!("{name}-{theme}.png"),"logical_width":ui.window.width(),"logical_height":ui.window.height(),"scale":scale,"maximized":ui.window.is_maximized(),"pane_open":pane_open(&ui.music.controller),"panel_mode":format!("{:?}",ui.music.controller.panel_mode.get()),"renderer":ui.window.renderer().unwrap().type_().name(),"rows":heights,"fully_visible_rows":visible,"collection":collection,"source":"synthetic-loopback-musicservice-http-decoded-artwork","tracks":8,"footer_art_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_track_hit":[ui.music.controller.widgets.current_art_button.width(),ui.music.controller.widgets.current_art_button.height()],"footer_cover_size":[ui.music.controller.widgets.current_art.width(),ui.music.controller.widgets.current_art.height()],"footer_like_mapped":ui.music.controller.widgets.footer_reactions.like.first_child().is_some_and(|controls| controls.is_mapped()),"footer_title_width":ui.music.controller.widgets.current.width(),"player_requested_visible":ui.music.controller.widgets.player_revealer.reveals_child(),"player_child_revealed":ui.music.controller.widgets.player_revealer.is_child_revealed(),"player_height":ui.music.player_bar.height(),"footer_safe_geometry":safe_footer_geometry(ui),"player_state":format!("{:?}",ui.music.controller.music_snapshot().map(|snapshot|snapshot.state))})).unwrap();
         }
     }
 }
@@ -1393,10 +1408,11 @@ fn populated_window(
     Page<Track>,
     Album,
 ) {
-    populated_window_with_initial_selection(active, true)
+    populated_window_with_fixture(Fixture::new(4), active, true)
 }
 
-fn populated_window_with_initial_selection(
+fn populated_window_with_fixture(
+    fixture: Fixture,
     active: bool,
     select_initial: bool,
 ) -> (
@@ -1406,7 +1422,6 @@ fn populated_window_with_initial_selection(
     Page<Track>,
     Album,
 ) {
-    let fixture = Fixture::new();
     let service = MusicService::for_test(&fixture.origin);
     let token = AccessToken::for_test(TOKEN, Duration::from_secs(600));
     service.account(&token).unwrap();
@@ -1592,6 +1607,310 @@ fn activate_design_player_observed(ui: &crate::ui::MainWindow, fixture: &Fixture
     assert_decoded_artwork(&this.widgets.current_art);
     settle();
     diagnose_box_identities(&ui.window);
+}
+
+#[test]
+#[ignore = "requires real GTK/X11 collection input and a synthetic Music account"]
+fn native_collection_downloads_and_dislikes_open_from_the_collection() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, ResourceKey,
+        test_support::SyntheticAuthority,
+    };
+    use std::os::unix::fs::DirBuilderExt;
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let _manager = WindowManager::start();
+    let (fixture, _app, ui, liked, _) = populated_window(false);
+    fixture.disliked_tracks.store(true, Ordering::Release);
+    set_panel(&ui, workspace::PanelMode::Closed);
+    let this = &ui.music.controller;
+    let directory =
+        std::env::temp_dir().join(format!("karin-collection-preview-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let service = this.service.clone().unwrap();
+    let token = this.model.borrow().token.clone().unwrap();
+    let scope = service.cache_scope(&token).unwrap();
+    let authority = Arc::new(SyntheticAuthority::default());
+    let downloaded = liked.items[0].clone();
+    authority.allow(&scope, &ResourceKey::track(&downloaded.id).unwrap());
+    let cache = AudioCache::open(
+        directory.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(authority)),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    let resolver =
+        crate::stream::StreamResolver::for_test(&fixture.origin, &fixture.origin, &fixture.origin);
+    let downloaded_title = downloaded.title.clone();
+    thread::spawn(move || {
+        crate::audio_cache::bridge::resolve(
+            resolver,
+            &service,
+            &token,
+            &downloaded.id,
+            &crate::stream::DeliveryCancellation::new(),
+            Some((cache, lease)),
+        )
+        .unwrap()
+        .fill
+        .unwrap()
+        .with_track(&downloaded)
+        .run()
+        .unwrap();
+    })
+    .join()
+    .unwrap();
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-collection", None).unwrap();
+    let overview = &this.collection_overview.widget;
+    let downloads = named_widget(overview, "music-collection-downloads-preview");
+    let dislikes = named_widget(overview, "music-collection-disliked-preview");
+    let downloaded_rows = named_widget(&downloads, "music-collection-downloads-preview-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    let disliked_rows = named_widget(&dislikes, "music-collection-disliked-preview-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("collection")
+            && !this.model.borrow().busy
+            && downloaded_rows.row_at_index(0).is_some()
+            && disliked_rows.row_at_index(2).is_some()
+    });
+    assert!(disliked_rows.row_at_index(3).is_none());
+    let saved_row = downloaded_rows.row_at_index(0).unwrap();
+    assert!(named_widget(&saved_row, "music-audio-cache-stored").is_visible());
+    assert!(super::tests::contains_text(
+        downloads.as_ref(),
+        &downloaded_title
+    ));
+    assert!(super::tests::contains_text(dislikes.as_ref(), TITLES[2]));
+    let bounds = || {
+        (
+            downloads.compute_bounds(overview).unwrap(),
+            dislikes.compute_bounds(overview).unwrap(),
+        )
+    };
+    let (download_rect, dislike_rect) = bounds();
+    assert!(download_rect.x() + download_rect.width() <= dislike_rect.x());
+    assert!((download_rect.y() - dislike_rect.y()).abs() < 1.0);
+    resize(&ui, 420, 720);
+    let (download_rect, dislike_rect) = bounds();
+    assert!((download_rect.x() - dislike_rect.x()).abs() < 1.0);
+    assert!(download_rect.y() + download_rect.height() <= dislike_rect.y());
+    resize(&ui, 900, 650);
+    let target_at_bottom = |name| {
+        let target = named_widget(overview, name);
+        let scroll = this.content_scroll.borrow().upgrade().unwrap();
+        let adjustment = scroll.vadjustment();
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+        settle();
+        target
+    };
+    native_click(&ui, &target_at_bottom("music-collection-open-disliked"));
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("detail")
+            && !this.model.borrow().busy
+            && super::tests::contains_text(this.widgets.detail.upcast_ref(), TITLES[7])
+    });
+    assert!(super::tests::contains_text(
+        this.widgets.detail.upcast_ref(),
+        "Мои дизлайки"
+    ));
+    let track_tab = named_widget(&this.widgets.detail, "music-disliked-tracks-tab")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    let artist_tab = named_widget(&this.widgets.detail, "music-disliked-artists-tab")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    assert_eq!(track_tab.label().as_deref(), Some("Треки · 6"));
+    native_click(&ui, &artist_tab);
+    pump(|| artist_tab.label().as_deref() == Some("Исполнители · 1"));
+    assert!(named_widget(&this.widgets.detail, "music-disliked-artist-row").is_mapped());
+    evidence(&ui, "dislikes-artists");
+    native_click(&ui, &track_tab);
+    pump(|| named_widget(&this.widgets.detail, "music-disliked-tracks").is_mapped());
+    evidence(&ui, "dislikes-tracks");
+    native_click(
+        &ui,
+        &named_widget(&this.widgets.detail, "music-detail-back"),
+    );
+    pump(|| this.widgets.stack.visible_child_name().as_deref() == Some("collection"));
+    native_click(&ui, &target_at_bottom("music-collection-open-downloads"));
+    pump(|| {
+        this.widgets.stack.visible_child_name().as_deref() == Some("detail")
+            && super::tests::contains_text(this.widgets.detail.upcast_ref(), &downloaded_title)
+    });
+    assert!(super::tests::contains_text(
+        this.widgets.detail.upcast_ref(),
+        "Скачанное"
+    ));
+    let offline_filter = named_widget(&this.widgets.detail, "music-downloads-offline");
+    native_click(&ui, &offline_filter);
+    pump(|| {
+        super::tests::contains_text(
+            this.widgets.detail.upcast_ref(),
+            "Нет треков по этому фильтру.",
+        )
+    });
+    native_click(
+        &ui,
+        &named_widget(&this.widgets.detail, "music-downloads-online"),
+    );
+    let search = named_widget(&this.widgets.detail, "music-downloads-search")
+        .downcast::<gtk::SearchEntry>()
+        .unwrap();
+    let rows = named_widget(&this.widgets.detail, "music-downloads-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    pump(|| rows.row_at_index(0).is_some());
+    native_click(&ui, &search);
+    assert!(
+        Command::new("xdotool")
+            .args(["type", "no such download"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| rows.row_at_index(0).is_none());
+    assert!(
+        Command::new("xdotool")
+            .args(["key", "ctrl+a", "BackSpace"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| rows.row_at_index(0).is_some());
+    evidence(&ui, "downloads-list");
+    this.model.borrow_mut().offline = true;
+    this.offline_mode_changed();
+    pump(|| {
+        downloads.is_mapped() && !dislikes.is_mapped() && downloaded_rows.row_at_index(0).is_some()
+    });
+    let requires_online = downloaded_rows.row_at_index(0).unwrap();
+    assert!(!requires_online.is_activatable());
+    assert_eq!(
+        requires_online.tooltip_text().as_deref(),
+        Some("Для воспроизведения нужен интернет")
+    );
+    assert!(downloads.width() > overview.width() / 2);
+    ui.music.close();
+    ui.window.close();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires real GTK/X11 collection input and an isolated synthetic audio cache"]
+fn native_collection_downloads_appends_below_the_viewport() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, ResourceKey,
+        test_support::SyntheticAuthority,
+    };
+    use std::os::unix::fs::DirBuilderExt;
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let _manager = WindowManager::start();
+    let (fixture, _app, ui, liked, _) = populated_window(false);
+    set_panel(&ui, workspace::PanelMode::Closed);
+    let this = &ui.music.controller;
+    let directory =
+        std::env::temp_dir().join(format!("karin-downloads-scroll-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let service = this.service.clone().unwrap();
+    let token = this.model.borrow().token.clone().unwrap();
+    let scope = service.cache_scope(&token).unwrap();
+    let authority = Arc::new(SyntheticAuthority::default());
+    let tracks = (1..=53)
+        .map(|index| {
+            let mut track = liked.items[0].clone();
+            track.id = (1000 + index).to_string();
+            track.title = format!("Сохранённый трек {index:02}");
+            authority.allow(&scope, &ResourceKey::track(&track.id).unwrap());
+            track
+        })
+        .collect::<Vec<_>>();
+    let cache = AudioCache::open(
+        directory.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(authority)),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    let resolver =
+        crate::stream::StreamResolver::for_test(&fixture.origin, &fixture.origin, &fixture.origin);
+    thread::spawn(move || {
+        for track in tracks {
+            crate::audio_cache::bridge::resolve(
+                resolver.clone(),
+                &service,
+                &token,
+                &track.id,
+                &crate::stream::DeliveryCancellation::new(),
+                Some((cache.clone(), lease.clone())),
+            )
+            .unwrap()
+            .fill
+            .unwrap()
+            .with_track(&track)
+            .run()
+            .unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-collection", None).unwrap();
+    let preview = named_widget(
+        &this.collection_overview.widget,
+        "music-collection-downloads-preview-tracks",
+    )
+    .downcast::<gtk::ListBox>()
+    .unwrap();
+    pump(|| preview.row_at_index(2).is_some());
+    assert!(preview.row_at_index(3).is_none());
+    let scroll = this.content_scroll.borrow().upgrade().unwrap();
+    let adjustment = scroll.vadjustment();
+    adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+    settle();
+    native_click(
+        &ui,
+        &named_widget(
+            &this.collection_overview.widget,
+            "music-collection-open-downloads",
+        ),
+    );
+    let rows = named_widget(&this.widgets.detail, "music-downloads-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    pump(|| rows.row_at_index(49).is_some() && adjustment.upper() > 2000.0);
+    let retained = rows.row_at_index(46).unwrap();
+    assert!(rows.row_at_index(50).is_none());
+    assert!(named_widget(&retained, "music-audio-cache-stored").is_visible());
+    adjustment.set_value(adjustment.upper() - adjustment.page_size() - 365.0);
+    let before = adjustment.value();
+    settle();
+    for _ in 0..4 {
+        native_pointer_button(&ui, &scroll, "5");
+        if rows.row_at_index(52).is_some() {
+            break;
+        }
+    }
+    pump(|| rows.row_at_index(52).is_some());
+    assert_eq!(rows.row_at_index(46), Some(retained.clone()));
+    assert!(named_widget(&retained, "music-audio-cache-stored").is_visible());
+    assert!(adjustment.value() >= before - 1.0);
+    assert!(rows.row_at_index(53).is_none());
+    ui.music.close();
+    ui.window.close();
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -2035,7 +2354,7 @@ fn native_first_footer_reveal_after_startup_without_graphics_initialization() {
     // Only normal startup readiness (mapped library rows/decoded visible art)
     // precedes Play. In particular there is no static capture, resize, settle,
     // initialized-panel fixture or offscreen renderer call before this click.
-    let (fixture, _app, ui, _, _) = populated_window_with_initial_selection(false, false);
+    let (fixture, _app, ui, _, _) = populated_window_with_fixture(Fixture::new(4), false, false);
     let this = &ui.music.controller;
     assert!(this.model.borrow().queue.context().is_none());
     assert!(this.model.borrow().queue.items().is_empty());
@@ -3082,6 +3401,7 @@ fn native_open_panel_mode(ui: &crate::ui::MainWindow, mode: workspace::PanelMode
 #[test]
 #[ignore = "requires real Gtk/X11 input and a local playback fixture"]
 fn native_now_playing_switches_shared_views_and_restores_workspace() {
+    use super::now_playing::Section;
     use crate::{playback::PlaybackState, queue::RepeatMode};
     use workspace::PanelMode;
 
@@ -3114,6 +3434,78 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     let now = named_widget(&ui.window, "music-now-playing");
     let part = |name| named_widget(&now, name);
     let click = |name| native_click(&ui, &part(name));
+    let outgoing_body = part("music-now-playing-body-departing")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let outgoing_details = part("music-now-playing-details-departing")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let body_surface = part("music-now-playing-body-transition");
+    let body_live = body_surface.first_child().unwrap();
+    let detail_surface = part("music-now-playing-details-transition");
+    let detail_live = detail_surface.first_child().unwrap();
+    let ghost_start = |ghost: &gtk::Picture| {
+        let count = Rc::new(Cell::new(0));
+        ghost.connect_visible_notify({
+            let count = Rc::clone(&count);
+            move |ghost| {
+                if ghost.is_visible() {
+                    assert!(ghost.paintable().is_some() && !ghost.can_target());
+                    count.set(count.get() + 1);
+                }
+            }
+        });
+        count
+    };
+    let body_departures = ghost_start(&outgoing_body);
+    let detail_departures = ghost_start(&outgoing_details);
+    let x_position = |widget: &gtk::Widget, surface: &gtk::Widget| {
+        widget
+            .is_mapped()
+            .then(|| widget.compute_bounds(surface))
+            .flatten()
+            .map(|bounds| bounds.x())
+    };
+    // The panel's normal CSS inset is stable throughout its translated motion.
+    let detail_offset = move |widget: &gtk::Widget, surface: &gtk::Widget| {
+        x_position(widget, surface).map(|x| x - 12.0)
+    };
+    let motion = Rc::new(RefCell::new(Vec::new()));
+    let _motion_tick = now.add_tick_callback({
+        let motion = Rc::clone(&motion);
+        let body = body_surface.clone();
+        let body_live = body_live.clone();
+        let details = detail_surface.clone();
+        let detail_live = detail_live.clone();
+        let old_body = outgoing_body.clone();
+        let old_details = outgoing_details.clone();
+        move |_, _| {
+            motion.borrow_mut().push([
+                x_position(&body_live, &body),
+                detail_offset(&detail_live, &details),
+                x_position(old_body.upcast_ref(), &body),
+                x_position(old_details.upcast_ref(), &details),
+                x_position(&detail_live, &body),
+            ]);
+            glib::ControlFlow::Continue
+        }
+    });
+    let finish_section_motion = || {
+        pump(|| {
+            !outgoing_body.is_visible()
+                && !outgoing_details.is_visible()
+                && x_position(&body_live, &body_surface).is_none_or(|x| x.abs() < 0.1)
+                && detail_offset(&detail_live, &detail_surface).is_none_or(|x| x.abs() < 0.1)
+        });
+        assert!(outgoing_body.paintable().is_none() && outgoing_details.paintable().is_none());
+    };
+    let saw = |column: usize, below: bool, bound: f32| {
+        motion
+            .borrow()
+            .iter()
+            .any(|frame| frame[column].is_some_and(|x| if below { x < bound } else { x > bound }))
+    };
+    let animated = !adw::StyleManager::default().is_high_contrast();
     let presentation = now.parent().and_downcast::<gtk::Stack>().unwrap();
     let directions = Rc::new(RefCell::new(Vec::new()));
     let track_title = part("music-now-playing-title")
@@ -3243,8 +3635,75 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     );
     pump(|| !volume_popover.is_mapped());
     assert!(now.is_mapped());
-    assert!(part("music-now-playing-reactions").first_child().is_some());
-    click("music-now-playing-info");
+    assert!(part("music-current-like").is_mapped());
+    let split_player_geometry = {
+        let body = body_surface.clone();
+        let transport = part("music-now-playing-transport-view");
+        let cover = cover.clone();
+        let play = part("music-now-playing-play");
+        move || {
+            let center = |widget: &gtk::Widget| {
+                widget.is_mapped().then_some(())?;
+                let bounds = widget.compute_bounds(&body)?;
+                Some(bounds.x() + bounds.width() * 0.5)
+            };
+            Some([
+                transport.width() as f32,
+                center(cover.upcast_ref())?,
+                center(&play)?,
+            ])
+        }
+    };
+    let record_switch = |section| {
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let clock = body_surface.frame_clock().unwrap();
+        let observe = clock.connect_after_paint({
+            let frames = Rc::clone(&frames);
+            let geometry = split_player_geometry.clone();
+            move |_| {
+                if let Some(position) = geometry() {
+                    frames.borrow_mut().push(position);
+                }
+            }
+        });
+        click(section);
+        finish_section_motion();
+        settle();
+        clock.disconnect(observe);
+        (frames.take(), split_player_geometry().unwrap())
+    };
+    let assert_player_shift = |section,
+                               start: [f32; 3],
+                               end: [f32; 3],
+                               frames: &[[f32; 3]],
+                               moves| {
+        for (index, item) in [(1, "cover"), (2, "play button")] {
+            let low = start[index].min(end[index]);
+            let high = start[index].max(end[index]);
+            assert!(
+                high - low > 6.0,
+                "{section}: the {item} endpoints must differ"
+            );
+            assert_eq!(
+                frames
+                    .iter()
+                    .any(|frame| (low + 1.0..high - 1.0).contains(&frame[index])),
+                moves,
+                "{section}: expected smooth={moves} for {item} between {start:?} and {end:?}, painted {frames:?}",
+            );
+        }
+    };
+    motion.borrow_mut().clear();
+    let player_geometry = split_player_geometry().unwrap();
+    let (opening, open_info_geometry) = record_switch("music-now-playing-info");
+    assert!(open_info_geometry[0] < player_geometry[0]);
+    assert_player_shift(
+        "Player → Info",
+        player_geometry,
+        open_info_geometry,
+        &opening,
+        animated,
+    );
     pump(|| {
         this.effective_panel_mode() == PanelMode::TrackInfo && this.track_pane.widget.is_mapped()
     });
@@ -3255,7 +3714,100 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     );
     assert_eq!(this.track_pane.selected().unwrap().id, liked.items[0].id);
     assert!(cover.is_mapped());
-    click("music-now-playing-lyrics");
+    finish_section_motion();
+    assert_eq!(body_departures.get(), 0);
+    let panel_x = x_position(&detail_live, &body_surface).unwrap();
+    assert_eq!(
+        saw(4, false, panel_x + 4.0),
+        animated,
+        "wide details must enter from the right"
+    );
+    assert!(!saw(0, false, 1.0) && !saw(0, true, -1.0));
+
+    motion.borrow_mut().clear();
+    click("music-now-playing-queue");
+    pump(|| this.widgets.queue_rows.is_mapped());
+    // The pinned detail can switch pages while the wide player's controls
+    // remain active throughout the panel-only transition.
+    assert!(part("music-now-playing-play").is_sensitive() && cover.is_mapped());
+    finish_section_motion();
+    assert_eq!(detail_departures.get(), usize::from(animated));
+    assert_eq!(
+        saw(1, false, 4.0),
+        animated,
+        "the next detail enters from the right"
+    );
+    assert_eq!(
+        saw(3, true, -4.0),
+        animated,
+        "the former detail exits to the left"
+    );
+    let queue_geometry = split_player_geometry().unwrap();
+    click("music-now-playing-info");
+    pump(|| this.effective_panel_mode() == PanelMode::TrackInfo);
+    finish_section_motion();
+
+    this.show_now_playing_section(Section::Queue);
+    this.show_now_playing_section(Section::Info);
+    assert_eq!(this.effective_panel_mode(), PanelMode::TrackInfo);
+    if animated {
+        assert!(
+            !outgoing_details.is_visible(),
+            "a superseded section image is discarded"
+        );
+    }
+    finish_section_motion();
+    let paused = this.music_snapshot().unwrap();
+    assert_eq!(paused.state, PlaybackState::Paused);
+    let info_geometry = split_player_geometry().unwrap();
+    assert_eq!(info_geometry, open_info_geometry);
+    settings.set_gtk_enable_animations(false);
+    let (reduced, player_again) = record_switch("music-now-playing-player");
+    assert_eq!(player_again, player_geometry);
+    assert_player_shift(
+        "Info → Player, reduced motion",
+        info_geometry,
+        player_geometry,
+        &reduced,
+        false,
+    );
+    let (reduced, info_again) = record_switch("music-now-playing-info");
+    assert_eq!(info_again, info_geometry);
+    assert_player_shift(
+        "Player → Info, reduced motion",
+        player_geometry,
+        info_geometry,
+        &reduced,
+        false,
+    );
+    let (reduced, lyrics_geometry) = record_switch("music-now-playing-lyrics");
+    assert!(lyrics_geometry[0] < info_geometry[0]);
+    assert_player_shift(
+        "Info → Lyrics, reduced motion",
+        info_geometry,
+        lyrics_geometry,
+        &reduced,
+        false,
+    );
+    let (reduced, info_again) = record_switch("music-now-playing-info");
+    assert_eq!(info_again, info_geometry);
+    assert_player_shift(
+        "Lyrics → Info, reduced motion",
+        lyrics_geometry,
+        info_geometry,
+        &reduced,
+        false,
+    );
+    settings.set_gtk_enable_animations(true);
+    let (frames, lyrics_end) = record_switch("music-now-playing-lyrics");
+    assert_eq!(lyrics_end, lyrics_geometry);
+    assert_player_shift(
+        "Info → Lyrics",
+        info_geometry,
+        lyrics_geometry,
+        &frames,
+        animated,
+    );
     pump(|| this.track_pane.extras.lyrics_widget.is_mapped());
     assert!(this.information_follows_current_playback());
     let lyrics = &this.track_pane.extras.lyrics_widget;
@@ -3308,7 +3860,15 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         settle();
         compare_render_readback(&ui, "now-playing-lyrics");
     }
-    click("music-now-playing-queue");
+    let (frames, queue_end) = record_switch("music-now-playing-queue");
+    assert_eq!(queue_end, queue_geometry);
+    assert_player_shift(
+        "Lyrics → Queue",
+        lyrics_geometry,
+        queue_geometry,
+        &frames,
+        animated,
+    );
     pump(|| this.widgets.queue_rows.is_mapped());
     assert_eq!(this.track_pane.selected().unwrap().id, liked.items[0].id);
     assert_eq!(
@@ -3320,7 +3880,27 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         fixture.media_requests.load(Ordering::Acquire),
         media_requests
     );
-    click("music-now-playing-player");
+    let panel_x = detail_live.compute_bounds(&body_surface).unwrap().x();
+    motion.borrow_mut().clear();
+    let (closing, player_end) = record_switch("music-now-playing-player");
+    assert_eq!(player_end, player_geometry);
+    assert_player_shift(
+        "Queue → Player",
+        queue_geometry,
+        player_geometry,
+        &closing,
+        animated,
+    );
+    assert!(!detail_live.is_mapped());
+    let snapshot = this.music_snapshot().unwrap();
+    assert_eq!(snapshot.state, PlaybackState::Paused);
+    assert_eq!(snapshot.position, paused.position);
+    assert_eq!(
+        saw(2, false, panel_x + 4.0),
+        animated,
+        "the wide detail exits toward its edge"
+    );
+    assert!(!saw(0, true, -1.0) && !saw(0, false, 1.0));
     click("music-now-playing-play");
     pump(|| {
         this.music_snapshot()
@@ -3393,11 +3973,47 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
             .success()
     );
     pump(|| !volume_popover.is_mapped());
+    let reduced_counts = (body_departures.get(), detail_departures.get());
+    motion.borrow_mut().clear();
     click("music-now-playing-lyrics");
     pump(|| lyrics.is_mapped() && !cover.is_mapped());
     assert!(part("music-lyrics-title").is_visible());
     click("music-now-playing-queue");
     pump(|| this.widgets.queue_rows.is_mapped() && !cover.is_mapped());
+    assert_eq!(
+        (body_departures.get(), detail_departures.get()),
+        reduced_counts
+    );
+    assert!(!saw(0, false, 1.0) && !saw(0, true, -1.0));
+    assert!(!outgoing_body.is_visible() && !outgoing_details.is_visible());
+    settings.set_gtk_enable_animations(true);
+    motion.borrow_mut().clear();
+    click("music-now-playing-info");
+    pump(|| this.effective_panel_mode() == PanelMode::TrackInfo && !cover.is_mapped());
+    finish_section_motion();
+    assert_eq!(
+        saw(0, true, -4.0),
+        animated,
+        "compact previous section enters from the left"
+    );
+    assert_eq!(
+        body_departures.get(),
+        reduced_counts.0 + usize::from(animated)
+    );
+    motion.borrow_mut().clear();
+    click("music-now-playing-player");
+    pump(|| cover.is_mapped());
+    finish_section_motion();
+    assert_eq!(
+        saw(2, false, 4.0),
+        animated,
+        "compact detail exits to the right"
+    );
+    assert_eq!(
+        body_departures.get(),
+        reduced_counts.0 + 2 * usize::from(animated)
+    );
+    settings.set_gtk_enable_animations(false);
     click("music-now-playing-back");
     pump(|| !now.is_mapped() && nav.is_mapped() && this.widgets.current_art_button.is_mapped());
     assert!(!presentation.is_transition_running());
@@ -3594,3 +4210,673 @@ fn native_universal_panel_whole_surface_motion_and_mode_switch() {
 }
 
 mod system_visual;
+
+#[test]
+#[ignore = "requires native GTK/X11 input, decoded covers, and a local playback fixture"]
+fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
+    use crate::{
+        playback::PlaybackState,
+        settings::{ColorScheme, NowPlayingBackground, NowPlayingLayout, NowPlayingVisualization},
+    };
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(false);
+    let _manager = WindowManager::start();
+    // Software HiDPI rendering and PNG capture also take time during playback.
+    let (fixture, _app, ui, _, _) =
+        populated_window_with_fixture(Fixture::with_similar_tracks(30, true), true, true);
+    let this = &ui.music.controller;
+    let serial = this.music_serial();
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    let high_contrast = adw::StyleManager::default().is_high_contrast();
+
+    resize(&ui, 1280, 820);
+    native_click(&ui, &this.widgets.current_art_button);
+    let now = named_widget(&ui.window, "music-now-playing");
+    let layout = named_widget(&now, "music-now-playing-layout")
+        .downcast::<gtk::Box>()
+        .unwrap();
+    let cover = named_widget(&now, "music-now-playing-artwork")
+        .downcast::<gtk::Picture>()
+        .unwrap();
+    let play = named_widget(&now, "music-now-playing-play");
+    let backdrop = named_widget(&now, "music-now-playing-backdrop")
+        .downcast::<super::now_playing::TestBackdrop>()
+        .unwrap();
+    pump(|| backdrop.is_mapped() && cover.paintable().is_some());
+    assert_eq!(layout.orientation(), gtk::Orientation::Vertical);
+
+    let apply = |theme, background, layout| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.appearance = theme;
+        values.personalization.now_playing_background = background;
+        values.personalization.now_playing_layout = layout;
+        this.preferences_changed(values);
+    };
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|state| state.state == PlaybackState::Playing)
+    });
+    let starting_position = this.music_snapshot().unwrap().position;
+    let requests_during_playback = fixture.media_requests.load(Ordering::Acquire);
+    apply(
+        ColorScheme::Light,
+        NowPlayingBackground::Glow,
+        NowPlayingLayout::Auto,
+    );
+    pump(|| {
+        layout.orientation() == gtk::Orientation::Vertical
+            && this.music_snapshot().is_some_and(|state| {
+                state.state == PlaybackState::Playing && state.position > starting_position
+            })
+    });
+    assert_eq!(serial, this.music_serial());
+    assert_eq!(
+        requests_during_playback,
+        fixture.media_requests.load(Ordering::Acquire)
+    );
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|state| state.state == PlaybackState::Paused)
+    });
+    let media_requests = fixture.media_requests.load(Ordering::Acquire);
+
+    let background_node = || {
+        if backdrop.width() <= 0 || backdrop.height() <= 0 {
+            return None;
+        }
+        let snapshot = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(&backdrop)).snapshot(
+            &snapshot,
+            f64::from(backdrop.width()),
+            f64::from(backdrop.height()),
+        );
+        snapshot.to_node()
+    };
+    let background = || background_node().map(|node| node.serialize());
+    let capture = |name: &str| {
+        let Some(directory) = std::env::var_os("KARIN_TEST_CAPTURE_DIR") else {
+            return;
+        };
+        settle();
+        let scale = ui.window.scale_factor();
+        let mut frame = None;
+        pump(|| {
+            let paintable = gtk::WidgetPaintable::new(Some(&ui.window)).current_image();
+            let snapshot = gtk::Snapshot::new();
+            snapshot.scale(scale as f32, scale as f32);
+            paintable.snapshot(
+                &snapshot,
+                f64::from(paintable.intrinsic_width()),
+                f64::from(paintable.intrinsic_height()),
+            );
+            frame = snapshot.to_node();
+            frame.is_some()
+        });
+        let filename = format!("{name}-scale{scale}.png");
+        let output = std::path::PathBuf::from(directory).join(filename);
+        ui.window
+            .renderer()
+            .unwrap()
+            .render_texture(frame.as_ref().unwrap(), None)
+            .save_to_png(output)
+            .unwrap();
+    };
+
+    for (theme, name) in [(ColorScheme::Dark, "dark"), (ColorScheme::Light, "light")] {
+        let mut rendered = Vec::new();
+        for (background_mode, backdrop_name) in [
+            (NowPlayingBackground::System, "system"),
+            (NowPlayingBackground::Gradient, "gradient"),
+            (NowPlayingBackground::Glow, "glow"),
+            (NowPlayingBackground::Atmosphere, "atmosphere"),
+        ] {
+            apply(theme, background_mode, NowPlayingLayout::Vertical);
+            if high_contrast || background_mode == NowPlayingBackground::System {
+                settle();
+                assert!(background().is_none());
+            } else {
+                pump(|| {
+                    background()
+                        .is_some_and(|value| rendered.iter().all(|previous| *previous != value))
+                });
+                rendered.push(background().unwrap());
+            }
+            assert_eq!(layout.orientation(), gtk::Orientation::Vertical);
+            capture(&format!("personalized-now-playing-{name}-{backdrop_name}"));
+        }
+        for widget in ["music-now-playing-title", "music-now-playing-artist"] {
+            let label = named_widget(&now, widget).downcast::<gtk::Label>().unwrap();
+            let contrast = system_visual::text_contrast(&ui, &label);
+            eprintln!(
+                "Now Playing {name} {widget} contrast: {:.2}:1",
+                contrast.ratio
+            );
+            assert!(
+                contrast.ratio >= 4.5,
+                "{widget} must maintain 4.5:1 contrast on the atmospheric {name} background, measured {}",
+                contrast.ratio,
+            );
+        }
+    }
+
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Auto,
+    );
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
+    settle();
+    let art_bounds = cover.compute_bounds(&now).unwrap();
+    let play_bounds = play.compute_bounds(&now).unwrap();
+    assert!(art_bounds.y() + art_bounds.height() < play_bounds.y());
+    assert!(
+        ((art_bounds.x() + art_bounds.width() / 2.0)
+            - (play_bounds.x() + play_bounds.width() / 2.0))
+            .abs()
+            < 3.0
+    );
+    assert!(play_bounds.y() + play_bounds.height() <= now.height() as f32);
+    assert_eq!(play, named_widget(&now, "music-now-playing-play"));
+    capture("personalized-now-playing-centered");
+    let panel = named_widget(&now, "music-now-playing-panel");
+    let panel_slot = named_widget(&now, "music-now-playing-panel-slot");
+    let detail_surface = named_widget(&now, "music-now-playing-details-transition");
+    let split_body = panel_slot.parent().unwrap();
+    let body_clamp = split_body.parent().unwrap();
+    let transport = named_widget(&now, "music-now-playing-transport-view");
+    let split_geometry = || {
+        let transport = transport.compute_bounds(&split_body).unwrap();
+        let cover = cover.compute_bounds(&split_body).unwrap();
+        let details = panel.compute_bounds(&split_body).unwrap();
+        [
+            split_body.width() as f32,
+            transport.x(),
+            transport.width(),
+            cover.x(),
+            cover.width(),
+            details.x(),
+        ]
+    };
+    let info_tab = named_widget(&now, "music-now-playing-info");
+    let lyrics_tab = named_widget(&now, "music-now-playing-lyrics");
+    let player_tab = named_widget(&now, "music-now-playing-player");
+    let similar_rows = named_widget(&panel, "music-similar-rows");
+    let similar_insets = || {
+        if !similar_rows.is_mapped() || similar_rows.first_child().is_none() {
+            return None;
+        }
+        similar_rows.compute_bounds(&panel).map(|bounds| {
+            let left = bounds.x();
+            let right = panel.width() as f32 - left - bounds.width();
+            (left, right, bounds.width())
+        })
+    };
+    let filled_info = || {
+        similar_insets().is_some_and(|(left, right, _)| {
+            (16.0..=24.0).contains(&left) && (16.0..=24.0).contains(&right)
+        })
+    };
+    let open_paused_details = |window_mode| {
+        native_click(&ui, &info_tab);
+        pump(filled_info);
+        if high_contrast {
+            return;
+        }
+
+        // Warm the already populated detail before replaying its opening slide.
+        // A static system backdrop avoids a cover-render completion healing the
+        // stale blur frame while the transport is paused.
+        apply(
+            ColorScheme::Dark,
+            NowPlayingBackground::System,
+            NowPlayingLayout::Auto,
+        );
+        native_click(&ui, &player_tab);
+        pump(|| !panel.is_mapped() && backdrop.panel_blur_for_test().is_none());
+        settings.set_gtk_enable_animations(true);
+        settle();
+        let frame_clock = backdrop.frame_clock().unwrap();
+        let rightmost = Rc::new(Cell::new(f32::NEG_INFINITY));
+        let observe = frame_clock.connect_after_paint({
+            let panel = panel.clone();
+            let backdrop = backdrop.clone();
+            let rightmost = Rc::clone(&rightmost);
+            move |_| {
+                if panel.is_mapped()
+                    && let Some(bounds) = panel.compute_bounds(&backdrop)
+                {
+                    rightmost.set(rightmost.get().max(bounds.x()));
+                }
+            }
+        });
+        let size = (backdrop.width(), backdrop.height());
+        let paused = this.music_snapshot().unwrap();
+        assert_eq!(paused.state, PlaybackState::Paused);
+        assert!(backdrop.audio_motion_idle_for_test());
+        native_click(&ui, &info_tab);
+        pump(filled_info);
+        // Let the real frame clock finish the slide without requesting another
+        // backdrop snapshot, resizing the window or advancing the transport.
+        settle();
+        settle();
+        frame_clock.disconnect(observe);
+        let settled = panel.compute_bounds(&backdrop).unwrap();
+        assert!(
+            rightmost.get() > settled.x() + 4.0,
+            "{window_mode}: no opening slide was painted"
+        );
+        let canvas = gtk::graphene::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        for _ in 0..2 {
+            let visible_panel = panel
+                .compute_bounds(&backdrop)
+                .unwrap()
+                .intersection(&canvas);
+            let painted_panel = backdrop.panel_blur_for_test().map(|node| node.bounds());
+            assert_eq!(
+                painted_panel, visible_panel,
+                "{window_mode}: paused blur must match the painted panel after the slide"
+            );
+            settle();
+        }
+        assert_eq!((backdrop.width(), backdrop.height()), size);
+        let state = this.music_snapshot().unwrap();
+        assert_eq!(state.state, PlaybackState::Paused);
+        assert_eq!(state.position, paused.position);
+        assert_eq!(
+            fixture.media_requests.load(Ordering::Acquire),
+            media_requests
+        );
+        settings.set_gtk_enable_animations(false);
+        apply(
+            ColorScheme::Dark,
+            NowPlayingBackground::Atmosphere,
+            NowPlayingLayout::Auto,
+        );
+    };
+    open_paused_details("windowed");
+    pump(filled_info);
+    let original_info_split = split_geometry();
+    native_click(&ui, &lyrics_tab);
+    pump(|| panel.is_mapped() && cover.is_mapped());
+    if high_contrast {
+        assert!(backdrop.panel_blur_for_test().is_none());
+    } else {
+        pump(|| {
+            backdrop
+                .panel_blur_for_test()
+                .zip(panel.compute_bounds(&backdrop))
+                .is_some_and(|(node, bounds)| node.bounds() == bounds)
+        });
+        capture("personalized-now-playing-panel-blur");
+    }
+    let panel_insets = || {
+        panel.compute_bounds(&panel_slot).map(|bounds| {
+            let top = bounds.y();
+            let bottom = panel_slot.height() as f32 - top - bounds.height();
+            let right = panel_slot.width() as f32 - bounds.x() - bounds.width();
+            (top, bottom, right)
+        })
+    };
+    let panel_windowed = || {
+        panel_insets().is_some_and(|(top, bottom, right)| {
+            top.abs() <= 1.0 && (11.0..=13.0).contains(&bottom) && (11.0..=13.0).contains(&right)
+        })
+    };
+    pump(panel_windowed);
+    let original_split = split_geometry();
+    let panel_uses_right_gutter = || {
+        let clamp = body_clamp.compute_bounds(&ui.window).unwrap();
+        let slot = panel_slot.compute_bounds(&ui.window).unwrap();
+        let pane = panel.compute_bounds(&ui.window).unwrap();
+        let clamped_right = slot.x() + slot.width();
+        let expanded_right = pane.x() + pane.width();
+        let gutter = (clamp.x() + clamp.width() - clamped_right).min(192.0);
+        let closest_hit = ui.window.pick(
+            f64::from((clamped_right + expanded_right) / 2.0),
+            f64::from(pane.y() + pane.height() / 2.0),
+            gtk::PickFlags::DEFAULT,
+        );
+        expanded_right > clamped_right + 40.0
+            && (expanded_right - clamped_right + 12.0 - gutter).abs() <= 1.0
+            && closest_hit.is_some_and(|widget| widget == panel || widget.is_ancestor(&panel))
+            && split_geometry() == original_split
+    };
+    let panel_balanced = || {
+        panel.is_mapped()
+            && cover.is_mapped()
+            && panel_insets().is_some_and(|(top, bottom, _)| {
+                (16.0..=64.0).contains(&top) && (top - bottom).abs() <= 1.0
+            })
+            && panel_uses_right_gutter()
+            && (high_contrast
+                || backdrop
+                    .panel_blur_for_test()
+                    .zip(panel.compute_bounds(&backdrop))
+                    .is_some_and(|(node, bounds)| node.bounds() == bounds))
+    };
+    ui.window.maximize();
+    pump(|| ui.window.is_maximized() && panel_balanced());
+    capture("personalized-now-playing-panel-maximized");
+    open_paused_details("maximized");
+    pump(|| panel.width() >= 500 && filled_info());
+    assert_eq!(split_geometry(), original_info_split);
+    capture("personalized-now-playing-info-maximized");
+    native_click(&ui, &lyrics_tab);
+    pump(panel_balanced);
+    ui.window.fullscreen();
+    pump(|| ui.window.is_fullscreen() && panel_balanced());
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Vertical,
+    );
+    pump(|| {
+        panel.is_mapped()
+            && !cover.is_mapped()
+            && panel_windowed()
+            && backdrop.panel_blur_for_test().is_none()
+    });
+    ui.window.unfullscreen();
+    pump(|| !ui.window.is_fullscreen());
+    ui.window.unmaximize();
+    pump(|| !ui.window.is_maximized());
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Auto,
+    );
+    pump(|| panel.is_mapped() && cover.is_mapped() && panel_windowed());
+    native_click(&ui, &player_tab);
+    pump(|| !panel.is_mapped());
+
+    // Only the active stack page receives a current allocation. The workspace
+    // resize helper measures the main HeaderBar, so measure this page directly.
+    let resize_player = |width: i32, height: i32| {
+        ui.window.set_default_size(width, height);
+        pump(|| {
+            now.is_mapped()
+                && (now.width() - width).abs() <= 32
+                && (now.height() - height).abs() <= 32
+        });
+        settle();
+    };
+    resize_player(440, 540);
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
+    for name in [
+        "music-now-playing-back",
+        "music-now-playing-tabs",
+        "music-now-playing-progress",
+        "music-now-playing-play",
+        "music-now-playing-volume-menu",
+    ] {
+        let widget = named_widget(&now, name);
+        let bounds = widget.compute_bounds(&now).unwrap();
+        assert!(
+            widget.is_mapped()
+                && bounds.x() >= 0.0
+                && bounds.y() >= 0.0
+                && bounds.x() + bounds.width() <= now.width() as f32
+                && bounds.y() + bounds.height() <= now.height() as f32,
+            "the narrow layout must keep {name} within the expanded player: {bounds:?}",
+        );
+    }
+    super::test_input::assert_inline_order(
+        &now,
+        &[
+            "music-current-dislike",
+            "music-now-playing-shuffle",
+            "music-now-playing-previous",
+            "music-now-playing-play",
+            "music-now-playing-next",
+            "music-now-playing-repeat",
+            "music-current-like",
+            "music-now-playing-volume-menu",
+        ]
+        .map(|name| named_widget(&now, name)),
+    );
+    assert_eq!(
+        this.persistence
+            .borrow()
+            .values
+            .personalization
+            .now_playing_layout,
+        NowPlayingLayout::Auto
+    );
+    capture("personalized-now-playing-narrow");
+    native_click(&ui, &info_tab);
+    pump(|| {
+        !cover.is_mapped()
+            && similar_insets().is_some_and(|(left, right, width)| {
+                left >= 19.0 && right >= 19.0 && (left - right).abs() <= 1.0 && width <= 345.0
+            })
+    });
+    native_click(&ui, &player_tab);
+    pump(|| cover.is_mapped() && !panel.is_mapped());
+    resize_player(1280, 820);
+    pump(|| layout.orientation() == gtk::Orientation::Vertical);
+    assert_eq!(serial, this.music_serial());
+    assert_eq!(
+        occurrence,
+        this.model.borrow().queue.current_occurrence_id().cloned()
+    );
+    assert_eq!(
+        media_requests,
+        fixture.media_requests.load(Ordering::Acquire)
+    );
+
+    settings.set_gtk_enable_animations(true);
+    let audio = this.music_audio_visualization().unwrap();
+    let set_visualization = |mode| {
+        let mut values = this.persistence.borrow().values.clone();
+        values.personalization.now_playing_visualization = mode;
+        this.preferences_changed(values);
+    };
+    let static_layer = || backdrop.static_background_for_test();
+    if !high_contrast {
+        pump(|| static_layer().is_some() && background_node().is_some());
+        settle();
+    }
+    let still = background();
+    settle();
+    assert_eq!(background(), still, "the paused backdrop remains static");
+    native_click(&ui, &play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
+    });
+    settle();
+    assert_eq!(background(), still, "static mode ignores decoded sound");
+    assert!(audio.sample().is_none());
+    let original_static_layer = static_layer();
+    let node_ptr =
+        |node: &gsk::RenderNode| -> *const gsk::ffi::GskRenderNode { node.to_glib_none().0 };
+    let assert_static_layer_reused = || {
+        assert_eq!(
+            static_layer().as_ref().map(node_ptr),
+            original_static_layer.as_ref().map(node_ptr),
+        );
+    };
+    set_visualization(NowPlayingVisualization::Wave);
+    if !high_contrast {
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.0)
+                && !backdrop.audio_motion_is_neutral()
+        });
+        settle();
+        assert_ne!(
+            background(),
+            still,
+            "live Wave must paint over the backdrop"
+        );
+        capture("personalized-now-playing-wave");
+        // Change the decoded signal's amplitude through the existing playback
+        // pipeline. The leading accent should settle while the sustained tone
+        // still lights up the contour.
+        let volume = this.music_volume();
+        this.apply_music_volume(0.06);
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy < 0.1)
+                && backdrop.wave_pulse_for_test() < 0.015
+                && backdrop.wave_glow_for_test() < 0.10
+        });
+        let quiet_glow = backdrop.wave_glow_for_test();
+        this.apply_music_volume(1.0);
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.13)
+                && backdrop.wave_pulse_for_test() > 0.025
+        });
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.13)
+                && backdrop.wave_pulse_for_test() < 0.015
+                && backdrop.wave_glow_for_test() > quiet_glow + 0.035
+        });
+        capture("personalized-now-playing-wave-sustained");
+        this.apply_music_volume(volume);
+    }
+    let wave = background();
+    assert_static_layer_reused();
+    let pause_at_rest = |capture_name| {
+        native_click(&ui, &play);
+        pump(|| {
+            this.music_snapshot()
+                .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
+                && audio.subscriber_count() == 0
+        });
+        pump(|| backdrop.audio_motion_is_neutral() && backdrop.audio_motion_idle_for_test());
+        assert!(audio.sample().is_none());
+        settle();
+        let resting = background();
+        if !high_contrast {
+            assert_ne!(resting, still, "the paused effect remains visible");
+            capture(capture_name);
+        }
+        settle();
+        assert_eq!(background(), resting, "the paused effect stays still");
+        resting
+    };
+    let resting_wave = pause_at_rest("personalized-now-playing-wave-paused");
+    set_visualization(NowPlayingVisualization::Off);
+    pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
+    settle();
+    let static_background = background();
+    settle();
+    assert_eq!(
+        background(),
+        static_background,
+        "the background settles after switching off"
+    );
+    set_visualization(NowPlayingVisualization::Spectrum);
+    native_click(&ui, &play);
+    if !high_contrast {
+        pump(|| {
+            audio.sample().is_some_and(|sample| sample.energy > 0.0)
+                && background() != static_background
+                && background() != wave
+        });
+        assert_static_layer_reused();
+        capture("personalized-now-playing-spectrum");
+        let resting_spectrum = pause_at_rest("personalized-now-playing-spectrum-paused");
+        assert_ne!(resting_spectrum, resting_wave);
+        native_click(&ui, &play);
+        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0));
+    }
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::System,
+        NowPlayingLayout::Auto,
+    );
+    if !high_contrast {
+        pump(|| {
+            static_layer().is_none()
+                && !backdrop.audio_motion_is_neutral()
+                && background_node()
+                    .is_some_and(|node| node.node_type() != gsk::RenderNodeType::TextureNode)
+        });
+        let volume = this.music_volume();
+        this.apply_music_volume(0.0);
+        pump(|| backdrop.audio_motion_is_neutral() && audio.sample().is_none());
+        this.apply_music_volume(volume);
+        pump(|| audio.sample().is_some_and(|sample| sample.energy > 0.0));
+    }
+    apply(
+        ColorScheme::Dark,
+        NowPlayingBackground::Atmosphere,
+        NowPlayingLayout::Auto,
+    );
+    if !high_contrast {
+        resize_player(900, 650);
+        native_click(&ui, &named_widget(&now, "music-now-playing-lyrics"));
+        pump(|| {
+            panel.is_mapped()
+                && cover.is_mapped()
+                // The live blur follows both the panel slot and its contents.
+                // Wait for the slot's final trailing edge and the CSS inset.
+                && panel_slot.compute_bounds(&split_body).is_some_and(|bounds| {
+                    (bounds.x() + bounds.width() - split_body.width() as f32).abs() <= f32::EPSILON
+                })
+                && panel
+                    .compute_bounds(&detail_surface)
+                    .is_some_and(|bounds| (bounds.x() - 12.0).abs() <= f32::EPSILON)
+                && backdrop
+                    .panel_blur_for_test()
+                    .zip(panel.compute_bounds(&backdrop))
+                    .is_some_and(|(node, bounds)| node.bounds() == bounds)
+                && static_layer().is_some()
+                && !backdrop.audio_motion_is_neutral()
+        });
+        // The worker can make the prepared gradient available between painted
+        // frames. Wait for the blur to pick it up before checking node reuse.
+        let frame_clock = backdrop.frame_clock().unwrap();
+        let painted = Rc::new(Cell::new(0));
+        let observe = frame_clock.connect_after_paint({
+            let painted = Rc::clone(&painted);
+            move |_| painted.set(painted.get() + 1)
+        });
+        pump(|| painted.get() >= 2);
+        frame_clock.disconnect(observe);
+        capture("personalized-now-playing-split-spectrum");
+        let panel_layer = backdrop.panel_blur_for_test().unwrap();
+        settle();
+        assert_eq!(
+            backdrop.panel_blur_for_test().as_ref().map(node_ptr),
+            Some(node_ptr(&panel_layer)),
+            "the details pane reuses its blurred backdrop during audio frames"
+        );
+        resize_player(440, 540);
+        pump(|| {
+            panel.is_mapped() && !cover.is_mapped() && backdrop.panel_blur_for_test().is_none()
+        });
+        native_click(&ui, &named_widget(&now, "music-now-playing-player"));
+        pump(|| !panel.is_mapped() && cover.is_mapped() && !backdrop.audio_motion_is_neutral());
+        capture("personalized-now-playing-narrow-spectrum");
+        set_visualization(NowPlayingVisualization::Wave);
+        settle();
+        capture("personalized-now-playing-narrow-wave");
+        resize_player(1280, 820);
+    }
+    settings.set_gtk_enable_animations(false);
+    if !high_contrast {
+        pump(|| static_layer().is_some());
+    }
+    settle();
+    let reduced_motion = background();
+    settle();
+    assert_eq!(background(), reduced_motion);
+    assert!(audio.sample().is_none());
+    settings.set_gtk_enable_animations(true);
+    let previous = background();
+    native_click(&ui, &named_widget(&now, "music-now-playing-next"));
+    pump(|| this.music_serial() != serial);
+    if !high_contrast {
+        pump(|| background().is_some_and(|paint| Some(paint) != previous));
+    }
+    native_click(&ui, &named_widget(&now, "music-now-playing-back"));
+    pump(|| !backdrop.is_mapped() && !this.now_playing.is_active());
+    assert!(background().is_none());
+    ui.window.close();
+}

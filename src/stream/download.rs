@@ -53,7 +53,17 @@ pub(super) fn response(
         .as_ref()
         .ok()
         .map(|response| response.status().as_u16());
-    current(remote, token, cancellation).map_err(|reason| DownloadError { reason, status })?;
+    if let Some(reason) = status.and_then(super::revalidation::refusal_status) {
+        return Err(DownloadError { reason, status });
+    }
+    if let Err(state) = current(remote, token, cancellation) {
+        let reason = sent
+            .as_ref()
+            .ok()
+            .and_then(super::revalidation::no_store)
+            .unwrap_or(state);
+        return Err(DownloadError { reason, status });
+    }
     let response = sent.map_err(|error| DownloadError {
         reason: if error.is_timeout() {
             Reason::Timeout

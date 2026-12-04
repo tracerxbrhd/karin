@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Applied to one window and its Mini. Native dialogs keep the platform accent. */
+.KARIN_ACCENT_SCOPE #music-play:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-track-pane-play:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-wave-primary:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-collection-play:not(:disabled),
+.KARIN_ACCENT_SCOPE #karin-mini-play:not(:disabled) {
+    background-color: KARIN_ACCENT_FILL;
+    background-image: none;
+    color: KARIN_ACCENT_FOREGROUND;
+}
+.KARIN_ACCENT_SCOPE #music-play:hover:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-track-pane-play:hover:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-wave-primary:hover:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-collection-play:hover:not(:disabled),
+.KARIN_ACCENT_SCOPE #karin-mini-play:hover:not(:disabled) {
+    background-color: KARIN_ACCENT_HOVER;
+}
+.KARIN_ACCENT_SCOPE #music-progress:not(:disabled) trough highlight,
+.KARIN_ACCENT_SCOPE #karin-mini-progress:not(:disabled) trough highlight,
+.KARIN_ACCENT_SCOPE #music-volume:not(:disabled) trough highlight,
+.KARIN_ACCENT_SCOPE #karin-mini-volume:not(:disabled) trough highlight {
+    background-color: KARIN_ACCENT_FILL;
+    background-image: none;
+}
+.KARIN_ACCENT_SCOPE .music-header-tab:checked:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-nav-item:selected {
+    background: alpha(KARIN_ACCENT_FILL, .17);
+    box-shadow: inset 0 0 0 1px KARIN_ACCENT_FILL;
+    color: KARIN_ACCENT_INK;
+}
+.KARIN_ACCENT_SCOPE .music-header-tab:focus-visible,
+.KARIN_ACCENT_SCOPE .music-transport button:focus-visible,
+.KARIN_ACCENT_SCOPE .music-home-wave-preset:focus-visible,
+.KARIN_ACCENT_SCOPE .music-now-playing-tabs button:focus-visible {
+    outline-color: KARIN_ACCENT_INK;
+}
+.KARIN_ACCENT_SCOPE .music-transport button:checked:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-transport button.music-repeat-control.active:not(:disabled),
+.KARIN_ACCENT_SCOPE #music-current-like.liked:not(:disabled) {
+    background: alpha(KARIN_ACCENT_FILL, .12);
+    color: KARIN_ACCENT_INK;
+}
+.KARIN_ACCENT_SCOPE .music-repeat-one-badge,
+.KARIN_ACCENT_SCOPE .music-row-badge {
+    color: KARIN_ACCENT_INK;
+}
+.KARIN_ACCENT_SCOPE .music-track-row.music-current,
+.KARIN_ACCENT_SCOPE .music-queue-row.music-current-row {
+    background: alpha(KARIN_ACCENT_FILL, .16);
+    box-shadow: inset 0 0 0 1px KARIN_ACCENT_FILL;
+}
+.KARIN_ACCENT_SCOPE .music-home-player {
+    background-image: linear-gradient(135deg, alpha(KARIN_ACCENT_FILL, .20), @window_bg_color 76%);
+}
+.KARIN_ACCENT_SCOPE .music-home-idle-emblem,
+.KARIN_ACCENT_SCOPE .music-liked-cover,
+.KARIN_ACCENT_SCOPE .wave-preset-accent {
+    background: alpha(KARIN_ACCENT_FILL, .14);
+    color: KARIN_ACCENT_INK;
+}
+.KARIN_ACCENT_SCOPE .music-home-idle-emblem {
+    border-color: alpha(KARIN_ACCENT_FILL, .28);
+}
+.KARIN_ACCENT_SCOPE .music-wave-motif > box {
+    background: KARIN_ACCENT_FILL;
+}
+.KARIN_ACCENT_SCOPE .music-home-wave-preset.music-home-wave-current {
+    background: alpha(KARIN_ACCENT_FILL, .16);
+    box-shadow: inset 0 0 0 1px KARIN_ACCENT_FILL;
+}
+.KARIN_ACCENT_SCOPE .music-home-wave-preset.music-home-wave-current:hover {
+    background: alpha(KARIN_ACCENT_FILL, .20);
+}
+/* Opaque, lightly tinted selections have a predictable foreground over artwork. */
+.KARIN_ACCENT_SCOPE #music-now-playing-play:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-now-playing #music-track-pane-play:not(:disabled) {
+    background-color: KARIN_PLAYER_FILL;
+    background-image: none;
+    color: KARIN_PLAYER_FOREGROUND;
+}
+.KARIN_ACCENT_SCOPE #music-now-playing-play:hover:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-now-playing #music-track-pane-play:hover:not(:disabled) {
+    background-color: KARIN_PLAYER_HOVER;
+}
+.KARIN_ACCENT_SCOPE #music-now-playing-progress:not(:disabled) trough highlight,
+.KARIN_ACCENT_SCOPE #music-now-playing-volume:not(:disabled) trough highlight {
+    background-color: KARIN_PLAYER_FILL;
+    background-image: none;
+}
+.KARIN_ACCENT_SCOPE .music-now-playing-tabs button:checked:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-now-playing .music-transport button:checked:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-now-playing .music-transport button.music-repeat-control.active:not(:disabled),
+.KARIN_ACCENT_SCOPE .music-now-playing-cover {
+    background: mix(@window_bg_color, KARIN_PLAYER_FILL, .17);
+    box-shadow: inset 0 0 0 1px KARIN_PLAYER_FILL;
+    color: KARIN_PLAYER_INK;
+}
+.KARIN_ACCENT_SCOPE .music-now-playing .music-transport button:focus-visible,
+.KARIN_ACCENT_SCOPE .music-now-playing-tabs button:focus-visible {
+    outline-color: KARIN_PLAYER_INK;
+}
+.KARIN_ACCENT_SCOPE .music-now-playing .music-row-badge,
+.KARIN_ACCENT_SCOPE .music-now-playing .music-repeat-one-badge {
+    color: KARIN_PLAYER_INK;
+}

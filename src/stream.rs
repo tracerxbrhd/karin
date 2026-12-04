@@ -53,7 +53,11 @@ impl DeliveryCancellation {
     }
 
     pub(crate) fn cancelled(&self, token: &AccessToken) -> bool {
-        self.0.load(Ordering::Acquire) || token.is_expired()
+        self.is_cancelled() || token.is_expired()
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -367,7 +371,7 @@ impl DeliveryProbe {
             // an intermediary retained a cacheable API response.
             .header(CACHE_CONTROL, "no-cache")
             .send();
-        if cancellation.cancelled(token) {
+        if cancellation.cancelled(token) && !received_refusal(&response) {
             return Err(DeliveryReport::new(DeliveryCategory::Cancelled, None));
         }
         let response = match response {
@@ -385,7 +389,7 @@ impl DeliveryProbe {
         };
         let status = response.status().as_u16();
         let outcome = read_body(response, token, cancellation, MAX_BODY);
-        if cancellation.cancelled(token) {
+        if cancellation.cancelled(token) && !matches!(status, 401 | 403 | 451) {
             return Err(DeliveryReport::new(DeliveryCategory::Cancelled, None));
         }
         if status != 200 {
@@ -548,7 +552,7 @@ impl DeliveryProbe {
             .get(url)
             .header(ACCEPT, "application/xml")
             .send();
-        if cancellation.cancelled(token) {
+        if cancellation.cancelled(token) && !received_refusal(&response) {
             return Err(DeliveryReport::new(DeliveryCategory::Cancelled, None));
         }
         let response = match response {
@@ -587,6 +591,14 @@ impl DeliveryProbe {
             }
         }
     }
+}
+
+// After a response arrives, report an explicit refusal even when local
+// cancellation fences successful use of the same request.
+fn received_refusal(response: &Result<Response, reqwest::Error>) -> bool {
+    response
+        .as_ref()
+        .is_ok_and(|response| matches!(response.status().as_u16(), 401 | 403 | 451))
 }
 
 fn read_body(

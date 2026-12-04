@@ -10,7 +10,13 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-use super::music::{MiniCommand, MiniSnapshot, mini_time, repeat_button, set_order_presentation};
+use super::music::{
+    MiniBackdrop, MiniCommand, MiniSnapshot, ReactionSlots, mini_time, repeat_button,
+    set_order_presentation,
+};
+use crate::settings::{NowPlayingBackground, NowPlayingVisualization};
+
+const CONTROL_SIDE: i32 = 32;
 
 pub(super) enum Action {
     Playback(MiniCommand),
@@ -19,8 +25,9 @@ pub(super) enum Action {
 
 pub(super) struct MiniPlayer {
     pub(super) window: adw::ApplicationWindow,
-    pub(super) reactions_slot: gtk::Box,
+    pub(super) reactions_slot: Rc<ReactionSlots>,
     pub(super) is_anchored: bool,
+    backdrop: MiniBackdrop,
     artwork: gtk::Picture,
     title: gtk::Label,
     artist: gtk::Label,
@@ -85,17 +92,19 @@ impl MiniPlayer {
         toolbar.add_top_bar(&header);
         window.set_content(Some(&toolbar));
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let backdrop = MiniBackdrop::new_compact();
         content.add_css_class("karin-font-primary");
-        super::margins(&content, 14);
-        let track = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        super::margins(&content, 10);
+        let track = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let cover = gtk::Overlay::builder()
-            .width_request(56)
-            .height_request(56)
+            .width_request(48)
+            .height_request(48)
             .valign(gtk::Align::Center)
             .overflow(gtk::Overflow::Hidden)
             .build();
         cover.add_css_class("card");
+        backdrop.set_artwork(&cover);
         let fallback = gtk::Image::from_icon_name("karin-music-symbolic");
         fallback.set_pixel_size(24);
         fallback.add_css_class("dim-label");
@@ -130,13 +139,13 @@ impl MiniPlayer {
         timeline.append(&time);
         content.append(&timeline);
 
-        let transport = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let transport = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         transport.add_css_class("music-transport");
         transport.set_halign(gtk::Align::Center);
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_widget_name("karin-mini-shuffle");
         shuffle.set_icon_name("karin-arrows-shuffle-symbolic");
-        shuffle.set_size_request(38, 38);
+        shuffle.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
         shuffle.set_valign(gtk::Align::Center);
         shuffle.add_css_class("flat");
         let previous = transport_button(
@@ -146,7 +155,7 @@ impl MiniPlayer {
         );
         let play = gtk::Button::new();
         play.set_widget_name("karin-mini-play");
-        play.set_size_request(44, 44);
+        play.set_size_request(40, 40);
         play.set_valign(gtk::Align::Center);
         play.add_css_class("circular");
         play.add_css_class("suggested-action");
@@ -172,7 +181,7 @@ impl MiniPlayer {
         );
         let repeat = repeat_button();
         repeat.set_widget_name("karin-mini-repeat");
-        repeat.set_size_request(38, 38);
+        repeat.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
         repeat.set_valign(gtk::Align::Center);
         repeat.add_css_class("flat");
         transport.append(&shuffle);
@@ -180,19 +189,21 @@ impl MiniPlayer {
         transport.append(&play);
         transport.append(&next);
         transport.append(&repeat);
-        content.append(&transport);
-
-        let extra = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let reactions_slot = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        reactions_slot.set_widget_name("karin-mini-reactions");
-        reactions_slot.set_visible(false);
-        extra.append(&reactions_slot);
+        let reactions_slot = Rc::new(ReactionSlots::new(CONTROL_SIDE));
         let volume_control = super::volume_readout::control("karin-mini-volume", 0.0);
+        volume_control
+            .menu
+            .set_size_request(CONTROL_SIDE, CONTROL_SIDE);
+        volume_control.widget.set_valign(gtk::Align::Center);
+        let action_row = reactions_slot.surround(&transport, Some(&volume_control.widget));
+        action_row.set_widget_name("karin-mini-controls");
         let volume = volume_control.scale;
-        extra.set_halign(gtk::Align::Center);
-        extra.append(&volume_control.widget);
-        content.append(&extra);
-        toolbar.set_content(Some(&content));
+        content.append(&action_row);
+        let layers = gtk::Overlay::new();
+        layers.set_child(Some(&backdrop));
+        layers.add_overlay(&content);
+        layers.set_measure_overlay(&content, true);
+        toolbar.set_content(Some(&layers));
 
         for (button, command) in [
             (&previous, MiniCommand::Previous),
@@ -251,6 +262,7 @@ impl MiniPlayer {
             window,
             reactions_slot,
             is_anchored,
+            backdrop,
             artwork,
             title,
             artist,
@@ -269,7 +281,24 @@ impl MiniPlayer {
         view
     }
 
+    pub(super) fn can_animate(&self) -> bool {
+        self.backdrop.can_animate()
+    }
+
     pub(super) fn render(&self, snapshot: &MiniSnapshot) {
+        let visualization = snapshot.visualization.as_ref();
+        let mode = if visualization.is_some() {
+            NowPlayingVisualization::Spectrum
+        } else {
+            NowPlayingVisualization::Off
+        };
+        self.backdrop.set_mode(NowPlayingBackground::System, mode);
+        self.backdrop
+            .set_palette(visualization.and_then(|spectrum| spectrum.palette));
+        self.backdrop.sync_audio(
+            visualization.map(|spectrum| spectrum.audio.clone()),
+            snapshot.visualization_playback(),
+        );
         let title = snapshot
             .title
             .as_deref()
@@ -285,7 +314,7 @@ impl MiniPlayer {
         }
         self.artwork.set_visible(cover.is_some());
 
-        let (icon, label) = if snapshot.playing {
+        let (icon, label) = if snapshot.playing() {
             ("karin-player-pause-symbolic", "Пауза")
         } else if snapshot.loading {
             ("karin-player-play-symbolic", "Загрузка трека")
@@ -407,7 +436,7 @@ fn describe(widget: &impl IsA<gtk::Widget>, label: &str) {
 fn transport_button(name: &str, icon: &str, label: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);
     button.set_widget_name(name);
-    button.set_size_request(38, 38);
+    button.set_size_request(CONTROL_SIDE, CONTROL_SIDE);
     button.set_valign(gtk::Align::Center);
     button.add_css_class("flat");
     describe(&button, label);

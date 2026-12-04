@@ -16,6 +16,7 @@ use std::{
 
 pub(crate) const MAX_METADATA: usize = 8 * 1024;
 const MAX_MEDIA: u64 = 64 * 1024 * 1024;
+const MAX_DISCONNECTED_AGE: u64 = 30 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
@@ -48,6 +49,7 @@ pub(crate) enum Reason {
     Integrity,
     ContentRestricted,
     AccessDenied,
+    PriorRefusal,
     UnsupportedValidator,
     FreshnessMissing,
     FreshnessExpired,
@@ -88,6 +90,7 @@ impl Reason {
             Self::Integrity => "metadata-corrupt",
             Self::ContentRestricted => "content-restricted",
             Self::AccessDenied => "access-refused",
+            Self::PriorRefusal => "prior-http-refusal",
             Self::UnsupportedValidator => "validator-unsupported",
             Self::FreshnessMissing => "freshness-unavailable",
             Self::FreshnessExpired => "freshness-expired",
@@ -195,6 +198,14 @@ pub(crate) enum Freshness {
 pub(crate) struct FreshReuse {
     pub kind: Freshness,
     pub remaining: Duration,
+}
+
+/// A checked interval for the original complete response. This is passed to
+/// the cache's local handoff alongside its account and runtime fences.
+#[derive(Clone, Copy)]
+pub(super) struct OfflineWindow {
+    pub(super) checked_unix: u64,
+    pub(super) expires_unix: u64,
 }
 impl fmt::Debug for ResourceBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -783,14 +794,7 @@ impl Metadata {
         if self.directives.no_cache {
             return Err(Reason::FreshnessNoCache);
         }
-        let observed = self.observed.ok_or(Reason::FreshnessMissing)?;
-        let resident = now_unix
-            .checked_sub(observed.response_unix)
-            .ok_or(Reason::ClockUncertain)?;
-        let age = observed
-            .corrected_initial_age
-            .checked_add(resident)
-            .ok_or(Reason::ClockUncertain)?;
+        let age = self.current_age(now_unix)?;
         let (lifetime, kind) = self.freshness_lifetime().ok_or(Reason::FreshnessMissing)?;
         if age >= lifetime {
             return Err(Reason::FreshnessExpired);
@@ -799,6 +803,55 @@ impl Metadata {
             kind,
             remaining: Duration::from_secs(lifetime - age),
         })
+    }
+
+    /// Local reuse when disconnected, using the persisted authenticated
+    /// selection and complete cacheable response rather than a new offer.
+    /// RFC 9111 permits disconnected stale reuse where the response's
+    /// directives allow it. Karin bounds that case by corrected response age.
+    pub(super) fn offline_window(&self, now_unix: u64) -> Result<OfflineWindow, Reason> {
+        self.validate()?;
+        let binding = self.binding.ok_or(Reason::ApplicationUnverified)?;
+        if binding.schema != 2 || binding.logical.is_none() {
+            return Err(Reason::ApplicationUnverified);
+        }
+        if self.directives.no_cache {
+            return Err(Reason::FreshnessNoCache);
+        }
+        let observed = self.observed.ok_or(Reason::FreshnessMissing)?;
+        if !matches!(observed.response_status, 200 | 206) {
+            return Err(Reason::FreshnessMissing);
+        }
+        let age = self.current_age(now_unix)?;
+        let fresh_until = self.freshness_lifetime().map(|(lifetime, _)| lifetime);
+        let lifetime = if self.directives.must_revalidate {
+            fresh_until.ok_or(Reason::FreshnessMissing)?
+        } else {
+            fresh_until.map_or(MAX_DISCONNECTED_AGE, |limit| {
+                limit.max(MAX_DISCONNECTED_AGE)
+            })
+        };
+        let remaining = lifetime
+            .checked_sub(age)
+            .filter(|seconds| *seconds > 0)
+            .ok_or(Reason::FreshnessExpired)?;
+        Ok(OfflineWindow {
+            checked_unix: now_unix,
+            expires_unix: now_unix
+                .checked_add(remaining)
+                .ok_or(Reason::ClockUncertain)?,
+        })
+    }
+
+    fn current_age(&self, now_unix: u64) -> Result<u64, Reason> {
+        let observed = self.observed.ok_or(Reason::FreshnessMissing)?;
+        let resident = now_unix
+            .checked_sub(observed.response_unix)
+            .ok_or(Reason::ClockUncertain)?;
+        observed
+            .corrected_initial_age
+            .checked_add(resident)
+            .ok_or(Reason::ClockUncertain)
     }
 
     fn freshness_lifetime(&self) -> Option<(u64, Freshness)> {

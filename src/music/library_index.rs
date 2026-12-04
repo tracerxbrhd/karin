@@ -64,6 +64,29 @@ impl CollectionSnapshot {
             && self.binding.uid == other.binding.uid
             && self.binding.token_key == other.binding.token_key
     }
+    pub(crate) fn matches_liked_projection(
+        &self,
+        other: &Self,
+        unliked: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        self.same_membership(other)
+            || (!unliked.is_empty()
+                && matches!(self.source, CollectionSource::Liked)
+                && self.source == other.source
+                && !self.is_truncated()
+                && !other.is_truncated()
+                && self.binding.epoch == other.binding.epoch
+                && self.binding.uid == other.binding.uid
+                && self.binding.token_key == other.binding.token_key
+                && self.revision <= other.revision
+                && self
+                    .selectors
+                    .iter()
+                    .zip(self.added.iter())
+                    .filter(|(id, _)| !unliked.contains(bare_track_id(id)))
+                    .eq(other.selectors.iter().zip(other.added.iter())))
+    }
+
     pub fn has_added_dates(&self) -> bool {
         !self.added.is_empty() && self.added.iter().all(Option::is_some)
     }
@@ -76,6 +99,10 @@ impl CollectionSnapshot {
     ) -> Option<super::playlist_management::PlaylistTrackRemoval> {
         self.playlist_edit.as_ref()?.removal(position)
     }
+}
+
+pub(crate) fn bare_track_id(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(id, _)| id)
 }
 
 pub(crate) fn track_matches_selector(track: &Track, selector: &str) -> bool {

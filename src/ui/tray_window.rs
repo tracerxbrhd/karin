@@ -215,6 +215,7 @@ impl WindowTray {
         let Some(playback) = self.playback.borrow().clone() else {
             return;
         };
+        let appearance = playback.clone();
         let weak = Rc::downgrade(self);
         let mini = MiniPlayer::new(
             &app,
@@ -235,6 +236,7 @@ impl WindowTray {
             },
         );
         let window = mini.window.clone();
+        appearance.attach_accent(&window);
         placement.initialize(&window);
         window.set_hide_on_close(true);
         let weak = Rc::downgrade(self);
@@ -307,14 +309,13 @@ impl WindowTray {
     }
 
     fn render_mini(&self) {
-        if let Some(snapshot) = self
-            .playback
-            .borrow()
-            .as_ref()
-            .and_then(MiniPlayback::snapshot)
-            && let Some(mini) = self.mini.borrow().as_ref()
-        {
-            mini.render(&snapshot);
+        if let Some(mini) = self.mini.borrow().as_ref() {
+            let snapshot = self
+                .playback
+                .borrow()
+                .as_ref()
+                .and_then(|playback| playback.snapshot_with_visualization(mini.can_animate()));
+            mini.render(&snapshot.unwrap_or_default());
         }
     }
 

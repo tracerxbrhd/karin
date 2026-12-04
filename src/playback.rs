@@ -29,9 +29,18 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod cache_tests;
+mod format;
 mod remote;
 #[cfg(test)]
 mod remote_tests;
+mod visualization;
+
+pub use format::{PlaybackBitrate, PlaybackFormat};
+#[cfg(test)]
+pub(crate) use visualization::AudioVisualizationSample;
+pub(crate) use visualization::{
+    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample, WAVE_SECTORS,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -69,11 +78,13 @@ pub enum PlaybackSourceKind {
     CachedFile,
 }
 
-/// Deliberately excludes source names, URLs, native debug strings and metadata.
+/// Deliberately excludes source names, URLs, native debug strings and media tags.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackSnapshot {
     pub state: PlaybackState,
     pub source_kind: PlaybackSourceKind,
+    /// Whitelisted encoding and numeric bitrate of the admitted source.
+    pub format: Option<PlaybackFormat>,
     /// Memory-only age of the current source admission. It does not interrupt
     /// Playing or Pause and carries no resource identity or URL.
     pub source_expired: bool,
@@ -83,6 +94,9 @@ pub struct PlaybackSnapshot {
     /// Precision follows native worker polling; blocked plugins can delay native
     /// state/EOS observation. This is not a sample-accurate audibility measure.
     pub playing_time: Duration,
+    /// Monotonic start of the current native pause, retained across seeks
+    /// and same-occurrence source renewal until playback actually resumes.
+    pub paused_since: Option<Instant>,
     pub position: Option<Duration>,
     pub duration: Option<Duration>,
     pub seekable: bool,
@@ -107,8 +121,10 @@ impl Default for PlaybackSnapshot {
         Self {
             state: PlaybackState::Idle,
             source_kind: PlaybackSourceKind::None,
+            format: None,
             source_expired: false,
             playing_time: Duration::ZERO,
+            paused_since: None,
             position: None,
             duration: None,
             seekable: false,
@@ -119,6 +135,22 @@ impl Default for PlaybackSnapshot {
             source_revision: 0,
             seek_serial: 0,
             seek_position: None,
+        }
+    }
+}
+
+impl PlaybackSnapshot {
+    fn clear_source(&mut self) {
+        self.source_kind = PlaybackSourceKind::None;
+        self.format = None;
+    }
+
+    fn confirm_state(&mut self, state: PlaybackState) {
+        self.state = state;
+        if state == PlaybackState::Paused {
+            self.paused_since.get_or_insert_with(Instant::now);
+        } else if state != PlaybackState::Ready {
+            self.paused_since = None;
         }
     }
 }
@@ -171,6 +203,7 @@ pub enum PlaybackError {
 pub struct PlaybackSource {
     path: PathBuf,
     remote: Option<RemotePlaybackSource>,
+    format: Option<PlaybackFormat>,
     // Keeps the verified inode alive across cache Clear/eviction. GStreamer
     // opens this descriptor through /proc, never the replaceable cache path.
     cached_file: Option<Arc<File>>,
@@ -213,6 +246,7 @@ impl PlaybackSource {
         Ok(Self {
             path,
             remote: None,
+            format: None,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,
@@ -222,9 +256,11 @@ impl PlaybackSource {
     /// Only an opaque, short-lived source issued by the service resolver can
     /// reach this path. In particular this is not a URL/token entry point.
     pub fn remote(source: RemotePlaybackSource) -> Self {
+        let format = source.format();
         Self {
             path: PathBuf::new(),
             remote: Some(source),
+            format,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,
@@ -244,6 +280,7 @@ impl PlaybackSource {
             return Err(PlaybackError::SourceExpired);
         }
         let mut source = Self::cached_file_local(hit)?;
+        source.format = fallback.format();
         source.cache_fallback = Some(fallback);
         Ok(source)
     }
@@ -260,10 +297,16 @@ impl PlaybackSource {
         Ok(Self {
             path: PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())),
             remote: None,
+            format: None,
             cached_file: Some(file),
             cache_admission: Some(Arc::new(hit)),
             cache_fallback: None,
         })
+    }
+
+    pub(crate) fn with_selected_mp3_bitrate(mut self, bitrate: u32) -> Self {
+        self.format = Some(PlaybackFormat::selected_mp3(bitrate));
+        self
     }
 
     /// Memory-only final admission, also repeated before the native open. This
@@ -339,6 +382,12 @@ pub(crate) fn permitted_media_host(host: &str) -> bool {
 }
 
 impl RemotePlaybackSource {
+    fn format(&self) -> Option<PlaybackFormat> {
+        self.http_resource
+            .as_ref()
+            .map(|identity| PlaybackFormat::selected_mp3(identity.bitrate()))
+    }
+
     pub(crate) fn from_resolver(uri: &str, expires_at: Instant) -> Result<Self, PlaybackError> {
         let url = checked_remote_url(uri)?;
         if url.scheme() != "https"
@@ -522,6 +571,7 @@ enum Command {
 struct Shared {
     snapshot: Mutex<PlaybackSnapshot>,
     shutdown: AtomicBool,
+    visualization: AudioVisualization,
     #[cfg(test)]
     pipelines: Mutex<Vec<gst::glib::WeakRef<gst::Element>>>,
 }
@@ -585,6 +635,7 @@ impl PlaybackController {
         let shared = Arc::new(Shared {
             snapshot: Mutex::new(PlaybackSnapshot::default()),
             shutdown: AtomicBool::new(false),
+            visualization: AudioVisualization::default(),
             #[cfg(test)]
             pipelines: Mutex::new(Vec::new()),
         });
@@ -601,6 +652,10 @@ impl PlaybackController {
 
     pub fn snapshot(&self) -> PlaybackSnapshot {
         self.handle.shared.snapshot().clone()
+    }
+
+    pub(crate) fn audio_visualization(&self) -> AudioVisualization {
+        self.handle.shared.visualization.clone()
     }
 
     fn send(&self, command: Command) -> Result<(), PlaybackError> {
@@ -661,12 +716,14 @@ struct ActivePipeline {
     element: gst::Element,
     bus: gst::Bus,
     transport_refused: Option<Arc<AtomicBool>>,
+    audio_tap: visualization::AudioTap,
 }
 
 impl Drop for ActivePipeline {
     fn drop(&mut self) {
         // Native calls stay on the playback worker, including stop/replacement,
         // decoder error, EOS and application shutdown.
+        self.audio_tap.set_playing(&self.element, false);
         let _ = self.element.set_state(gst::State::Null);
     }
 }
@@ -726,8 +783,8 @@ impl Drop for WorkerLifecycle {
         if snapshot.worker_running {
             // This also covers an unexpected worker unwind. Declared before
             // Worker, this guard runs after its pipeline has been dropped.
-            snapshot.state = PlaybackState::Error;
-            snapshot.source_kind = PlaybackSourceKind::None;
+            snapshot.confirm_state(PlaybackState::Error);
+            snapshot.clear_source();
             snapshot.source_expired = false;
             snapshot.last_error = Some(PlaybackError::WorkerUnavailable);
             snapshot.seekable = false;
@@ -786,7 +843,7 @@ impl Worker {
         let _lifecycle = WorkerLifecycle(shared.clone());
         if gst::init().is_err() {
             let mut snapshot = shared.snapshot();
-            snapshot.state = PlaybackState::Error;
+            snapshot.confirm_state(PlaybackState::Error);
             snapshot.last_error = Some(PlaybackError::Initialization);
             snapshot.worker_running = false;
             return;
@@ -834,8 +891,8 @@ impl Worker {
         worker.pipeline = None;
         worker.source = None;
         let mut snapshot = worker.shared.snapshot();
-        snapshot.state = PlaybackState::Stopped;
-        snapshot.source_kind = PlaybackSourceKind::None;
+        snapshot.confirm_state(PlaybackState::Stopped);
+        snapshot.clear_source();
         snapshot.source_expired = false;
         snapshot.seekable = false;
         snapshot.worker_running = false;
@@ -861,8 +918,8 @@ impl Worker {
                         snapshot.generation += 1;
                         snapshot.source_revision = snapshot.source_revision.saturating_add(1);
                         snapshot.playing_time = Duration::ZERO;
-                        snapshot.state = PlaybackState::Loading;
-                        snapshot.source_kind = PlaybackSourceKind::None;
+                        snapshot.confirm_state(PlaybackState::Loading);
+                        snapshot.clear_source();
                         snapshot.source_expired = false;
                         snapshot.position = None;
                         snapshot.duration = None;
@@ -930,8 +987,8 @@ impl Worker {
                         self.source = None;
                     }
                     let mut snapshot = self.shared.snapshot();
-                    snapshot.state = PlaybackState::Stopped;
-                    snapshot.source_kind = PlaybackSourceKind::None;
+                    snapshot.confirm_state(PlaybackState::Stopped);
+                    snapshot.clear_source();
                     snapshot.source_expired = false;
                     snapshot.position = Some(Duration::ZERO);
                     snapshot.seekable = false;
@@ -1088,8 +1145,13 @@ impl Worker {
             element,
             bus,
             transport_refused,
+            audio_tap: visualization::AudioTap::new(self.shared.visualization.clone()),
         });
-        self.shared.snapshot().source_kind = source_kind;
+        {
+            let mut snapshot = self.shared.snapshot();
+            snapshot.source_kind = source_kind;
+            snapshot.format = source.format;
+        }
         let target = if result == PlaybackState::Playing {
             gst::State::Playing
         } else {
@@ -1203,6 +1265,7 @@ impl Worker {
         }
         let mut eos = false;
         let mut failure = None;
+        let mut observed_format = None;
         if let Some(pipeline) = &self.pipeline {
             if pipeline
                 .transport_refused
@@ -1217,6 +1280,11 @@ impl Worker {
                     break;
                 };
                 match message.view() {
+                    gst::MessageView::Tag(message) => {
+                        if let Some(format) = PlaybackFormat::observed_mp3(&message.tags()) {
+                            observed_format = Some(format.with_known_bitrate(observed_format));
+                        }
+                    }
                     gst::MessageView::Error(error) => {
                         failure = Some(
                             if pipeline
@@ -1274,8 +1342,8 @@ impl Worker {
                 self.source = None;
             }
             let mut snapshot = self.shared.snapshot();
-            snapshot.state = PlaybackState::Ended;
-            snapshot.source_kind = PlaybackSourceKind::None;
+            snapshot.confirm_state(PlaybackState::Ended);
+            snapshot.clear_source();
             snapshot.source_expired = false;
             snapshot.position = snapshot.duration;
             snapshot.seekable = false;
@@ -1313,8 +1381,11 @@ impl Worker {
             .query_duration::<gst::ClockTime>()
             .map(|value| Duration::from_nanos(value.nseconds()));
         let mut snapshot = self.shared.snapshot();
+        if let Some(format) = observed_format {
+            snapshot.format = Some(format.with_known_bitrate(snapshot.format));
+        }
         if let Some(state) = completed_state {
-            snapshot.state = state;
+            snapshot.confirm_state(state);
         }
         snapshot.seekable = seekable;
         snapshot.position = position.or(snapshot.position);
@@ -1353,13 +1424,13 @@ impl Worker {
                     }
                 }
                 Ok(()) => {
-                    self.shared.snapshot().state = PlaybackState::Paused;
+                    self.shared.snapshot().confirm_state(PlaybackState::Paused);
                 }
                 Err(error) => {
                     // Never silently start from zero when the retained position
                     // cannot be restored. The next explicit Play is deliberate.
                     let mut snapshot = self.shared.snapshot();
-                    snapshot.state = PlaybackState::Paused;
+                    snapshot.confirm_state(PlaybackState::Paused);
                     snapshot.last_error = Some(error);
                 }
             }
@@ -1367,6 +1438,9 @@ impl Worker {
     }
 
     fn account_playing(&mut self, playing: bool) {
+        if let Some(pipeline) = &mut self.pipeline {
+            pipeline.audio_tap.set_playing(&pipeline.element, playing);
+        }
         self.playing.observe(playing, Instant::now());
         self.shared.snapshot().playing_time = self.playing.total;
     }
@@ -1436,8 +1510,8 @@ impl Worker {
             self.source = None;
         }
         let mut snapshot = self.shared.snapshot();
-        snapshot.state = PlaybackState::Error;
-        snapshot.source_kind = PlaybackSourceKind::None;
+        snapshot.confirm_state(PlaybackState::Error);
+        snapshot.clear_source();
         snapshot.last_error = Some(error);
         snapshot.source_expired = error == PlaybackError::SourceExpired;
         snapshot.seekable = false;
@@ -1459,6 +1533,16 @@ impl fmt::Debug for DiagnosticMedia {
 impl DiagnosticMedia {
     /// Generate a quiet 440 Hz mono PCM WAV; no service content is involved.
     pub fn create(duration: Duration) -> Result<Self, PlaybackError> {
+        Self::create_with_sample(duration, |index, rate| {
+            let wave = (index as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin();
+            (wave * 0.03 * i16::MAX as f64) as i16
+        })
+    }
+
+    fn create_with_sample(
+        duration: Duration,
+        sample: impl Fn(u32, u32) -> i16,
+    ) -> Result<Self, PlaybackError> {
         if duration < Duration::from_millis(50) || duration > Duration::from_secs(30) {
             return Err(PlaybackError::DiagnosticMedia);
         }
@@ -1493,6 +1577,7 @@ impl DiagnosticMedia {
         let source = PlaybackSource {
             path,
             remote: None,
+            format: None,
             cached_file: None,
             cache_admission: None,
             cache_fallback: None,
@@ -1514,11 +1599,8 @@ impl DiagnosticMedia {
             file.write_all(&16_u16.to_le_bytes())?;
             file.write_all(b"data")?;
             file.write_all(&data_len.to_le_bytes())?;
-            for sample in 0..samples {
-                let wave =
-                    (sample as f64 * 440.0 * std::f64::consts::TAU / sample_rate as f64).sin();
-                let pcm = (wave * 0.03 * i16::MAX as f64) as i16;
-                file.write_all(&pcm.to_le_bytes())?;
+            for index in 0..samples {
+                file.write_all(&sample(index, sample_rate).to_le_bytes())?;
             }
             file.flush()
         })();
@@ -1669,6 +1751,65 @@ mod tests {
     }
 
     #[test]
+    fn audio_visualization_follows_decoded_tones_and_retires_samples() {
+        let media = DiagnosticMedia::create_with_sample(Duration::from_secs(5), |index, rate| {
+            let frequency = match index / rate {
+                0 | 1 => 80.0,
+                2 | 3 => 7_000.0,
+                _ => return 0,
+            };
+            let wave = (index as f64 * frequency * std::f64::consts::TAU / rate as f64).sin();
+            (wave * 0.4 * i16::MAX as f64) as i16
+        })
+        .unwrap();
+        let controller = controller();
+        let visualization = controller.audio_visualization();
+        assert!(visualization == controller.audio_visualization());
+        prepare(&controller, &media);
+        controller.play().unwrap();
+        wait_for(&controller, |snapshot| {
+            snapshot.state == PlaybackState::Playing
+        })
+        .unwrap();
+        assert_eq!(visualization.subscriber_count(), 0);
+        let subscriber = visualization.subscribe();
+        wait_for(&controller, |_| {
+            subscriber
+                .sample()
+                .is_some_and(|sample| sample.energy > 0.2 && sample.bass > sample.mid)
+        })
+        .unwrap();
+        controller.pause().unwrap();
+        wait_for(&controller, |snapshot| {
+            snapshot.state == PlaybackState::Paused
+        })
+        .unwrap();
+        assert!(subscriber.sample().is_none());
+        controller.seek(Duration::from_millis(2200)).unwrap();
+        controller.resume().unwrap();
+        wait_for(&controller, |_| {
+            subscriber
+                .sample()
+                .is_some_and(|sample| sample.energy > 0.2 && sample.treble > sample.mid)
+        })
+        .unwrap();
+        controller.seek(Duration::from_millis(4200)).unwrap();
+        wait_for(&controller, |_| {
+            subscriber
+                .sample()
+                .is_some_and(|sample| sample.energy < 0.01 && sample.bass < 0.01)
+        })
+        .unwrap();
+        drop(subscriber);
+        assert_eq!(visualization.subscriber_count(), 0);
+        prepare(&controller, &media);
+        let subscriber = visualization.subscribe();
+        assert!(subscriber.sample().is_none());
+        shutdown(&controller);
+        assert!(subscriber.sample().is_none());
+    }
+
+    #[test]
     fn playing_clock_admits_only_confirmed_intervals_and_saturates() {
         let start = Instant::now();
         let mut clock = PlayingClock::default();
@@ -1699,6 +1840,7 @@ mod tests {
         let controller = controller();
         let ready = prepare(&controller, &media);
         assert_eq!(ready.playing_time, Duration::ZERO);
+        assert_eq!(ready.paused_since, None);
         thread::sleep(Duration::from_millis(60));
         assert_eq!(controller.snapshot().playing_time, Duration::ZERO);
         controller.play().unwrap();
@@ -1713,8 +1855,10 @@ mod tests {
         })
         .unwrap();
         assert!(paused.playing_time > Duration::ZERO);
+        assert!(paused.paused_since.is_some());
         thread::sleep(Duration::from_millis(160));
         assert_eq!(controller.snapshot().playing_time, paused.playing_time);
+        assert_eq!(controller.snapshot().paused_since, paused.paused_since);
         controller.seek(Duration::from_millis(2650)).unwrap();
         let sought = wait_for(&controller, |snapshot| {
             snapshot.seek_serial > paused.seek_serial
@@ -1724,12 +1868,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sought.playing_time, paused.playing_time);
+        assert_eq!(sought.paused_since, paused.paused_since);
         controller.resume().unwrap();
         let ended = wait_for(&controller, |snapshot| {
             snapshot.state == PlaybackState::Ended
         })
         .unwrap();
         assert!(ended.playing_time > paused.playing_time);
+        assert_eq!(ended.paused_since, None);
         assert!(
             ended.playing_time < Duration::from_secs(2),
             "a 2.65s seek must not be counted as listening: {:?}",
@@ -2071,6 +2217,7 @@ mod tests {
                 ..PlaybackSnapshot::default()
             }),
             shutdown: AtomicBool::new(false),
+            visualization: AudioVisualization::default(),
             pipelines: Mutex::new(vec![weak.clone()]),
         });
         let mut worker = Worker {
@@ -2086,6 +2233,7 @@ mod tests {
                 element,
                 bus,
                 transport_refused: None,
+                audio_tap: visualization::AudioTap::new(shared.visualization.clone()),
             }),
             // Paused was deliberately never requested: this real playbin stays
             // Ready, allowing the worker's own deadline path to be tested

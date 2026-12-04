@@ -180,6 +180,8 @@ fn main() -> glib::ExitCode {
                     | "--diagnostics"
             ) => {}
         [fixture, diagnostics] if fixture == "--ui-fixture" && diagnostics == "--diagnostics" => {}
+        [fixture, mode]
+            if fixture == "--application-fixture" && mode == "--offline-cache-acceptance" => {}
         _ => {
             eprintln!("Unknown arguments. Run karin --help.");
             return glib::ExitCode::from(2);
@@ -215,7 +217,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
     let fixture = if application_fixture {
-        match karin::application_fixture::ApplicationFixture::new() {
+        let offline_cache = args
+            .get(1)
+            .is_some_and(|mode| mode == "--offline-cache-acceptance");
+        match karin::application_fixture::ApplicationFixture::new(offline_cache) {
             Ok(fixture) => Some(Rc::new(fixture)),
             Err(error) => {
                 eprintln!("{error}");

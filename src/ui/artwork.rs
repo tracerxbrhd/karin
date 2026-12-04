@@ -41,6 +41,16 @@ pub(super) fn thumbnail(
     cover: Option<&CoverArt>,
     logical_size: i32,
 ) -> gtk::Overlay {
+    thumbnail_with_completion(loader, cover, logical_size, None)
+}
+
+/// Completes once the same thumbnail request displays artwork or falls back.
+pub(super) fn thumbnail_with_completion(
+    loader: &ArtworkLoader,
+    cover: Option<&CoverArt>,
+    logical_size: i32,
+    completed: Option<Box<dyn FnOnce()>>,
+) -> gtk::Overlay {
     super::icons::install();
     let size = logical_size.clamp(24, 256);
     let overlay = gtk::Overlay::new();
@@ -67,8 +77,12 @@ pub(super) fn thumbnail(
     let Some(cover) = cover else {
         diagnostics::emit(Event::MissingMetadata);
         diagnostics::emit(Event::RequestNotStarted);
+        if let Some(completed) = completed {
+            completed();
+        }
         return overlay;
     };
+    let completed = completed.map(|completed| Rc::new(RefCell::new(Some(completed))));
     let generation = Rc::new(Cell::new(0_u64));
     let active = Rc::new(RefCell::new(None::<ArtworkCancellation>));
     let load = {
@@ -96,8 +110,15 @@ pub(super) fn thumbnail(
             let generation = Rc::clone(&generation);
             let active = Rc::clone(&active);
             let overlay = overlay.clone();
+            let completed = completed.clone();
             let epoch = loader.epoch();
             glib::spawn_future_local(async move {
+                let complete = || {
+                    if let Some(done) = completed.as_ref().and_then(|done| done.borrow_mut().take())
+                    {
+                        done();
+                    }
+                };
                 // Rows outside the scroll viewport can be mapped. Wait until
                 // this thumbnail is actually visible before starting HTTP.
                 loop {
@@ -142,6 +163,7 @@ pub(super) fn thumbnail(
                 };
                 let Ok(request) = requested else {
                     diagnostics::emit(Event::RequestNotStarted);
+                    complete();
                     return;
                 };
                 active.replace(Some(request.cancellation()));
@@ -162,17 +184,20 @@ pub(super) fn thumbnail(
                 let Ok(image) = result else {
                     // Transport/decode/cache cancellation already has its own
                     // fixed diagnostic category; it is not a widget failure.
+                    complete();
                     return;
                 };
                 let (Some(picture), Some(fallback)) = (picture.upgrade(), fallback.upgrade())
                 else {
                     diagnostics::emit(Event::WidgetUnavailable);
+                    complete();
                     return;
                 };
                 picture.set_paintable(Some(&texture(image)));
                 picture.set_visible(true);
                 fallback.set_visible(false);
                 diagnostics::emit(Event::Displayed);
+                complete();
             });
         }
     };

@@ -20,6 +20,8 @@ pub(crate) struct Fixture {
     pub(crate) service: MusicService,
     pub(crate) origin: String,
     pub(crate) offers: Arc<AtomicUsize>,
+    pub(crate) unlikes: Arc<AtomicUsize>,
+    pub(crate) lose_unlike_response: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl Drop for Fixture {
@@ -92,6 +94,8 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
     let held = Arc::new(AtomicBool::new(false));
     let released = Arc::new(AtomicBool::new(false));
     let offers = Arc::new(AtomicUsize::new(0));
+    let unlikes = Arc::new(AtomicUsize::new(0));
+    let lose_unlike_response = Arc::new(AtomicBool::new(false));
     let worker = {
         let stop = stop.clone();
         let changed = changed.clone();
@@ -101,7 +105,10 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
         let held = held.clone();
         let released = released.clone();
         let offers = offers.clone();
+        let unlikes = unlikes.clone();
+        let lose_unlike_response = lose_unlike_response.clone();
         thread::spawn(move || {
+            let mut removed = std::collections::BTreeSet::new();
             while !stop.load(Ordering::Acquire) {
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => stream,
@@ -126,9 +133,23 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
                     "/rotor/wave/settings" if native && header.starts_with("GET ") => json!({"result":{}}),
                     "/account/status" => json!({"result":{"account":{"uid":1234,"displayName":"Synthetic index account"}}}),
                     "/users/1234/dislikes/tracks" => json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}}),
+                    "/users/1234/likes/tracks/remove" if header.starts_with("POST ") => {
+                        let form = Url::parse(&format!("http://127.0.0.1/?{}", String::from_utf8(body).unwrap())).unwrap();
+                        let (key, id) = form.query_pairs().next().unwrap();
+                        assert_eq!(key, "track-ids");
+                        assert!(removed.insert(id.into_owned()), "do not replay a write");
+                        unlikes.fetch_add(1, Ordering::AcqRel);
+                        if lose_unlike_response.swap(false, Ordering::AcqRel) {
+                            let _ = write!(stream, "HTTP/1.1 503 Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            continue;
+                        }
+                        json!({"result":{"revision": 1 + removed.len()}})
+                    }
                     "/users/1234/likes/tracks" | "/users/1234/playlists/7" => {
                         membership.fetch_add(1, Ordering::AcqRel);
-                        let references = (0..count).map(|position| {
+                        let references = (0..count).filter(|&position| {
+                            !path.ends_with("/likes/tracks") || !removed.contains(&selector(position))
+                        }).map(|position| {
                             if malformed && position == 0 { json!({"id":"https://invalid.example/private"}) }
                             else {
                                 let mut reference = json!({"id":selector(position),"title":{"unsupported":"display"},"artists":true,
@@ -140,8 +161,8 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
                                 reference
                             }
                         }).collect::<Vec<_>>();
-                        let revision = if changed.load(Ordering::Acquire) { 2 } else { 1 };
-                        let manifest = json!({"uid":1234,"owner":{"uid":1234},"kind":7,"revision":revision,"trackCount":count,"tracks":references});
+                        let revision = 1 + usize::from(changed.load(Ordering::Acquire)) + removed.len();
+                        let manifest = json!({"uid":1234,"owner":{"uid":1234},"kind":7,"revision":revision,"trackCount":references.len(),"tracks":references});
                         if path.ends_with("/likes/tracks") { json!({"result":{"library":manifest}}) }
                         else { json!({"result":manifest}) }
                     }
@@ -199,11 +220,44 @@ fn make_fixture(count: usize, malformed: bool, native: bool, first_album: bool) 
         service,
         origin,
         offers,
+        unlikes,
+        lose_unlike_response,
         worker: Some(worker),
     }
 }
 pub(crate) fn token() -> AccessToken {
     AccessToken::for_test("synthetic-library-index-token", Duration::from_secs(3600))
+}
+
+#[test]
+fn verified_unlike_allows_only_the_expected_difference_in_liked_index() {
+    let server = fixture_native(90);
+    let token = token();
+    server.service.account(&token).unwrap();
+    let snapshot = || {
+        server
+            .service
+            .collection_snapshot(&token, &CollectionSource::Liked)
+            .unwrap()
+    };
+    let original = snapshot();
+    let removed = "100000";
+    let confirmed = server
+        .service
+        .set_track_liked(&token, removed, false)
+        .unwrap();
+    assert!(!confirmed.liked);
+
+    let latest = snapshot();
+    assert!(!original.same_membership(&latest));
+    assert!(original.matches_liked_projection(&latest, &[removed.to_owned()].into()));
+    assert!(!original.matches_liked_projection(&latest, &["100001".to_owned()].into()));
+
+    server
+        .service
+        .set_track_liked(&token, "100001", false)
+        .unwrap();
+    assert!(!original.matches_liked_projection(&snapshot(), &[removed.to_owned()].into()));
 }
 
 #[test]
@@ -243,7 +297,14 @@ fn indexed_liked_track_can_publish_its_canonical_album_link() {
     assert_eq!(track.id, "100000:7");
     assert_eq!(track.album_id.as_deref(), Some("7"));
 
-    let activity = Activity::new(track, Progress::Paused, std::time::UNIX_EPOCH).unwrap();
+    let activity = Activity::new(
+        track,
+        Progress::Paused {
+            since: std::time::Instant::now(),
+        },
+        std::time::UNIX_EPOCH,
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(activity).unwrap()["details_url"],
         "https://music.yandex.ru/album/7/track/100000"

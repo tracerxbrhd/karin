@@ -88,6 +88,21 @@ fn sort_option(widget: &gtk::Widget, label: &str) -> Option<gtk::Widget> {
     }
     None
 }
+fn scrollbar_thumb(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.css_name() == "slider" {
+        return Some(widget.clone());
+    }
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+        .find_map(|child| scrollbar_thumb(&child))
+}
+fn like_button(row: &gtk::ListBoxRow) -> gtk::Button {
+    let body = row.child().unwrap();
+    std::iter::successors(body.first_child(), gtk::Widget::next_sibling)
+        .find(|child| child.widget_name() == "music-loaded-liked-marker")
+        .and_downcast()
+        .unwrap()
+}
+
 fn row_count(rows: &gtk::ListBox) -> usize {
     let mut count = 0;
     let mut child = rows.first_child();
@@ -96,6 +111,46 @@ fn row_count(rows: &gtk::ListBox) -> usize {
         child = widget.next_sibling();
     }
     count
+}
+
+fn assert_bounded_row_arrival(app: &adw::Application) {
+    let list = gtk::ListBox::new();
+    let scroll = gtk::ScrolledWindow::builder().child(&list).build();
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .default_width(360)
+        .default_height(220)
+        .content(&scroll)
+        .build();
+    window.present();
+    pump_until(|| list.is_mapped() && scroll.height() > 0);
+
+    let settings = list.settings();
+    let previous = settings.is_gtk_enable_animations();
+    settings.set_gtk_enable_animations(true);
+    let high_contrast = adw::StyleManager::for_display(&list.display()).is_high_contrast();
+    let rows = (0..ROW_ARRIVAL_LIMIT + 3)
+        .map(|index| {
+            let row = gtk::ListBoxRow::builder()
+                .height_request(48)
+                .child(&gtk::Label::new(Some(&format!("Трек {index}"))))
+                .build();
+            list.append(&row);
+            row
+        })
+        .collect::<Vec<_>>();
+    let arrival = RowArrival::default();
+    arrival.show(&list, &scroll, rows.clone());
+    assert_eq!(row_count(&list), rows.len(), "the entire batch is mounted");
+    assert_eq!(rows[0].opacity() == 1.0, high_contrast);
+    assert_eq!(rows[ROW_ARRIVAL_LIMIT].opacity(), 1.0);
+    pump_until(|| rows.iter().all(|row| row.opacity() == 1.0));
+
+    settings.set_gtk_enable_animations(false);
+    arrival.show(&list, &scroll, rows.clone());
+    assert!(rows.iter().all(|row| row.opacity() == 1.0));
+    settings.set_gtk_enable_animations(previous);
+    window.close();
 }
 
 #[test]
@@ -113,6 +168,7 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
+    assert_bounded_row_arrival(&app);
     let ui = crate::ui::build_with_music_pane(
         &app,
         crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),
@@ -176,7 +232,6 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
     let scroll = this.content_scroll.borrow().upgrade().unwrap();
     let adjustment = scroll.vadjustment();
     pump_until(|| adjustment.upper() > adjustment.page_size());
-    adjustment.set_value(adjustment.upper() - adjustment.page_size());
     let ids = Command::new("xdotool")
         .args([
             "search",
@@ -190,7 +245,19 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
     let ids = String::from_utf8(ids.stdout).unwrap();
     let id = ids.lines().next().unwrap();
     let (x, y) = test_input::pointer(window, &scroll, test_input::Target::Center);
-    for (wheel, expected) in [("5", LIKED_RESULT_WINDOW), ("4", 0)] {
+    let shared = feed
+        .rows
+        .row_at_index((LIKED_RESULT_WINDOW / 2) as i32)
+        .unwrap();
+    for (wheel, expected) in [("5", LIKED_RESULT_WINDOW / 2), ("4", 0)] {
+        feed.adjustment_guard.set(true);
+        adjustment.set_value(if wheel == "5" {
+            adjustment.upper() - adjustment.page_size()
+        } else {
+            adjustment.lower()
+        });
+        settle();
+        feed.adjustment_guard.set(false);
         input(&[
             "mousemove",
             "--window",
@@ -202,13 +269,102 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
         ]);
         pump_until(|| feed.window_start.get() == expected && !feed.window_turning.get());
         assert_eq!(row_count(&feed.rows), LIKED_RESULT_WINDOW);
+        assert_eq!(
+            feed.rows
+                .row_at_index((LIKED_RESULT_WINDOW / 2 - expected) as i32),
+            Some(shared.clone())
+        );
     }
+    adjustment.set_value(0.0);
+    let sort_button = &feed.filter_ui.as_ref().unwrap().sort;
+    click(window, id, sort_button);
+    let popover = sort_button.popover().unwrap();
+    let title_sort = sort_option(popover.upcast_ref(), "По названию").unwrap();
+    click(window, id, &title_sort);
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    let played = feed.data.borrow().context(20).unwrap();
+    this.model
+        .borrow_mut()
+        .queue
+        .replace_context(played.clone());
+    let removed = feed.rows.row_at_index(20).unwrap();
+    let retained = feed.rows.row_at_index(21).unwrap();
+    this.render_controls();
+    let focused = like_button(&removed);
+    assert!(focused.grab_focus());
+    // Let GTK's focus scroll settle before placing the track inside the
+    // viewport. The check is relative to the unchanged neighboring row.
+    settle();
+    let target_y = removed.compute_bounds(&scroll).unwrap().y();
+    adjustment.set_value(adjustment.value() + f64::from(target_y) - 220.0);
+    test_input::wait_for_layout(window, &focused);
+    let anchor = feed.rows.row_at_index(18).unwrap();
+    let anchor_before = anchor.compute_bounds(&scroll).unwrap().y();
+    assert!((0.0..220.0).contains(&anchor_before));
+    let scroll_before = adjustment.value();
+    let reads_before = fixture.membership.load(Ordering::Acquire);
+    click(window, id, &focused);
+    pump_until(|| {
+        !this.mutation_busy.get() && !feed.adjustment_guard.get() && removed.parent().is_none()
+    });
+    focused.emit_clicked();
+    assert!(
+        !this.mutation_busy.get(),
+        "a detached row cannot send another write"
+    );
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    assert_eq!(fixture.unlikes.load(Ordering::Acquire), 1);
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before + 1);
+    let after = adjustment.value();
+    let anchor_after = anchor.compute_bounds(&scroll).unwrap().y();
+    assert!(
+        (after - scroll_before).abs() <= 2.0 && (anchor_after - anchor_before).abs() <= 2.0,
+        "scroll {scroll_before} -> {after}, row {anchor_before} -> {anchor_after}",
+    );
+    assert_eq!(feed.rows.row_at_index(20), Some(retained.clone()));
+    let focus = gtk::prelude::GtkWindowExt::focus(window).unwrap();
+    assert!(focus == retained || focus.is_ancestor(&retained));
+    assert_eq!(this.model.borrow().queue.context(), Some(&played));
+    {
+        let data = feed.data.borrow();
+        assert!(data.context(20).is_none());
+        let next = data.context(21).unwrap();
+        assert_eq!(next.items()[next.current_index()].id, "100021");
+        assert_eq!(next.source_position(next.current_index()), Some(21));
+        assert!(feed.index.borrow().complete);
+    }
+
     adjustment.set_value(0.0);
     query(window, id, &feed, "Original 102402");
     let position = feed.data.borrow().filter.visible()[0];
     assert_eq!(feed.data.borrow().items[position].id, "102402");
     assert_eq!(row_count(&feed.rows), 1);
     assert_eq!(fixture.batches.load(Ordering::Acquire), 49);
+
+    fixture.lose_unlike_response.store(true, Ordering::Release);
+    let row = feed.rows.row_at_index(0).unwrap();
+    let heart = like_button(&row);
+    let reads_before = fixture.membership.load(Ordering::Acquire);
+    click(window, id, &heart);
+    pump_until(|| feed.unconfirmed_likes.borrow().contains("102402"));
+    assert_eq!(row_count(&feed.rows), 1, "an uncertain write keeps the row");
+    assert_eq!(fixture.unlikes.load(Ordering::Acquire), 2);
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before);
+    click(window, id, &heart);
+    pump_until(|| !this.mutation_busy.get() && row.parent().is_none());
+    assert_eq!(
+        fixture.unlikes.load(Ordering::Acquire),
+        2,
+        "recovery uses only GET"
+    );
+    assert_eq!(fixture.membership.load(Ordering::Acquire), reads_before + 1);
+    assert_eq!(feed.data.borrow().filter.sort(), CollectionSort::Title);
+    assert!(feed.unconfirmed_likes.borrow().is_empty());
+    assert_eq!(
+        feed.filter_ui.as_ref().unwrap().search.text(),
+        "Original 102402"
+    );
+    assert_eq!(this.model.borrow().queue.context(), Some(&played));
     window.close();
     pump_until(|| !window.is_visible());
 }
@@ -450,16 +606,44 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     assert_eq!(this.model.borrow().queue.context(), Some(&initial));
     assert_eq!(fixture.batches.load(Ordering::Acquire), after_index);
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
-    click(window, id, &bar.next);
-    assert_eq!(feed.window_start.get(), RESULT_WINDOW);
+    let scroll = this.content_scroll.borrow().upgrade().unwrap();
+    let adjustment = scroll.vadjustment();
+    // GTK may still reallocate the range after closing the sort popover. Use
+    // a real thumb drag from settled geometry to exercise scrolling intent.
+    scroll.set_overlay_scrolling(false);
+    this.restore_section_adjustment(&adjustment, adjustment.lower());
+    let scrollbar = scroll.vscrollbar();
+    let thumb = scrollbar_thumb(&scrollbar).expect("native scrollbar has a thumb");
+    let (x, y) = test_input::pointer(window, &thumb, test_input::Target::Center);
+    let scrollbar_bounds = test_input::bounds_in_window(window, &scrollbar).unwrap();
+    let (_, surface_y) = window.surface_transform();
+    let bottom = ((f64::from(scrollbar_bounds.y() + scrollbar_bounds.height()) + surface_y - 1.0)
+        * f64::from(window.scale_factor()))
+    .round() as i32;
+    input(&[
+        "mousemove",
+        "--window",
+        id,
+        &x.to_string(),
+        &y.to_string(),
+        "mousedown",
+        "1",
+        "mousemove",
+        "--window",
+        id,
+        &x.to_string(),
+        &bottom.to_string(),
+        "mouseup",
+        "1",
+    ]);
+    pump_until(|| feed.window_start.get() == RESULT_WINDOW / 2 && !feed.window_turning.get());
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
     let expected = feed.rendered_positions.borrow()[0];
     assert_eq!(
         feed.data.borrow().context(expected).unwrap().items().len(),
         feed.data.borrow().filter.visible().len()
     );
-    let row = feed.rows.row_at_index(0).unwrap();
-    let (x, y) = test_input::pointer(window, &row, test_input::Target::Leading);
+    let (x, y) = test_input::pointer(window, &scroll, test_input::Target::Center);
     input(&[
         "mousemove",
         "--window",
@@ -473,7 +657,6 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
         "15",
         "5",
     ]);
-    let scroll = this.content_scroll.borrow().upgrade().unwrap();
     pump_until(|| scroll.vadjustment().value() > 20.0);
     let saved_scroll = scroll.vadjustment().value();
     eprintln!(
@@ -505,10 +688,41 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     });
     assert_eq!(bar.search.text(), saved_query);
     assert_eq!(bar.selected_sort(), Some(CollectionSort::Title));
-    assert_eq!(feed.window_start.get(), RESULT_WINDOW);
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
     assert!(feed.index.borrow().complete);
     assert_eq!(fixture.batches.load(Ordering::Acquire), after_index);
-    scroll.vadjustment().set_value(0.0);
+    // Restoring an offset at the lower end is also navigation, not a new
+    // downward drag. Its exact source window must survive the round trip.
+    let adjustment = scroll.vadjustment();
+    let bottom = adjustment.upper() - adjustment.page_size();
+    this.restore_section_adjustment(&adjustment, bottom);
+    settle();
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-home", None).unwrap();
+    settle();
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-library", None).unwrap();
+    pump_until(|| {
+        bar.search.is_mapped()
+            && (adjustment.value() - bottom).abs() < 2.0
+            && feed.scroll_current.get()
+    });
+    settle();
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
+    let visible_row = std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
+        .find(|row| {
+            row.compute_bounds(&scroll).is_some_and(|bounds| {
+                bounds.y() > 0.0 && bounds.y() + bounds.height() < scroll.height() as f32
+            })
+        })
+        .unwrap();
+    assert!(visible_row.grab_focus());
+    pump_until(|| visible_row.has_focus());
+    input(&["key", "--clearmodifiers", "Home"]);
+    pump_until(|| {
+        feed.window_start.get() == 0
+            && !feed.window_turning.get()
+            && scroll.vadjustment().value() < 1.0
+    });
     query(window, id, &feed, "Original 102402");
     // The accepted default remembers an open Track Info pane, and this fixture
     // deliberately seeded a selected queue occurrence. Compact therefore
@@ -540,8 +754,8 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
         ] {
             window.set_default_size(width, height);
             test_input::wait_for_layout(window, &bar.search);
+            pump_until(|| bar.status.is_mapped());
             assert!(bar.search.width() > 100 && bar.search.height() > 20);
-            assert!(bar.status.is_mapped());
             assert_eq!(row_count(&feed.rows), 1);
             capture_native(&format!(
                 "v08-library-{label}-{}",

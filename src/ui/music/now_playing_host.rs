@@ -3,11 +3,15 @@
 
 use super::{
     Controller, MusicPane,
-    mini::MiniPlayback,
+    mini::{MiniPlayback, VisualizationPlayback},
     now_playing::{Action, NowPlaying, Section},
     workspace::{InfoHost, PanelMode},
 };
-use crate::queue::{ContextKind, PlaybackContext, PlaybackOrigin};
+use crate::{
+    artwork::ArtworkPalette,
+    queue::{ContextKind, PlaybackContext, PlaybackOrigin},
+    settings::Preferences,
+};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::Cell;
@@ -40,7 +44,11 @@ impl Host {
         self.section.get().is_some()
     }
 
-    pub(super) fn reactions_host(&self) -> &gtk::Box {
+    pub(super) fn needs_artwork_palette(&self) -> bool {
+        self.is_active() && self.view.needs_artwork_palette()
+    }
+
+    pub(super) fn reactions_host(&self) -> &super::ReactionSlots {
         &self.view.reactions_slot
     }
 
@@ -64,6 +72,41 @@ impl MusicPane {
         host.shell.set(Some(shell));
         shell.add_named(&host.view.widget, Some("now-playing"));
         host.view.widget.set_visible(false);
+        let weak = Rc::downgrade(&self.controller);
+        host.view.on_backdrop_mapped(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.refresh_artwork_appearance();
+            }
+        });
+        let manager = adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(shell));
+        let weak = Rc::downgrade(&self.controller);
+        let contrast = manager.connect_high_contrast_notify(move |manager| {
+            if let Some(controller) = weak.upgrade() {
+                if manager.is_high_contrast() {
+                    controller.now_playing.view.cancel_section_motion();
+                }
+                controller.refresh_artwork_appearance();
+            }
+        });
+        let contrast = Cell::new(Some(contrast));
+        let settings = shell.settings();
+        let weak = Rc::downgrade(&self.controller);
+        let reduced_motion = settings.connect_gtk_enable_animations_notify(move |settings| {
+            if !settings.is_gtk_enable_animations()
+                && let Some(controller) = weak.upgrade()
+            {
+                controller.now_playing.view.cancel_section_motion();
+            }
+        });
+        let reduced_motion = Cell::new(Some(reduced_motion));
+        host.view.widget.connect_destroy(move |_| {
+            if let Some(contrast) = contrast.take() {
+                manager.disconnect(contrast);
+            }
+            if let Some(reduced_motion) = reduced_motion.take() {
+                settings.disconnect(reduced_motion);
+            }
+        });
         shell.set_transition_duration(TRANSITION_MS);
         let weak = Rc::downgrade(&self.controller);
         shell.connect_transition_running_notify(move |shell| {
@@ -80,6 +123,7 @@ impl MusicPane {
             let Some(controller) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            controller.now_playing.view.sync_panel_gutter();
             let measured = (widget.width(), widget.height());
             if extent.replace(Some(measured)) != Some(measured) {
                 controller.sync_now_playing_panel();
@@ -87,6 +131,7 @@ impl MusicPane {
             glib::ControlFlow::Continue
         });
         if let Some(window) = self.controller.window.upgrade() {
+            host.view.watch_window(&window);
             let keys = gtk::EventControllerKey::new();
             let weak = Rc::downgrade(&self.controller);
             keys.connect_key_pressed(move |_, key, _, modifiers| {
@@ -109,6 +154,19 @@ impl MusicPane {
 }
 
 impl Controller {
+    pub(super) fn apply_now_playing_preferences(&self, values: &Preferences) {
+        self.now_playing.view.apply_preferences(
+            values.personalization.now_playing_background,
+            values.personalization.now_playing_visualization,
+            values.personalization.now_playing_layout,
+        );
+        self.sync_now_playing_panel();
+    }
+
+    pub(super) fn set_now_playing_palette(&self, palette: Option<ArtworkPalette>) {
+        self.now_playing.view.set_palette(palette);
+    }
+
     pub(super) fn effective_panel_mode(&self) -> PanelMode {
         self.now_playing
             .panel_mode()
@@ -154,6 +212,7 @@ impl Controller {
         self.sync_now_playing_panel();
         host.view.widget.set_visible(true);
         shell.set_visible_child_full("now-playing", gtk::StackTransitionType::OverUp);
+        self.refresh_artwork_appearance();
         self.sync_music_back();
         host.view.focus_back();
     }
@@ -170,6 +229,7 @@ impl Controller {
             gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         }
         self.track_pane.menu.popdown();
+        host.view.cancel_section_motion();
         host.closing.set(return_focus);
         if let Some(shell) = host.shell.upgrade() {
             let transition = if return_focus {
@@ -205,7 +265,9 @@ impl Controller {
             side.set_surface(Some(self.track_pane.widget.upcast_ref()));
         }
         host.view.widget.set_visible(false);
+        host.view.sync_audio(None, VisualizationPlayback::Inactive);
         host.view.render(&Default::default(), None, None);
+        self.refresh_artwork_appearance();
         self.sync_track_pane();
         self.sync_music_back();
         let trigger = host.trigger.upgrade();
@@ -240,6 +302,10 @@ impl Controller {
             snapshot,
             self.now_playing_source().as_deref(),
             self.now_playing_status().as_deref(),
+        );
+        self.now_playing.view.sync_audio(
+            self.music_audio_visualization(),
+            snapshot.visualization_playback(),
         );
     }
 
@@ -277,9 +343,10 @@ impl Controller {
             self.now_playing.inspected_current.set(true);
         }
         self.now_playing.section.set(Some(section));
-        self.now_playing.view.set_section(section);
-        self.sync_track_pane();
-        self.sync_track_extras_position();
+        self.now_playing.view.switch_section(section, || {
+            self.sync_track_pane();
+            self.sync_track_extras_position();
+        });
     }
 
     pub(super) fn sync_now_playing_panel(&self) {
@@ -290,8 +357,14 @@ impl Controller {
             .widget
             .set_visible(mode != PanelMode::Closed);
         if mode != PanelMode::Closed {
-            self.track_pane.set_mode(mode);
+            self.track_pane.set_mode_immediately(mode);
             let panel = &self.now_playing.view.panel_host;
+            self.track_pane.set_split_details_width(
+                (mode == PanelMode::TrackInfo
+                    && !self.now_playing.view.is_compact()
+                    && panel.width() > 0)
+                    .then_some(panel.width()),
+            );
             if panel.width() > 0 && panel.height() > 0 {
                 self.track_pane
                     .set_available_size(panel.width(), panel.height());

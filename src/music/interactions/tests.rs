@@ -415,6 +415,122 @@ fn reactions_read_distinct_account_libraries_without_guessing_unknown_or_conflic
 }
 
 #[test]
+fn disliked_tracks_are_read_only_ordered_and_bound_to_the_signed_in_account() {
+    let dislikes = serde_json::json!({"result":{"library":{"uid":1234,"revision":1,
+        "tracks":[{"id":42,"albumId":7},{"id":99},{"id":13}]}}});
+    let tracks = serde_json::json!({"result":[
+        {"id":13,"title":"Thirteen","available":true},
+        {"id":42,"title":"Forty-two","available":true,"albums":[{"id":7,"title":"Album"}]}
+    ]});
+    let (service, server, listener) = fixture(vec![
+        (200, ACCOUNT.into()),
+        (200, dislikes.to_string()),
+        (200, tracks.to_string()),
+        (200, membership(12, 1, true)),
+    ]);
+    let token = token();
+    service.account(&token).unwrap();
+    let page = service.disliked_tracks(&token, 0).unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|track| track.id.as_str())
+            .collect::<Vec<_>>(),
+        ["42:7", "13"]
+    );
+    assert!(!page.has_more);
+    assert!(matches!(
+        service.disliked_tracks(&token, 0),
+        Err(MusicError::InvalidResponse)
+    ));
+    let requests = complete(server, listener);
+    assert!(
+        requests[1]
+            .starts_with("GET /users/1234/dislikes/tracks?if_modified_since_revision=0 HTTP/1.1")
+    );
+    assert!(requests[2].starts_with("POST /tracks HTTP/1.1"));
+    assert!(requests[2].ends_with("track-ids=42%3A7&track-ids=99&track-ids=13"));
+    assert!(requests[3].starts_with("GET /users/1234/dislikes/tracks?"));
+}
+
+#[test]
+fn disliked_artists_are_read_once_in_the_validated_account_and_keep_provider_order() {
+    let response = serde_json::json!({"result":[
+        {"id":"91","name":"First artist"},
+        {"id":17,"name":"Second artist",
+            "cover":{"uri":"avatars.yandex.net/get-music-content/123/fixture/%%"}}
+    ]});
+    let (service, server, listener) = fixture(vec![
+        (200, ACCOUNT.into()),
+        (200, response.to_string()),
+        (200, r#"{"result":[]}"#.into()),
+    ]);
+    let token = token();
+    assert!(matches!(
+        service.disliked_artists(&token),
+        Err(MusicError::Unauthenticated)
+    ));
+    service.account(&token).unwrap();
+    let wrong_token = AccessToken::for_test("another-synthetic-token", Duration::from_secs(60));
+    assert!(matches!(
+        service.disliked_artists(&wrong_token),
+        Err(MusicError::Unauthenticated)
+    ));
+    let artists = service.disliked_artists(&token).unwrap();
+    assert_eq!(
+        artists
+            .iter()
+            .map(|artist| (artist.id.as_str(), artist.name.as_str()))
+            .collect::<Vec<_>>(),
+        [("91", "First artist"), ("17", "Second artist")]
+    );
+    assert!(artists[0].cover.is_none());
+    assert!(artists[1].cover.is_some());
+    assert!(service.disliked_artists(&token).unwrap().is_empty());
+    let requests = complete(server, listener);
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| { request.starts_with("GET /users/1234/dislikes/artists HTTP/1.1") })
+    );
+}
+
+#[test]
+fn disliked_artists_preserve_provider_failures_and_reject_malformed_or_oversized_lists() {
+    let oversized = (0..=MAX_COLLECTION)
+        .map(|id| serde_json::json!({"id": id + 1, "name": "Synthetic artist"}))
+        .collect::<Vec<_>>();
+    let (service, server, listener) = fixture(vec![
+        (200, ACCOUNT.into()),
+        (200, r#"{"result":{"artists":[]}}"#.into()),
+        (
+            200,
+            r#"{"result":[{"id":"invalid/path","name":"Artist"}]}"#.into(),
+        ),
+        (200, serde_json::json!({"result": oversized}).to_string()),
+        (401, "{}".into()),
+    ]);
+    let token = token();
+    service.account(&token).unwrap();
+    for expected in [
+        MusicError::InvalidResponse,
+        MusicError::InvalidResponse,
+        MusicError::ResponseTooLarge,
+        MusicError::AccessDenied,
+    ] {
+        assert_eq!(service.disliked_artists(&token).map(|_| ()), Err(expected));
+    }
+    let requests = complete(server, listener);
+    assert_eq!(requests.len(), 5);
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| { request.starts_with("GET /users/1234/dislikes/artists HTTP/1.1") })
+    );
+}
+
+#[test]
 fn dislike_and_undislike_are_distinct_from_unlike_and_confirm_both_marks() {
     let (service, server, listener) = fixture(vec![
         (200, ACCOUNT.into()),

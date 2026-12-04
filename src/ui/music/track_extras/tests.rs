@@ -1169,6 +1169,10 @@ fn native_v08_lyrics_similar_seek_and_stale_selection() {
     assert_eq!(this.model.borrow().queue.current().unwrap().id, "42");
     capture_native("v08-similar-native-actions");
     // Actual recommended-row mouse activation reuses the current queue/player.
+    let old_recommendations = Ticket {
+        selection: view.inner.epoch.get(),
+        request: view.inner.similar_serial.get(),
+    };
     let row = view.inner.similar_rows.row_at_index(0).unwrap();
     click(window, id, &row, false);
     pump_until(|| {
@@ -1181,6 +1185,19 @@ fn native_v08_lyrics_similar_seek_and_stale_selection() {
                 .music_snapshot()
                 .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
     });
+    let playing = this.music_serial();
+    assert!(!view.similar_is_current(old_recommendations));
+    this.handle_track_extras_action(ExtrasAction::Related {
+        track: track(42),
+        ticket: old_recommendations,
+        action: RelatedAction::Play,
+    });
+    assert_eq!(
+        this.music_serial(),
+        playing,
+        "a departing row cannot start playback"
+    );
+    assert_eq!(this.model.borrow().queue.current().unwrap().id, "43");
     this.pause_music();
     pump_until(|| {
         this.music_snapshot()

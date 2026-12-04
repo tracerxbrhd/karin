@@ -1270,6 +1270,9 @@ fn window_id() -> String {
     let found = Command::new("xdotool")
         .args([
             "search",
+            // xdotool matches any criterion by default, which includes this
+            // process's transient menus and tooltips when only the PID matches.
+            "--all",
             "--onlyvisible",
             "--pid",
             &std::process::id().to_string(),
@@ -1279,12 +1282,14 @@ fn window_id() -> String {
         .output()
         .unwrap();
     assert!(found.status.success());
-    String::from_utf8(found.stdout)
-        .unwrap()
-        .lines()
-        .next()
-        .unwrap()
-        .to_owned()
+    let output = String::from_utf8(found.stdout).unwrap();
+    let mut ids = output.lines();
+    let id = ids.next().expect("mapped cache acceptance window");
+    assert!(
+        ids.next().is_none(),
+        "cache acceptance window must be unique"
+    );
+    id.to_owned()
 }
 fn pointer(window: &adw::ApplicationWindow, target: &impl IsA<gtk::Widget>) {
     let (x, y) = super::super::super::test_input::pointer(

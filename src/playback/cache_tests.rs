@@ -126,26 +126,34 @@ fn local_first_native_source_needs_no_remote_and_survives_active_clear() {
     .unwrap();
     assert_eq!(ready.source_kind, PlaybackSourceKind::CachedFile);
     controller.play().unwrap();
-    wait_for(&controller, |snapshot| {
+    let playing = wait_for(&controller, |snapshot| {
         snapshot.state == PlaybackState::Playing
             && snapshot.playing_time >= Duration::from_millis(40)
+            && matches!(
+                snapshot.format,
+                Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Approximate(
+                    126..=130
+                ))))
+            )
     })
     .unwrap();
     stored.cache.clear().unwrap();
     assert_eq!(stored.cache.stats().unwrap().bytes, 0);
     controller.pause().unwrap();
-    wait_for(&controller, |snapshot| {
+    let paused = wait_for(&controller, |snapshot| {
         snapshot.state == PlaybackState::Paused
     })
     .unwrap();
+    assert_eq!(paused.format, playing.format);
     controller.seek(Duration::from_millis(1500)).unwrap();
     let sought = wait_for(&controller, |snapshot| snapshot.seek_serial > 0).unwrap();
     assert_eq!(sought.source_kind, PlaybackSourceKind::CachedFile);
     controller.resume().unwrap();
-    wait_for(&controller, |snapshot| {
+    let ended = wait_for(&controller, |snapshot| {
         snapshot.state == PlaybackState::Ended
     })
     .unwrap();
+    assert_eq!(ended.format, None);
     shutdown(&controller);
 }
 
@@ -205,6 +213,7 @@ fn local_first_failure_after_actual_playing_preserves_the_listening_ledger() {
     let shared = Arc::new(Shared {
         snapshot: Mutex::new(PlaybackSnapshot::default()),
         shutdown: AtomicBool::new(false),
+        visualization: AudioVisualization::default(),
         pipelines: Mutex::new(Vec::new()),
     });
     let mut worker = Worker {

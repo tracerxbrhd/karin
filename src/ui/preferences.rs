@@ -12,8 +12,14 @@ use adw::prelude::*;
 use crate::{
     cache::CacheStats,
     discord_presence::Status as DiscordStatus,
-    settings::{Appearance, CacheLimit, Preferences, UiStyle},
+    settings::{AudioQuality, AutoCacheSource, CacheLimit, Preferences, UiStyle},
 };
+
+mod navigation;
+mod personalization;
+
+use navigation::Page;
+use personalization::PersonalizationPage;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -78,14 +84,15 @@ impl State {
 }
 
 pub(super) struct PreferencesView {
-    pub dialog: adw::PreferencesDialog,
+    pub dialog: adw::Dialog,
     state: Rc<State>,
-    page: adw::PreferencesPage,
+    page: Page,
     style_system: gtk::CheckButton,
     style_karin: gtk::CheckButton,
     system_style_row: adw::ActionRow,
-    scheme: adw::ComboRow,
+    personalization: PersonalizationPage,
     close_to_tray: adw::SwitchRow,
+    audio_quality: [gtk::CheckButton; AudioQuality::ALL.len()],
     remember: adw::SwitchRow,
     external_lyrics: adw::SwitchRow,
     discord: adw::SwitchRow,
@@ -94,6 +101,7 @@ pub(super) struct PreferencesView {
     session_retry: gtk::Button,
     session_spinner: gtk::Spinner,
     cache_enabled: adw::SwitchRow,
+    auto_audio_cache: [adw::SwitchRow; AutoCacheSource::ALL.len()],
     cache_limit: gtk::Scale,
     cache_limit_label: gtk::Label,
     cache_usage: adw::ActionRow,
@@ -119,15 +127,15 @@ impl PreferencesView {
             can_retry_cache: Cell::new(false),
             callbacks: callbacks.clone(),
         });
-        let dialog = adw::PreferencesDialog::builder()
+        let dialog = adw::Dialog::builder()
             .title("Настройки")
-            .search_enabled(false)
-            .content_width(620)
-            .content_height(700)
+            .content_width(1020)
+            .content_height(840)
+            .width_request(320)
+            .height_request(240)
             .build();
         dialog.set_widget_name("karin-preferences");
-        let page = adw::PreferencesPage::new();
-        page.add_css_class("karin-font-primary");
+        let mut page = Page::new("general", "Основные", "preferences-system-symbolic");
         let styles = adw::PreferencesGroup::builder()
             .title("Стиль интерфейса")
             .description("Оформление не изменяет музыкальную библиотеку и воспроизведение.")
@@ -186,22 +194,6 @@ impl PreferencesView {
         ]);
         karin_style_row.add_prefix(&style_karin);
         styles.add(&karin_style_row);
-        page.add(&styles);
-        let appearance = adw::PreferencesGroup::builder().title("Оформление").build();
-        let scheme = adw::ComboRow::builder()
-            .title("Цветовая схема")
-            .model(&gtk::StringList::new(&["Системная", "Светлая", "Тёмная"]))
-            .use_markup(false)
-            .build();
-        scheme.set_widget_name("preferences-appearance");
-        scheme.connect_selected_notify({
-            let state = Rc::clone(&state);
-            move |row| {
-                state.change(|values| values.appearance = appearance_from_index(row.selected()))
-            }
-        });
-        appearance.add(&scheme);
-        page.add(&appearance);
 
         let window = adw::PreferencesGroup::builder().title("Окно").build();
         let close_to_tray = adw::SwitchRow::builder()
@@ -217,7 +209,48 @@ impl PreferencesView {
             move |row| state.change(|values| values.close_to_tray = row.is_active())
         });
         window.add(&close_to_tray);
-        page.add(&window);
+        page.add("window", &window);
+
+        let playback = adw::PreferencesGroup::builder()
+            .title("Воспроизведение")
+            .description("Качество звука применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.")
+            .build();
+        let mut first_quality = None;
+        let audio_quality = AudioQuality::ALL.map(|quality| {
+            let (id, title, bitrate) = match quality {
+                AudioQuality::Economy => ("economy", "Экономное", "До 128 кбит/с"),
+                AudioQuality::Standard => ("standard", "Стандартное", "До 192 кбит/с"),
+                AudioQuality::High => ("high", "Высокое", "Максимальный битрейт для трека"),
+            };
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(bitrate)
+                .title_lines(0)
+                .subtitle_lines(0)
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            row.set_widget_name(&format!("preferences-audio-quality-{id}-row"));
+            let radio = gtk::CheckButton::new();
+            radio.set_valign(gtk::Align::Center);
+            radio.set_widget_name(&format!("preferences-audio-quality-{id}"));
+            radio.set_group(first_quality.as_ref());
+            first_quality.get_or_insert_with(|| radio.clone());
+            radio.update_property(&[gtk::accessible::Property::Label(quality.label())]);
+            radio.connect_toggled({
+                let state = Rc::clone(&state);
+                move |button| {
+                    if button.is_active() {
+                        state.change(|values| values.audio_quality = quality);
+                    }
+                }
+            });
+            row.add_prefix(&radio);
+            row.set_activatable_widget(Some(&radio));
+            playback.add(&row);
+            radio
+        });
+        page.add("playback", &playback);
 
         let lyrics = adw::PreferencesGroup::builder()
             .title("Тексты песен")
@@ -235,15 +268,16 @@ impl PreferencesView {
             move |row| state.change(|values| values.lyrics_external_auto = row.is_active())
         });
         lyrics.add(&external_lyrics);
-        page.add(&lyrics);
+        page.add("lyrics", &lyrics);
 
-        let integrations = adw::PreferencesGroup::builder()
-            .title("Интеграции")
-            .description("Discord получает название, исполнителей, альбом, публичную обложку и время воспроизведения. Название трека открывает его страницу в Яндекс Музыке.")
+        let mut integrations = Page::new("integrations", "Интеграции", "karin-speech-symbolic");
+        let discord_group = adw::PreferencesGroup::builder()
+            .title("Discord")
+            .description("Discord видит, что Karin открыта. Во время воспроизведения и до пяти минут на паузе в профиле видны название, исполнители, альбом и публичная обложка трека. Название открывает страницу в Яндекс Музыке.")
             .build();
         let discord = adw::SwitchRow::builder()
             .title("Discord Rich Presence")
-            .subtitle("Показывать текущий трек в профиле Discord")
+            .subtitle("Показывать активность Karin в профиле Discord")
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -253,7 +287,7 @@ impl PreferencesView {
             let state = Rc::clone(&state);
             move |row| state.change(|values| values.discord_presence = row.is_active())
         });
-        integrations.add(&discord);
+        discord_group.add(&discord);
         let discord_status = adw::ActionRow::builder()
             .title("Подключение Discord")
             .subtitle(DiscordStatus::Disabled.label())
@@ -262,8 +296,8 @@ impl PreferencesView {
             .use_markup(false)
             .build();
         discord_status.set_widget_name("preferences-discord-status");
-        integrations.add(&discord_status);
-        page.add(&integrations);
+        discord_group.add(&discord_status);
+        integrations.add("discord", &discord_group);
 
         let authorization = adw::PreferencesGroup::builder()
             .title("Авторизация")
@@ -328,7 +362,7 @@ impl PreferencesView {
         });
         session.add_suffix(&session_retry);
         authorization.add(&session);
-        page.add(&authorization);
+        page.add("authorization", &authorization);
 
         let storage = adw::PreferencesGroup::builder()
             .title("Кеширование")
@@ -348,6 +382,21 @@ impl PreferencesView {
             }
         });
         storage.add(&cache_enabled);
+        let auto_audio_cache = AutoCacheSource::ALL.map(|source| {
+            let (id, label) = source.option();
+            let row = adw::SwitchRow::builder()
+                .title(label)
+                .use_markup(false)
+                .build();
+            row.set_widget_name(&format!("preferences-auto-audio-cache-{id}"));
+            row.connect_active_notify({
+                let state = Rc::clone(&state);
+                move |row| {
+                    state.change(|values| values.auto_audio_cache.set(source, row.is_active()))
+                }
+            });
+            row
+        });
         let limit_row = adw::PreferencesRow::new();
         limit_row.set_title("Лимит кеша");
         let limit_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -474,10 +523,19 @@ impl PreferencesView {
         });
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
-        page.add(&storage);
-        dialog.add(&page);
+        let auto_cache = adw::PreferencesGroup::builder()
+            .title("Автоматическое сохранение аудио")
+            .description("Сохранять прослушанные треки из выбранных источников. Плейлист можно сохранить в кеш вручную с его страницы.")
+            .build();
+        for row in &auto_audio_cache {
+            auto_cache.add(row);
+        }
+        page.add("automatic-audio-cache", &auto_cache);
+        page.add("cache", &storage);
+        let personalization = PersonalizationPage::new(&state, &styles);
+        navigation::mount(&dialog, [&page, &personalization.page, &integrations]);
         let message_reveal = Rc::new(MessageReveal::default());
-        dialog.connect_map({
+        page.widget.connect_map({
             let status = operation_status.downgrade();
             let reveal = Rc::clone(&message_reveal);
             move |_| {
@@ -493,8 +551,9 @@ impl PreferencesView {
             style_system,
             style_karin,
             system_style_row,
-            scheme,
+            personalization,
             close_to_tray,
+            audio_quality,
             remember,
             external_lyrics,
             discord,
@@ -503,6 +562,7 @@ impl PreferencesView {
             session_retry,
             session_spinner,
             cache_enabled,
+            auto_audio_cache,
             cache_limit,
             cache_limit_label,
             cache_usage,
@@ -541,11 +601,13 @@ impl PreferencesView {
         });
         self.style_karin.set_active(false);
         self.style_karin.set_sensitive(false);
-        self.scheme
-            .set_selected(appearance_index(snapshot.values.appearance));
-        self.scheme.set_sensitive(ready);
+        self.personalization.render(&snapshot.values, ready);
         self.close_to_tray.set_active(snapshot.values.close_to_tray);
         self.close_to_tray.set_sensitive(ready);
+        self.audio_quality[snapshot.values.audio_quality.index() as usize].set_active(true);
+        for button in &self.audio_quality {
+            button.set_sensitive(ready);
+        }
         self.external_lyrics
             .set_active(snapshot.values.lyrics_external_auto);
         self.external_lyrics.set_sensitive(ready);
@@ -572,6 +634,10 @@ impl PreferencesView {
             .set_sensitive(!snapshot.session_busy && snapshot.can_retry_session);
         self.cache_enabled.set_active(snapshot.values.cache_enabled);
         self.cache_enabled.set_sensitive(ready);
+        for (row, source) in self.auto_audio_cache.iter().zip(AutoCacheSource::ALL) {
+            row.set_active(snapshot.values.auto_audio_cache.enabled(source));
+            row.set_sensitive(ready && snapshot.values.cache_enabled);
+        }
         self.cache_enabled.set_subtitle(if snapshot.values.cache_enabled {
             "Повторно использует загруженные данные в пределах общего лимита."
         } else {
@@ -701,24 +767,8 @@ fn limit_from_scale(value: f64) -> Option<CacheLimit> {
     CacheLimit::from_index(value.round().clamp(0.0, 5.0) as u32)
 }
 
-fn appearance_index(appearance: Appearance) -> u32 {
-    match appearance {
-        Appearance::System => 0,
-        Appearance::Light => 1,
-        Appearance::Dark => 2,
-    }
-}
-
 fn remember_change_allowed(current: bool, next: bool, supported: bool) -> bool {
     current != next && (supported || !next)
-}
-
-fn appearance_from_index(index: u32) -> Appearance {
-    match index {
-        1 => Appearance::Light,
-        2 => Appearance::Dark,
-        _ => Appearance::System,
-    }
 }
 
 fn usage_text(stats: CacheStats) -> String {

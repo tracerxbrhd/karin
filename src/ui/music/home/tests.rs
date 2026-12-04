@@ -142,7 +142,7 @@ fn assert_structure(ui: &crate::ui::MainWindow, wave: &WaveParts, state: RadioSt
     assert_eq!(wave.spinner.is_visible(), busy);
     let failed = matches!(state.phase, RadioPhase::Failed { .. });
     assert_eq!(wave.message.has_css_class("error"), failed);
-    assert_eq!(wave.disclosure.is_visible(), failed);
+    assert_eq!(wave.disclosure_area.is_visible(), failed);
     if failed {
         assert!(wave.details.text().starts_with("Этап: "));
         assert!(wave.details.text().contains(" · Причина: "));

@@ -15,6 +15,7 @@ use std::{
 const MIB: u64 = 1024 * 1024;
 const MAX_SCAN: usize = 16_384;
 const MAX_RECORD: u64 = 64 * MIB + 112 + 8192;
+const MAX_AUDIO_RECORD: u64 = MAX_RECORD + crate::audio_cache::MAX_TRACK_METADATA;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
@@ -141,7 +142,7 @@ impl CacheBudget {
     /// throughout the download. Replacement staging counts in full alongside
     /// the old record: if both cannot fit, keep the old data and skip this save.
     pub(crate) fn reserve_audio(self: &Arc<Self>, path: &Path, upper: u64) -> Result<Reservation> {
-        if upper == 0 || upper > MAX_RECORD || !self.record_path(Category::Audio, path) {
+        if upper == 0 || upper > MAX_AUDIO_RECORD || !self.record_path(Category::Audio, path) {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
@@ -456,6 +457,11 @@ impl CacheBudget {
                         break;
                     }
                     bytes = bytes.checked_add(m.len()).ok_or(BudgetError::Limit)?;
+                    if name == "header" {
+                        bytes = bytes
+                            .checked_add(crate::audio_cache::audio_description_size(&child.path()))
+                            .ok_or(BudgetError::Limit)?;
+                    }
                     count += 1;
                 }
                 if !valid {

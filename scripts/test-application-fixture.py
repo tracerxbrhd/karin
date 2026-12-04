@@ -4,8 +4,9 @@
 
 Uses native AT-SPI discovery and accessible Click events, plus actual XTest
 keyboard, typing and backdrop-pointer events. No controller or Gtk test API.
-The executable owns all synthetic HTTP/audio. No credentials or live account.
-Run inside dbus-run-session + Xvfb; at-spi2-registryd must be available.
+The executable owns all synthetic HTTP/audio. No live credentials or account.
+Use Xvfb and at-spi2-registryd. Offline cache mode starts a private session bus;
+the other modes expect an existing private session bus.
 """
 
 import argparse
@@ -14,13 +15,15 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import time
 from collections import deque
 from gi.repository import Gio, GLib
 
 ACCESS = "org.a11y.atspi.Accessible"
 COMPONENT = "org.a11y.atspi.Component"
-NAVIGATION_TABS = ("Главная", "Моя коллекция", "Плейлисты")
+NAVIGATION_TABS = ("Главная", "Что послушать", "Моя коллекция", "Плейлисты")
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("--out", required=True, type=Path)
@@ -36,7 +39,40 @@ parser.add_argument("--registry", default="/usr/libexec/at-spi2-registryd")
 parser.add_argument(
     "--welcome-only", action="store_true", help="Drive signed-out startup and cancel login"
 )
+parser.add_argument(
+    "--offline-cache-acceptance",
+    action="store_true",
+    help="Seed the original MP3 online, then reopen in a separate network namespace",
+)
+parser.add_argument(
+    "--flatpak-ref",
+    help="Use an installed test Flatpak for offline acceptance, with the exact ELF as binary",
+)
 args = parser.parse_args()
+if args.offline_cache_acceptance and args.welcome_only:
+    parser.error("Select one fixture mode")
+if args.offline_cache_acceptance and args.separate_accessibility_bus:
+    parser.error("Offline cache acceptance starts its own accessibility registry")
+if args.flatpak_ref and (not args.offline_cache_acceptance or not os.environ.get("FLATPAK_USER_DIR")):
+    parser.error("Flatpak acceptance requires --offline-cache-acceptance and an isolated FLATPAK_USER_DIR")
+if args.offline_cache_acceptance and not os.environ.get("KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS"):
+    # Keep portals and wallets from auto-activating against the live session.
+    # The driver starts its own accessibility registry on this test-only bus.
+    with tempfile.TemporaryDirectory(prefix="karin-offline-acceptance-bus-") as temporary:
+        bus_config = Path(temporary) / "session.conf"
+        bus_config.write_text('''<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+  <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
+</busconfig>
+''')
+        result = subprocess.run(
+            ["dbus-run-session", "--config-file", str(bus_config), "--",
+             sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+            env={**os.environ, "KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS": "1"},
+            timeout=100,
+        )
+        raise SystemExit(result.returncode)
 driver_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 out = args.out.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -52,6 +88,14 @@ env.update(
     KARIN_LYRICS_DIAGNOSTICS="1",
     G_DEBUG="fatal-warnings",
 )
+if args.offline_cache_acceptance:
+    # A Flatpak must observe its own routing table, not a desktop portal's
+    # report about the host connection.
+    env.update(
+        GIO_USE_NETWORK_MONITOR="netlink",
+        KARIN_AUDIO_CACHE_DIAGNOSTICS="1",
+        G_DEBUG="fatal-criticals",
+    )
 # Exercise the retired style value through the ordinary settings loader.
 # This is a migration fixture, never an available presentation.
 profile_marker = out / "config" / ".karin-original-fixture"
@@ -66,7 +110,7 @@ settings.write_text(
             "preferences": {
                 "ui_style": "liquid-glass",
                 "appearance": args.theme,
-                "remember_login": False,
+                "remember_login": args.offline_cache_acceptance,
                 "lyrics_external_auto": False,
             },
         }
@@ -75,7 +119,74 @@ settings.write_text(
 settings.chmod(0o600)
 application_log = out / "application.log"
 binary = args.binary.resolve()
-version = subprocess.check_output([str(binary), "--version"], text=True)
+if args.flatpak_ref:
+    deployed = Path(subprocess.check_output(
+        ["flatpak", "info", "--user", "--show-location", args.flatpak_ref], text=True,
+    ).strip()).resolve(strict=True)
+    installation = Path(os.environ["FLATPAK_USER_DIR"]).resolve(strict=True)
+    assert deployed.is_relative_to(installation), "Flatpak is outside the isolated installation"
+    installed_elf = deployed / "files" / "bin" / "karin"
+    with installed_elf.open("rb") as deployed_file, binary.open("rb") as supplied_file:
+        assert hashlib.file_digest(deployed_file, "sha256").digest() == hashlib.file_digest(
+            supplied_file, "sha256"
+        ).digest(), "the supplied ELF must match the installed Flatpak"
+parent_network = os.readlink("/proc/self/ns/net") if args.offline_cache_acceptance else None
+network_isolation = ["unshare", "--user", "--map-current-user", "--net", "--"]
+network_check = r'''
+parent_network=$1
+fixture_profile=$2
+shift 2
+if test -n "$parent_network"; then
+    network=$(readlink /proc/self/ns/net)
+    interfaces=$(awk -F: 'NR > 2 { gsub(/[[:space:]]/, "", $1); print $1 }' /proc/net/dev)
+    test "$network" != "$parent_network"
+    test "$interfaces" = lo
+    test "$(awk 'NR > 1 { count++ } END { print count+0 }' /proc/net/route)" -eq 0
+    test -z "$(cat /proc/net/if_inet6)"
+    result=$(LC_ALL=C bash -c ': > /dev/tcp/127.0.0.1/9' 2>&1 || true)
+    case "$result" in
+        *'Network is unreachable'*) ;;
+        *) printf 'Offline loopback unexpectedly has a route\n' >&2; exit 1 ;;
+    esac
+    printf 'Karin offline acceptance: namespace=%s interfaces=lo ipv4_routes=0 ipv6_addresses=0 loopback=unreachable\n' "$network"
+fi
+if test -n "$fixture_profile"; then
+    # Flatpak sets its own XDG defaults after processing --env flags.
+    # Assign the test-only paths after entering the sandbox.
+    export XDG_CONFIG_HOME="$fixture_profile/config"
+    export XDG_DATA_HOME="$fixture_profile/data"
+    export XDG_CACHE_HOME="$fixture_profile/cache"
+    export XDG_STATE_HOME="$fixture_profile/state"
+    export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+fi
+exec "$@"
+'''
+
+
+def launch_command(arguments, *, offline=False):
+    if args.flatpak_ref:
+        fixture_keys = ["GTK_A11Y", "GIO_USE_NETWORK_MONITOR", "KARIN_AUDIO_CACHE_DIAGNOSTICS"]
+        command = [
+            "flatpak", "run", "--user", "--no-documents-portal", "--no-a11y-bus",
+            "--socket=session-bus", f"--filesystem={out}",
+        ]
+        command.extend(f"--env={key}={env[key]}" for key in fixture_keys)
+        if offline:
+            # Flatpak's own namespace enables loopback. Keep the enclosing
+            # namespace, whose only interface is down, through package startup.
+            command = network_isolation + command + ["--share=network"]
+        return command + [
+            "--command=sh", args.flatpak_ref, "-eu", "-c", network_check, "sh",
+            parent_network if offline else "", str(out), "/app/bin/karin", *arguments,
+        ]
+    if offline:
+        return network_isolation + [
+            "sh", "-eu", "-c", network_check, "sh", parent_network, "", str(binary), *arguments,
+        ]
+    return [str(binary), *arguments]
+
+
+version = subprocess.check_output(launch_command(["--version"]), env=env, text=True)
 assert (
     "Source commit: " in version and "Profile: " in version and "Package: " in version
 )
@@ -398,6 +509,11 @@ def system_style_control():
 
 
 def check_presentation():
+    tab = wait(
+        lambda: find("Персонализация", "tab") or find("Персонализация", "page tab"),
+        "native Personalization tab",
+    )
+    click(tab)
     system = wait(system_style_control, "native System presentation")
     assert is_checked(system), "removed saved style did not fall back to System"
     karin = widget("Стиль интерфейса: Karin")
@@ -494,6 +610,106 @@ def enter_catalog_link(url):
     typed(url)
 
 
+def exercise_discovery():
+    def chart_row(name):
+        return wait(lambda: find(name, "list item") or find(name, "list box row"), name)
+
+    assert not log_contains("request=discovery-landing"), "Home requested the discovery feed"
+    key("ctrl+4")
+    personal = "Открыть плейлист: Original daily mix"
+    widget("Для вас", "toggle button")
+    widget("Подборки для вас", "heading")
+    widget("Треки из ваших подборок", "heading")
+    track_row("Original river song", "personal track shelf")
+    widget("Новые релизы для вас", "heading")
+    widget("Открыть альбом: Second Home recommendation", "button")
+    click(widget("Жанры", "toggle button"))
+    widget("Слушать «Джаз»", "button")
+    click(widget("Рекомендации", "toggle button"))
+    widget("Больше открытий", "heading")
+    widget("Слушать «Новые открытия»", "button")
+    assert not log_contains("request=discovery-chart"), "personal view requested the chart"
+    assert not log_contains("request=discovery-mixes"), "personal view requested trending mixes"
+    capture("00d-discovery-for-you")
+    click(widget(personal, "button"))
+    wait(lambda: not find(personal, "button"), "personal mix detail replaced discovery")
+    widget("Original daily mix", "label")
+    assert media_property("PlaybackStatus") == "Stopped", "opening a mix started playback"
+    key("alt+Left")
+    widget(personal, "button")
+    click(widget("Слушать «Новые открытия»", "button"))
+    wait(
+        lambda: log_contains("request=discovery-wave-session")
+        and media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original discovery song",
+        "Wave scenario starts from the discovery card",
+    )
+    widget("Слушать «Новые открытия»", "button")
+    click(widget("Сейчас играет: Original discovery song · Karin original recording", "button"))
+    widget("Моя волна · Новые открытия", "label")
+    key("Escape")
+    wait(lambda: not find("Моя волна · Новые открытия", "label"), "closed Now Playing")
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "discovery Wave stopped")
+
+    click(widget("Тренды", "toggle button"))
+    release = "Открыть альбом: First Home recommendation"
+    widget(release, "button")
+    widget("Открыть плейлист: Home recommendation playlist", "button")
+    rank_one = "1 место: Original river song"
+    rank_two = "2 место: Original lantern song"
+    chart_row(rank_one)
+    chart_row(rank_two)
+    widget("Миксы", "heading")
+    seasonal = "Открыть миксы: Original seasonal mixes"
+    genre = "Открыть миксы: Original genre mixes"
+    widget(genre, "button")
+    capture("00e-discovery-trends")
+    click(widget(seasonal, "button"))
+    wait(lambda: log_contains("request=discovery-mix-tag"), "native mix tag loaded")
+    widget("Original seasonal mixes", "label")
+    click(widget("Открыть плейлист: Home recommendation playlist", "button"))
+    widget("Home recommendation playlist", "label")
+    # The title also exists in the loading shell. Its Back button is replaced
+    # when the playlist arrives, so wait for the real playlist rows first.
+    track_row("Original river song", "the opened recommendation playlist")
+    click(widget("Назад к разделу «Что послушать»", "button"))
+    widget("Original seasonal mixes", "label")
+    widget("Открыть плейлист: Home recommendation playlist", "button")
+    click(widget("Назад к разделу «Что послушать»", "button"))
+    click(widget(genre, "button"))
+    widget("Original genre mixes", "label")
+    widget("Слушать «Джаз»", "button")
+    assert media_property("PlaybackStatus") == "Stopped", "opening a mix started playback"
+    click(widget("Назад к разделу «Что послушать»", "button"))
+    click(widget(release, "button"))
+    wait(lambda: not find(release, "button"), "album detail replaced discovery")
+    widget("First Home recommendation", "label")
+    key("alt+Left")
+    chart_row(rank_one)
+
+    click(widget("Весь чарт", "button"))
+    wait(lambda: not find("Весь чарт", "button"), "full chart replaced discovery")
+    widget("Original chart", "label")
+    key("alt+Left")
+    click(chart_row(rank_one))
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original river song",
+        "charted track uses shared playback",
+    )
+    playerctl("next")
+    wait(
+        lambda: media_property("PlaybackStatus") == "Playing"
+        and media_property("Metadata").get("xesam:title") == "Original lantern song",
+        "next follows chart position rather than response order",
+    )
+    playerctl("stop")
+    wait(lambda: media_property("PlaybackStatus") == "Stopped", "chart playback stopped")
+    click(widget("Главная", "toggle button"))
+    widget("Варианты «Моей волны»", "label")
+
+
 def exercise_catalog_links():
     enter_catalog_link("https://unrelated.invalid/track/47")
     widget("Поддерживаются ссылки на треки и альбомы.", "label")
@@ -561,6 +777,137 @@ def exercise_welcome(window_id):
 
 
 
+def offline_cache_acceptance():
+    global app, application_log, window
+    title = "^Karin — original local acceptance fixture$"
+    binary_args = ["--application-fixture", "--offline-cache-acceptance"]
+
+    def launch(filename, *, offline=False):
+        global app, application_log, window
+        application_log = out / filename
+        with application_log.open("w") as log:
+            app = subprocess.Popen(
+                launch_command(binary_args, offline=offline),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        window = wait(
+            lambda: subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--name", title],
+                text=True,
+                stdout=subprocess.PIPE,
+                timeout=4,
+            ).stdout.splitlines(),
+            "isolated fixture window",
+        )[0]
+        input_("windowfocus", "--sync", window)
+        return app.pid
+
+    def mpris(name):
+        try:
+            return media_property(name)
+        except GLib.Error:
+            return None
+
+    def confirmed_account():
+        checkpoint = out / "config" / ".validated-original-fixture-account"
+        if not checkpoint.is_file():
+            return False
+        preferences = json.loads(settings.read_text())["preferences"]
+        return preferences["remember_login"] and not preferences.get("forget_pending", False)
+
+    audio_root = out / "cache" / "io.github.tracerxbrhd.Karin" / "audio"
+    track = "Original river song"
+    online_pid = launch("fixture-online.log")
+    wait(confirmed_account, "account validated and remembered by ordinary session flow")
+    open_liked_collection()
+    click(track_row(track, "online saved favorites"))
+    wait(lambda: mpris("PlaybackStatus") == "Playing" and audio_requests() >= 1,
+         "online playback of original fixture recording")
+
+    def complete_record():
+        media_files = list(audio_root.rglob("media.bin"))
+        if len(media_files) == 1:
+            media = media_files[0]
+            if (media.parent / "http").is_file() and (media.parent / "header").is_file():
+                return media
+        return None
+
+    media = wait(complete_record, "ordinary whole MP3 cache publication")
+    checksum = hashlib.sha256(media.read_bytes()).hexdigest()
+    assert media.stat().st_size > 10000 and audio_requests() >= 2
+    saved_position = wait(
+        lambda: (position if (position := mpris("Position")) and position >= 1_500_000 else None),
+        "online playback established a nonzero continuation",
+    )
+    key("ctrl+q")
+    assert app.wait(timeout=12) == 0, "online process did not close normally"
+
+    offline_pid = launch("fixture-offline.log", offline=True)
+    assert offline_pid != online_pid, "offline run must start a new process"
+    namespace_line = next(line for line in application_log.read_text().splitlines()
+                          if line.startswith("Karin offline acceptance: namespace="))
+    widget("Без сети доступна сохранённая коллекция.")
+    wait(lambda: mpris("PlaybackStatus") == "Playing" and
+         (mpris("Metadata") or {}).get("xesam:title") == track, "cold last track resumed automatically")
+    resumed_position = wait(
+        lambda: (position if (position := mpris("Position")) and position >= saved_position - 350_000 else None),
+        "cold playback restored the last position",
+    )
+    wait(lambda: (mpris("Position") or 0) > resumed_position + 100_000,
+         "automatically resumed offline position advanced")
+    wait(lambda: log_contains("representation-validated"), "cache source confirms restored playback")
+    capture("offline-cache-resumed")
+    for tab in ("Главная", "Что послушать", "Плейлисты"):
+        click(widget(tab, "toggle button"))
+        widget("Офлайн-режим")
+    widget("Сохранённые плейлисты", "button")
+    click(widget("Поиск музыки", "button"))
+    widget("Офлайн-режим")
+    assert not find("Поиск музыки", "search box")
+    capture("offline-navigation")
+    click(widget("Моя коллекция", "toggle button"))
+    assert mpris("PlaybackStatus") == "Playing", "offline navigation interrupted local playback"
+    playerctl("stop")
+    wait(lambda: mpris("PlaybackStatus") == "Stopped", "restored playback stopped before manual test")
+    widget("Мне нравится", "button")
+    widget("Мои плейлисты", "button")
+    click(widget("Скачанное", "button"))
+    widget("Доступен офлайн", "label")
+    click(track_row(track, "offline downloads"))
+    wait(lambda: mpris("PlaybackStatus") == "Playing", "offline GStreamer playback")
+    position = mpris("Position")
+    wait(lambda: (mpris("Position") or 0) > (position or 0) + 100_000,
+         "offline decoded position advanced")
+    wait(lambda: log_contains("representation-validated"), "native cache source confirms playback")
+    assert audio_requests() == 0, "offline process reached its loopback provider"
+    assert hashlib.sha256(media.read_bytes()).hexdigest() == checksum, "offline cache bytes changed"
+    capture("offline-cache-playing")
+    key("ctrl+q")
+    assert app.wait(timeout=12) == 0, "offline process did not close normally"
+    for logfile in ("fixture-online.log", "fixture-offline.log"):
+        for line in (out / logfile).read_text(errors="replace").splitlines():
+            if "Gdk-WARNING" in line and "gdk_frame_timings_submitted() called on submitted frame" in line:
+                continue  # Xvfb can submit the same software-rendered frame twice.
+            if args.flatpak_ref and "Gtk-WARNING" in line and "Unable to retrieve the Flatpak portal version" in line:
+                continue  # The private test bus does not activate desktop portals.
+            assert "-WARNING" not in line and "-CRITICAL" not in line, (logfile, line)
+    result = dict(
+        result="PASS", fixture="offline-cache-acceptance", real_account=False,
+        package="flatpak" if args.flatpak_ref else "native",
+        version=version, driver_sha256=driver_sha256,
+        binary_sha256=hashlib.sha256((args.binary_artifact or binary).read_bytes()).hexdigest(),
+        online_pid=online_pid, offline_pid=offline_pid,
+        network=namespace_line, media_sha256=checksum, offline_media_requests=0,
+        current_account_restored=True, downloads_available=True,
+        automatic_resume=True, saved_position_us=saved_position, resumed_position_us=resumed_position,
+        playback_source="cached-file", decoded_position_advanced=True,
+    )
+    (out / "receipt.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(result, ensure_ascii=False))
+
+
 record = []
 try:
     if registry is not None:
@@ -568,6 +915,9 @@ try:
             ["gdbus", "wait", "--session", "--timeout=5", "org.a11y.atspi.Registry"],
             check=True,
         )
+    if args.offline_cache_acceptance:
+        offline_cache_acceptance()
+        raise SystemExit(0)
     startup = ["--ui-fixture"] if args.welcome_only else [
         "--application-fixture", "--open-link", "https://music.yandex.ru/track/46",
     ]
@@ -619,6 +969,7 @@ try:
     assert not find("Home recommendation playlist", "button")
     assert not find("Продолжить слушать") and not find("Сценарии Волны")
     capture("00-startup")
+    exercise_discovery()
     requests_before_wave = audio_requests()
     click(preset)
     wait(
@@ -971,6 +1322,7 @@ try:
         original_local_audio=True,
         home_wave_preset_seed="settingDiversity:discover",
         home_wave_preset_audio_played_and_stopped=True,
+        discovery_uses_account_feed_and_ranked_chart_playback=True,
         yandex_text_then_explicit_consent_then_lrclib=True,
         search_uses_music_service_fixture=True,
         real_account=False,

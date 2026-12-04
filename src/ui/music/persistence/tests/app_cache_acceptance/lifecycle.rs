@@ -507,7 +507,7 @@ fn track(id: &str) -> crate::music::Track {
 pub(super) fn start(this: &Rc<Controller>, ids: &[&str], autoplay: bool) {
     let context = PlaybackContext::new(
         ContextKind::Playlist,
-        Some("lifecycle-context".into()),
+        Some("1234:77".into()),
         ids.iter().map(|id| track(id)).collect(),
         0,
         false,
@@ -625,6 +625,11 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         gate = Some(cache.set_commit_gate_for_test(ResourceKey::track("42").unwrap()));
     }
     if phase == "lifecycle-wave" {
+        this.persistence
+            .borrow_mut()
+            .values
+            .auto_audio_cache
+            .set(crate::settings::AutoCacheSource::Wave, true);
         this.start_wave();
     } else {
         start(this, &["42", "43"], !fast);
