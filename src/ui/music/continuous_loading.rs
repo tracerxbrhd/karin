@@ -458,6 +458,7 @@ pub(super) struct TrackFeed {
     index_debounce: RefCell<Option<glib::SourceId>>,
     saved_scroll: Cell<f64>,
     scroll_current: Cell<bool>,
+    scroll_restore: Cell<Option<u64>>,
 }
 
 #[derive(Default)]
@@ -638,8 +639,66 @@ impl Controller {
         let current = feed.as_ref().map(|feed| feed.scroll_current.replace(false));
         adjustment.set_value(value);
         if let Some((feed, current)) = feed.zip(current) {
+            if !current {
+                feed.saved_scroll.set(value);
+            }
             feed.scroll_current.set(current);
         }
+    }
+
+    pub(super) fn schedule_visible_feed_scroll_restore(self: &Rc<Self>) {
+        let Some(page) = self.widgets.stack.visible_child() else {
+            return;
+        };
+        let Some(feed) = self
+            .track_feeds
+            .borrow()
+            .iter()
+            .find(|feed| feed.rows.is_mapped() && feed.rows.is_ancestor(&page))
+            .cloned()
+        else {
+            return;
+        };
+        if feed.scroll_current.get() || !self.feed_is_current(&feed) {
+            return;
+        }
+        let Some(scroll) = self.content_scroll.borrow().upgrade() else {
+            return;
+        };
+        let generation = self.model.borrow().view_generation;
+        if feed.scroll_restore.replace(Some(generation)) == Some(generation) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let weak_feed = Rc::downgrade(&feed);
+        scroll.add_tick_callback(move |scroll, _| {
+            let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade()) else {
+                return glib::ControlFlow::Break;
+            };
+            if feed.scroll_restore.get() != Some(generation) {
+                return glib::ControlFlow::Break;
+            }
+            if this.model.borrow().view_generation != generation
+                || this.widgets.stack.visible_child().as_ref() != Some(&page)
+                || !this.feed_is_current(&feed)
+                || !feed.rows.is_mapped()
+            {
+                feed.scroll_restore.set(None);
+                return glib::ControlFlow::Break;
+            }
+            let adjustment = scroll.vadjustment();
+            if this.widgets.stack.is_transition_running()
+                || adjustment.page_size() <= 0.0
+                || adjustment.upper() + 1.0 < f64::from(feed.rows.height())
+            {
+                return glib::ControlFlow::Continue;
+            }
+            let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+            adjustment.set_value(feed.saved_scroll.get().min(bottom));
+            feed.scroll_current.set(true);
+            feed.scroll_restore.set(None);
+            glib::ControlFlow::Break
+        });
     }
 
     pub(super) fn save_section_feed_scroll(&self) {
@@ -693,6 +752,7 @@ impl Controller {
             index_debounce: RefCell::new(None),
             saved_scroll: Cell::new(0.0),
             scroll_current: Cell::new(rows.is_mapped()),
+            scroll_restore: Cell::new(None),
         });
         if matches!(feed.source, FeedSource::Album(_))
             && let Some((origin, error)) = self.detail_cache.get()
@@ -721,14 +781,13 @@ impl Controller {
                 this.retire_collection_index(&feed);
                 feed.window_turning.set(false);
                 feed.adjustment_guard.set(false);
+                feed.scroll_restore.set(None);
                 feed.save_scroll(this.music_scroll());
             }
         });
         let weak = Rc::downgrade(self);
         let weak_feed = Rc::downgrade(&feed);
-        rows.connect_map(move |rows| {
-            let weak = weak.clone();
-            let weak_feed = weak_feed.clone();
+        rows.connect_map(move |_| {
             let status_owner = weak.clone();
             let status_feed = weak_feed.clone();
             glib::idle_add_local_once(move || {
@@ -736,6 +795,7 @@ impl Controller {
                     && feed.rows.is_mapped()
                     && this.feed_is_current(&feed)
                 {
+                    this.schedule_visible_feed_scroll_restore();
                     this.start_liked_index(&feed);
                     let browsing_index = {
                         let data = feed.data.borrow();
@@ -747,36 +807,6 @@ impl Controller {
                         this.update_filter_bar(&feed);
                     }
                 }
-            });
-            rows.add_tick_callback(move |rows, _| {
-                if !rows.is_mapped() {
-                    return glib::ControlFlow::Break;
-                }
-                if let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade())
-                    && this.feed_is_current(&feed)
-                    && this
-                        .widgets
-                        .stack
-                        .visible_child()
-                        .is_some_and(|page| rows.is_ancestor(&page))
-                    && let Some(scroll) = this.content_scroll.borrow().upgrade()
-                {
-                    let adjustment = scroll.vadjustment();
-                    // Mapping precedes allocation. A previous short tab's
-                    // adjustment must not clamp the retained long-list offset.
-                    if adjustment.page_size() <= 0.0
-                        || adjustment.upper() + 1.0 < f64::from(rows.height())
-                    {
-                        return glib::ControlFlow::Continue;
-                    }
-                    adjustment.set_value(
-                        feed.saved_scroll
-                            .get()
-                            .min((adjustment.upper() - adjustment.page_size()).max(0.0)),
-                    );
-                    feed.scroll_current.set(true);
-                }
-                glib::ControlFlow::Break
             });
         });
         clear_list(rows);

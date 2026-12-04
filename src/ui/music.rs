@@ -1210,6 +1210,7 @@ impl Controller {
                     }
                     this.sync_primary_navigation(route.as_deref());
                     this.model.borrow_mut().view_generation += 1;
+                    this.schedule_visible_feed_scroll_restore();
                     this.interrupt_feed_reads(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Delivery);
