@@ -122,6 +122,7 @@ fn assert_liked_action_geometry(window: &adw::ApplicationWindow, hero: &gtk::Box
     let buttons = [
         "music-collection-play",
         "music-liked-wave",
+        "music-liked-cache",
         "music-liked-refresh",
     ]
     .map(|name| {
@@ -781,6 +782,7 @@ fn native_catalog_native_music_layout() {
                         "music-liked-facts",
                         "music-collection-play",
                         "music-liked-wave",
+                        "music-liked-cache",
                     ]
                     .contains(&widget.widget_name().as_str())
                     {
@@ -833,6 +835,10 @@ fn native_catalog_native_music_layout() {
                     .iter()
                     .find(|widget| widget.widget_name() == "music-liked-wave")
                     .unwrap();
+                let download = hero_widgets
+                    .iter()
+                    .find(|widget| widget.widget_name() == "music-liked-cache")
+                    .unwrap();
                 let play_bounds = play.compute_bounds(window).unwrap();
                 let wave_bounds = wave.compute_bounds(window).unwrap();
                 assert!(play_bounds.x() + play_bounds.width() <= wave_bounds.x());
@@ -840,6 +846,7 @@ fn native_catalog_native_music_layout() {
                 for action in [
                     play.upcast_ref::<gtk::Widget>(),
                     wave,
+                    download,
                     this.widgets.library_refresh.upcast_ref(),
                     filter.upcast_ref(),
                 ] {

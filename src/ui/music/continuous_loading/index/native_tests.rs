@@ -88,6 +88,13 @@ fn sort_option(widget: &gtk::Widget, label: &str) -> Option<gtk::Widget> {
     }
     None
 }
+fn scrollbar_thumb(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    if widget.css_name() == "slider" {
+        return Some(widget.clone());
+    }
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
+        .find_map(|child| scrollbar_thumb(&child))
+}
 fn like_button(row: &gtk::ListBoxRow) -> gtk::Button {
     let body = row.child().unwrap();
     std::iter::successors(body.first_child(), gtk::Widget::next_sibling)
@@ -601,7 +608,34 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
     let scroll = this.content_scroll.borrow().upgrade().unwrap();
     let adjustment = scroll.vadjustment();
-    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    // GTK may still reallocate the range after closing the sort popover. Use
+    // a real thumb drag from settled geometry to exercise scrolling intent.
+    scroll.set_overlay_scrolling(false);
+    this.restore_section_adjustment(&adjustment, adjustment.lower());
+    let scrollbar = scroll.vscrollbar();
+    let thumb = scrollbar_thumb(&scrollbar).expect("native scrollbar has a thumb");
+    let (x, y) = test_input::pointer(window, &thumb, test_input::Target::Center);
+    let scrollbar_bounds = test_input::bounds_in_window(window, &scrollbar).unwrap();
+    let (_, surface_y) = window.surface_transform();
+    let bottom = ((f64::from(scrollbar_bounds.y() + scrollbar_bounds.height()) + surface_y - 1.0)
+        * f64::from(window.scale_factor()))
+    .round() as i32;
+    input(&[
+        "mousemove",
+        "--window",
+        id,
+        &x.to_string(),
+        &y.to_string(),
+        "mousedown",
+        "1",
+        "mousemove",
+        "--window",
+        id,
+        &x.to_string(),
+        &bottom.to_string(),
+        "mouseup",
+        "1",
+    ]);
     pump_until(|| feed.window_start.get() == RESULT_WINDOW / 2 && !feed.window_turning.get());
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
     let expected = feed.rendered_positions.borrow()[0];
