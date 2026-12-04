@@ -183,6 +183,7 @@ impl CollectionSaved {
 
     pub(super) fn set_preview_account(&self, account: Option<(u64, bool)>) {
         if self.preview_account.replace(account) != account {
+            self.downloads_view.take();
             self.downloads.reset("Проверяем кеш…");
             self.disliked.reset("Загрузка треков…");
             self.downloads_dirty.set(true);

@@ -322,7 +322,7 @@ impl Controller {
                 if first.replace(false) {
                     return glib::ControlFlow::Continue;
                 }
-                scroll.vadjustment().set_value(position);
+                this.restore_section_adjustment(&scroll.vadjustment(), position);
                 glib::ControlFlow::Break
             });
         }

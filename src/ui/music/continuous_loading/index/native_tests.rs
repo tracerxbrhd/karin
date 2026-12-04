@@ -657,7 +657,23 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
     assert!(feed.index.borrow().complete);
     assert_eq!(fixture.batches.load(Ordering::Acquire), after_index);
+    // Restoring an offset at the lower end is also navigation, not a new
+    // downward drag. Its exact source window must survive the round trip.
+    let adjustment = scroll.vadjustment();
+    let bottom = adjustment.upper() - adjustment.page_size();
+    this.restore_section_adjustment(&adjustment, bottom);
     settle();
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-home", None).unwrap();
+    settle();
+    gtk::prelude::WidgetExt::activate_action(window, "win.music-library", None).unwrap();
+    pump_until(|| {
+        bar.search.is_mapped()
+            && (adjustment.value() - bottom).abs() < 2.0
+            && feed.scroll_current.get()
+    });
+    settle();
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
     let visible_row = std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
         .find(|row| {
             row.compute_bounds(&scroll).is_some_and(|bounds| {

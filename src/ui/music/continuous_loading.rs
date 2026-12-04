@@ -573,22 +573,35 @@ impl MusicPane {
         scroll
             .vadjustment()
             .connect_value_changed(move |adjustment| {
-                let old = previous.replace(adjustment.value());
+                let value = adjustment.value();
+                let old = previous.replace(value);
                 // A dragged scrollbar reaches the same boundaries as wheel/key
                 // input. Only forward scrolling can fetch another remote page.
-                let delta = adjustment.value() - old;
-                let reaches_end = delta > 0.5
-                    && adjustment.value() + adjustment.page_size() + 320.0 >= adjustment.upper();
-                let reaches_start = delta < -0.5 && adjustment.value() <= adjustment.lower() + 1.0;
-                if reaches_end || reaches_start {
+                let delta = value - old;
+                let upper = adjustment.upper();
+                let page_size = adjustment.page_size();
+                let reaches_end = delta > 0.5 && value + page_size + 320.0 >= upper;
+                let reaches_start = delta < -0.5 && value <= adjustment.lower() + 1.0;
+                if (reaches_end || reaches_start)
+                    && let Some(this) = weak.upgrade()
+                    && let Some(page) = this.widgets.stack.visible_child()
+                    && this.feed_scroll_settled(&page)
+                    && let Ok(model) = this.model.try_borrow()
+                {
+                    let generation = model.view_generation;
                     let adjustment = adjustment.clone();
                     let weak = weak.clone();
                     glib::idle_add_local_once(move || {
-                        if let Some(this) = weak.upgrade()
+                        let Some(this) = weak.upgrade() else { return };
+                        let same_route = this.model.borrow().view_generation == generation
+                            && this.widgets.stack.visible_child().as_ref() == Some(&page)
+                            && this.feed_scroll_settled(&page)
+                            && (adjustment.value() - value).abs() <= 0.5
+                            && (adjustment.upper() - upper).abs() <= 0.5
+                            && (adjustment.page_size() - page_size).abs() <= 0.5;
+                        if same_route
                             && !this.turn_collection_window(&adjustment, delta > 0.0, false)
                             && delta > 0.0
-                            && adjustment.value() + adjustment.page_size() + 320.0
-                                >= adjustment.upper()
                         {
                             this.extend_downloads();
                             this.load_visible_feed(false);
@@ -600,6 +613,35 @@ impl MusicPane {
 }
 
 impl Controller {
+    fn feed_scroll_settled(&self, page: &gtk::Widget) -> bool {
+        self.track_feeds.try_borrow().is_ok_and(|feeds| {
+            feeds.iter().all(|feed| {
+                !feed.rows.is_mapped()
+                    || !feed.rows.is_ancestor(page)
+                    || (feed.scroll_current.get()
+                        && !feed.adjustment_guard.get()
+                        && !feed.window_turning.get())
+            })
+        })
+    }
+
+    pub(super) fn restore_section_adjustment(&self, adjustment: &gtk::Adjustment, value: f64) {
+        let feed = self.widgets.stack.visible_child().and_then(|page| {
+            self.track_feeds
+                .borrow()
+                .iter()
+                .find(|feed| feed.rows.is_mapped() && feed.rows.is_ancestor(&page))
+                .cloned()
+        });
+        // The shared scrollbar emits value-changed synchronously even for
+        // snapshots restored by navigation. Keep that event out of pagination.
+        let current = feed.as_ref().map(|feed| feed.scroll_current.replace(false));
+        adjustment.set_value(value);
+        if let Some((feed, current)) = feed.zip(current) {
+            feed.scroll_current.set(current);
+        }
+    }
+
     pub(super) fn save_section_feed_scroll(&self) {
         if let Some(page) = self.widgets.stack.visible_child() {
             // GTK can remeasure the shared viewport before the outgoing
@@ -727,12 +769,12 @@ impl Controller {
                     {
                         return glib::ControlFlow::Continue;
                     }
-                    feed.scroll_current.set(true);
                     adjustment.set_value(
                         feed.saved_scroll
                             .get()
                             .min((adjustment.upper() - adjustment.page_size()).max(0.0)),
                     );
+                    feed.scroll_current.set(true);
                 }
                 glib::ControlFlow::Break
             });

@@ -291,6 +291,7 @@ impl Controller {
             .find(|feed| {
                 feed.windowed.get()
                     && feed.rows.is_mapped()
+                    && feed.scroll_current.get()
                     && !feed.adjustment_guard.get()
                     && !feed.window_turning.get()
                     && visible
