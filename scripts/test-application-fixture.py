@@ -91,7 +91,11 @@ env.update(
 if args.offline_cache_acceptance:
     # A Flatpak must observe its own routing table, not a desktop portal's
     # report about the host connection.
-    env.update(GIO_USE_NETWORK_MONITOR="netlink", KARIN_AUDIO_CACHE_DIAGNOSTICS="1")
+    env.update(
+        GIO_USE_NETWORK_MONITOR="netlink",
+        KARIN_AUDIO_CACHE_DIAGNOSTICS="1",
+        G_DEBUG="fatal-criticals",
+    )
 # Exercise the retired style value through the ordinary settings loader.
 # This is a migration fixture, never an available presentation.
 profile_marker = out / "config" / ".karin-original-fixture"
@@ -130,7 +134,8 @@ parent_network = os.readlink("/proc/self/ns/net") if args.offline_cache_acceptan
 network_isolation = ["unshare", "--user", "--map-current-user", "--net", "--"]
 network_check = r'''
 parent_network=$1
-shift
+fixture_profile=$2
+shift 2
 if test -n "$parent_network"; then
     network=$(readlink /proc/self/ns/net)
     interfaces=$(awk -F: 'NR > 2 { gsub(/[[:space:]]/, "", $1); print $1 }' /proc/net/dev)
@@ -145,7 +150,13 @@ if test -n "$parent_network"; then
     esac
     printf 'Karin offline acceptance: namespace=%s interfaces=lo ipv4_routes=0 ipv6_addresses=0 loopback=unreachable\n' "$network"
 fi
-if test -e /.flatpak-info; then
+if test -n "$fixture_profile"; then
+    # Flatpak sets its own XDG defaults after processing --env flags.
+    # Assign the test-only paths after entering the sandbox.
+    export XDG_CONFIG_HOME="$fixture_profile/config"
+    export XDG_DATA_HOME="$fixture_profile/data"
+    export XDG_CACHE_HOME="$fixture_profile/cache"
+    export XDG_STATE_HOME="$fixture_profile/state"
     export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 fi
 exec "$@"
@@ -154,24 +165,23 @@ exec "$@"
 
 def launch_command(arguments, *, offline=False):
     if args.flatpak_ref:
-        profile_keys = [f"XDG_{kind.upper()}_HOME" for kind in ("config", "cache", "data", "state")]
         fixture_keys = ["GTK_A11Y", "GIO_USE_NETWORK_MONITOR", "KARIN_AUDIO_CACHE_DIAGNOSTICS"]
         command = [
             "flatpak", "run", "--user", "--no-documents-portal", "--no-a11y-bus",
             "--socket=session-bus", f"--filesystem={out}",
         ]
-        command.extend(f"--env={key}={env[key]}" for key in profile_keys + fixture_keys)
+        command.extend(f"--env={key}={env[key]}" for key in fixture_keys)
         if offline:
             # Flatpak's own namespace enables loopback. Keep the enclosing
             # namespace, whose only interface is down, through package startup.
             command = network_isolation + command + ["--share=network"]
         return command + [
             "--command=sh", args.flatpak_ref, "-eu", "-c", network_check, "sh",
-            parent_network if offline else "", "/app/bin/karin", *arguments,
+            parent_network if offline else "", str(out), "/app/bin/karin", *arguments,
         ]
     if offline:
         return network_isolation + [
-            "sh", "-eu", "-c", network_check, "sh", parent_network, str(binary), *arguments,
+            "sh", "-eu", "-c", network_check, "sh", parent_network, "", str(binary), *arguments,
         ]
     return [str(binary), *arguments]
 
@@ -866,6 +876,13 @@ def offline_cache_acceptance():
     capture("offline-cache-playing")
     key("ctrl+q")
     assert app.wait(timeout=12) == 0, "offline process did not close normally"
+    for logfile in ("fixture-online.log", "fixture-offline.log"):
+        for line in (out / logfile).read_text(errors="replace").splitlines():
+            if "Gdk-WARNING" in line and "gdk_frame_timings_submitted() called on submitted frame" in line:
+                continue  # Xvfb can submit the same software-rendered frame twice.
+            if args.flatpak_ref and "Gtk-WARNING" in line and "Unable to retrieve the Flatpak portal version" in line:
+                continue  # The private test bus does not activate desktop portals.
+            assert "-WARNING" not in line and "-CRITICAL" not in line, (logfile, line)
     result = dict(
         result="PASS", fixture="offline-cache-acceptance", real_account=False,
         package="flatpak" if args.flatpak_ref else "native",
