@@ -323,8 +323,9 @@ translated allocation even when playback is paused. Section and playback state
 update immediately. Reduced Motion and High Contrast skip the slide
 ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 The cover always sits above the transport. Automatic layout can show
-a detail panel next to the player in a wide window. The player's position
-changes smoothly with the slide into or out of the wider Lyrics section.
+a detail panel next to the player in a wide window. The player eases between
+centered and split widths as details slide in or out, and shifts with transitions
+into and out of the wider Lyrics section.
 Single-section layout gives each view the full space. The former horizontal
 setting loads as single-section layout.
 Now Playing, Mini and the footer share the player's transport, queue order,

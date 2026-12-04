@@ -3168,6 +3168,7 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
                 detail_offset(&detail_live, &details),
                 x_position(old_body.upcast_ref(), &body),
                 x_position(old_details.upcast_ref(), &details),
+                x_position(&detail_live, &body),
             ]);
             glib::ControlFlow::Continue
         }
@@ -3376,7 +3377,16 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         }
     };
     motion.borrow_mut().clear();
-    click("music-now-playing-info");
+    let player_geometry = split_player_geometry().unwrap();
+    let (opening, open_info_geometry) = record_switch("music-now-playing-info");
+    assert!(open_info_geometry[0] < player_geometry[0]);
+    assert_player_shift(
+        "Player → Info",
+        player_geometry,
+        open_info_geometry,
+        &opening,
+        animated,
+    );
     pump(|| {
         this.effective_panel_mode() == PanelMode::TrackInfo && this.track_pane.widget.is_mapped()
     });
@@ -3389,8 +3399,9 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     assert!(cover.is_mapped());
     finish_section_motion();
     assert_eq!(body_departures.get(), 0);
+    let panel_x = x_position(&detail_live, &body_surface).unwrap();
     assert_eq!(
-        saw(1, false, 4.0),
+        saw(4, false, panel_x + 4.0),
         animated,
         "wide details must enter from the right"
     );
@@ -3432,7 +3443,26 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     let paused = this.music_snapshot().unwrap();
     assert_eq!(paused.state, PlaybackState::Paused);
     let info_geometry = split_player_geometry().unwrap();
+    assert_eq!(info_geometry, open_info_geometry);
     settings.set_gtk_enable_animations(false);
+    let (reduced, player_again) = record_switch("music-now-playing-player");
+    assert_eq!(player_again, player_geometry);
+    assert_player_shift(
+        "Info → Player, reduced motion",
+        info_geometry,
+        player_geometry,
+        &reduced,
+        false,
+    );
+    let (reduced, info_again) = record_switch("music-now-playing-info");
+    assert_eq!(info_again, info_geometry);
+    assert_player_shift(
+        "Player → Info, reduced motion",
+        player_geometry,
+        info_geometry,
+        &reduced,
+        false,
+    );
     let (reduced, lyrics_geometry) = record_switch("music-now-playing-lyrics");
     assert!(lyrics_geometry[0] < info_geometry[0]);
     assert_player_shift(
@@ -3523,9 +3553,6 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         animated,
     );
     pump(|| this.widgets.queue_rows.is_mapped());
-    let snapshot = this.music_snapshot().unwrap();
-    assert_eq!(snapshot.state, PlaybackState::Paused);
-    assert_eq!(snapshot.position, paused.position);
     assert_eq!(this.track_pane.selected().unwrap().id, liked.items[0].id);
     assert_eq!(
         this.model.borrow().queue.current_occurrence_id().cloned(),
@@ -3536,11 +3563,21 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         fixture.media_requests.load(Ordering::Acquire),
         media_requests
     );
-    finish_section_motion();
     let panel_x = detail_live.compute_bounds(&body_surface).unwrap().x();
     motion.borrow_mut().clear();
-    click("music-now-playing-player");
-    finish_section_motion();
+    let (closing, player_end) = record_switch("music-now-playing-player");
+    assert_eq!(player_end, player_geometry);
+    assert_player_shift(
+        "Queue → Player",
+        queue_geometry,
+        player_geometry,
+        &closing,
+        animated,
+    );
+    assert!(!detail_live.is_mapped());
+    let snapshot = this.music_snapshot().unwrap();
+    assert_eq!(snapshot.state, PlaybackState::Paused);
+    assert_eq!(snapshot.position, paused.position);
     assert_eq!(
         saw(2, false, panel_x + 4.0),
         animated,
@@ -4090,11 +4127,11 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         let rightmost = Rc::new(Cell::new(f32::NEG_INFINITY));
         let observe = frame_clock.connect_after_paint({
             let panel = panel.clone();
-            let detail_surface = detail_surface.clone();
+            let backdrop = backdrop.clone();
             let rightmost = Rc::clone(&rightmost);
             move |_| {
                 if panel.is_mapped()
-                    && let Some(bounds) = panel.compute_bounds(&detail_surface)
+                    && let Some(bounds) = panel.compute_bounds(&backdrop)
                 {
                     rightmost.set(rightmost.get().max(bounds.x()));
                 }
@@ -4111,7 +4148,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         settle();
         settle();
         frame_clock.disconnect(observe);
-        let settled = panel.compute_bounds(&detail_surface).unwrap();
+        let settled = panel.compute_bounds(&backdrop).unwrap();
         assert!(
             rightmost.get() > settled.x() + 4.0,
             "{window_mode}: no opening slide was painted"
@@ -4460,8 +4497,11 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         pump(|| {
             panel.is_mapped()
                 && cover.is_mapped()
-                // The live blur follows the slide and may change its node until
-                // the pane reaches the 12px CSS inset in its motion surface.
+                // The live blur follows both the panel slot and its contents.
+                // Wait for the slot's final trailing edge and the CSS inset.
+                && panel_slot.compute_bounds(&split_body).is_some_and(|bounds| {
+                    (bounds.x() + bounds.width() - split_body.width() as f32).abs() <= f32::EPSILON
+                })
                 && panel
                     .compute_bounds(&detail_surface)
                     .is_some_and(|bounds| (bounds.x() - 12.0).abs() <= f32::EPSILON)

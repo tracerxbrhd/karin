@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
 
 use super::super::background::Backdrop;
-use super::split::SplitLayout;
+use super::split::{Frame, SplitLayout};
 
 const DURATION_MS: u32 = 240;
 
@@ -27,7 +27,7 @@ struct Inner {
     previous: gtk::Picture,
     layers: Layers,
     animation: RefCell<Option<adw::TimedAnimation>>,
-    split: RefCell<Option<(SplitLayout, i32)>>,
+    split: RefCell<Option<(SplitLayout, Frame)>>,
     start_frame: Cell<Option<i64>>,
 }
 
@@ -194,7 +194,7 @@ impl SectionMotion {
         enter: f32,
         previous: Option<Departure>,
         leave: f32,
-        split: Option<(SplitLayout, i32)>,
+        split: Option<(SplitLayout, Frame)>,
     ) {
         let state = &self.0;
         state.start_frame.set(
@@ -252,11 +252,8 @@ impl SectionMotion {
 
 impl Inner {
     fn set_split_progress(&self, progress: f32) {
-        if let Some((layout, width)) = self.split.borrow().as_ref() {
-            layout.set_frame(Some(super::split::Frame {
-                from: *width,
-                progress,
-            }));
+        if let Some((layout, frame)) = self.split.borrow().as_ref() {
+            layout.set_frame(Some(Frame { progress, ..*frame }));
         }
     }
 

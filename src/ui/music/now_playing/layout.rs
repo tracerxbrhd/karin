@@ -124,22 +124,28 @@ impl Layout {
         let compact = self.is_compact();
         let split = (animated
             && !compact
-            && previous != Section::Player
-            && section != Section::Player
             && previous != section
-            && (previous == Section::Lyrics
-                || section == Section::Lyrics
+            && (matches!(previous, Section::Player | Section::Lyrics)
+                || matches!(section, Section::Player | Section::Lyrics)
                 || self.split.is_moving())
             && self.player.is_mapped())
-        .then(|| (self.split.clone(), self.player.width()));
+        .then(|| {
+            let frame = split::Frame {
+                from: self.player.width(),
+                progress: 0.0,
+                opening: previous == Section::Player,
+            };
+            (self.split.clone(), frame)
+        });
         let (surface, departing, enter, leave) = if compact {
             (body, Some(body), direction, -direction)
         } else if section == Section::Player {
-            // The real details hide immediately. Only their clipped picture
-            // exits while the actual player is already back at full width.
+            // The real details hide immediately. Their clipped picture exits
+            // as the live player grows into the vacated space.
             (body, Some(pane), 0.0, edge)
         } else if previous == Section::Player {
-            (pane, None, edge, 0.0)
+            // SplitLayout moves the whole panel with the shrinking player.
+            (pane, None, 0.0, 0.0)
         } else {
             (pane, Some(pane), direction, -direction)
         };
@@ -151,7 +157,7 @@ impl Layout {
         self.cancel_section_motion();
         self.set_section(section);
         update_content();
-        if animated && (before.is_some() || enter != 0.0) {
+        if animated && (before.is_some() || enter != 0.0 || split.is_some()) {
             surface.play(enter, before, leave, split);
         }
     }

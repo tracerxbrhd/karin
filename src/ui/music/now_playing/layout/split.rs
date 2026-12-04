@@ -11,6 +11,14 @@ use super::super::background::Backdrop;
 pub(super) struct Frame {
     pub(super) from: i32,
     pub(super) progress: f32,
+    pub(super) opening: bool,
+}
+
+impl Frame {
+    fn width(self, minimum: i32, available: i32, target: i32) -> i32 {
+        let from = self.from.clamp(minimum.min(available), available);
+        from + (self.progress * (target - from) as f32).round() as i32
+    }
 }
 
 mod imp {
@@ -52,12 +60,28 @@ mod imp {
             };
             let previous_width = player.width();
             let animated = self.frame.get().and_then(|frame| {
-                let panel = player.next_sibling()?;
-                if !player.should_layout() || !panel.should_layout() {
+                if !player.should_layout() {
                     return None;
                 }
-
+                let rtl = widget.direction() == gtk::TextDirection::Rtl;
+                let allocate = |child: &gtk::Widget, origin, child_width| {
+                    let x = if rtl {
+                        width - origin - child_width
+                    } else {
+                        origin
+                    };
+                    let offset = (x != 0).then(|| {
+                        gsk::Transform::new().translate(&graphene::Point::new(x as f32, 0.0))
+                    });
+                    child.allocate(child_width, height, baseline, offset);
+                };
                 let axis = gtk::Orientation::Horizontal;
+                let Some(panel) = player.next_sibling().filter(|panel| panel.should_layout())
+                else {
+                    let minimum = player.measure(axis, height).0;
+                    allocate(&player, 0, frame.width(minimum, width, width));
+                    return Some(());
+                };
                 let [player_size, panel_size] = [&player, &panel].map(|child| {
                     let (minimum, natural, ..) = child.measure(axis, height);
                     gtk::ffi::GtkRequestedSize {
@@ -84,27 +108,27 @@ mod imp {
                     remaining
                 };
                 let target = requests[0].minimum_size + player_extra;
-                let from = frame.from.clamp(
-                    player_size.minimum_size,
-                    width - spacing - panel_size.minimum_size,
-                );
-                let player_width = from + (frame.progress * (target - from) as f32).round() as i32;
-                let panel_width = width - spacing - player_width;
-                let panel_x = player_width + spacing;
-                let rtl = widget.direction() == gtk::TextDirection::Rtl;
-                let allocate = |child: &gtk::Widget, origin, child_width| {
-                    let x = if rtl {
-                        width - origin - child_width
-                    } else {
-                        origin
-                    };
-                    let offset = (x != 0).then(|| {
-                        gsk::Transform::new().translate(&graphene::Point::new(x as f32, 0.0))
-                    });
-                    child.allocate(child_width, height, baseline, offset);
+                let player_width = frame.width(player_size.minimum_size, width, target);
+                let (panel_origin, panel_width) = if frame.opening {
+                    // Enter at the outside window edge even when a wide window
+                    // leaves room outside the clamped body. Keep the new pane
+                    // at its readable final width throughout the slide.
+                    let room = trailing_room(widget, rtl);
+                    let remaining =
+                        (player_width - target).max(0) as f32 / (width - target).max(1) as f32;
+                    let inset = (room * remaining).round() as i32;
+                    (player_width + spacing + inset, width - spacing - target)
+                } else {
+                    // A rapid change from an opening pane can briefly leave
+                    // less room than the new pane requires. Clip its overflow
+                    // at the window edge while the current player width eases.
+                    (
+                        player_width + spacing,
+                        (width - spacing - player_width).max(panel_size.minimum_size),
+                    )
                 };
                 allocate(&player, 0, player_width);
-                allocate(&panel, panel_x, panel_width);
+                allocate(&panel, panel_origin, panel_width);
                 Some(())
             });
             if animated.is_none() {
@@ -117,6 +141,19 @@ mod imp {
             }
         }
     }
+}
+
+fn trailing_room(body: &gtk::Widget, rtl: bool) -> f32 {
+    let Some(parent) = body.parent() else {
+        return 0.0;
+    };
+    body.compute_bounds(&parent).map_or(0.0, |bounds| {
+        if rtl {
+            bounds.x().max(0.0)
+        } else {
+            (parent.width() as f32 - bounds.x() - bounds.width()).max(0.0)
+        }
+    })
 }
 
 glib::wrapper! {
