@@ -51,6 +51,8 @@ parser.add_argument(
 args = parser.parse_args()
 if args.offline_cache_acceptance and args.welcome_only:
     parser.error("Select one fixture mode")
+if args.offline_cache_acceptance and args.separate_accessibility_bus:
+    parser.error("Offline cache acceptance starts its own accessibility registry")
 if args.flatpak_ref and (not args.offline_cache_acceptance or not os.environ.get("FLATPAK_USER_DIR")):
     parser.error("Flatpak acceptance requires --offline-cache-acceptance and an isolated FLATPAK_USER_DIR")
 if args.offline_cache_acceptance and not os.environ.get("KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS"):
@@ -120,10 +122,12 @@ if args.flatpak_ref:
     installation = Path(os.environ["FLATPAK_USER_DIR"]).resolve(strict=True)
     assert deployed.is_relative_to(installation), "Flatpak is outside the isolated installation"
     installed_elf = deployed / "files" / "bin" / "karin"
-    assert hashlib.file_digest(installed_elf.open("rb"), "sha256").hexdigest() == hashlib.file_digest(
-        binary.open("rb"), "sha256"
-    ).hexdigest(), "the supplied ELF must match the installed Flatpak"
+    with installed_elf.open("rb") as deployed_file, binary.open("rb") as supplied_file:
+        assert hashlib.file_digest(deployed_file, "sha256").digest() == hashlib.file_digest(
+            supplied_file, "sha256"
+        ).digest(), "the supplied ELF must match the installed Flatpak"
 parent_network = os.readlink("/proc/self/ns/net") if args.offline_cache_acceptance else None
+network_isolation = ["unshare", "--user", "--map-current-user", "--net", "--"]
 network_check = r'''
 parent_network=$1
 shift
@@ -158,14 +162,15 @@ def launch_command(arguments, *, offline=False):
         ]
         command.extend(f"--env={key}={env[key]}" for key in profile_keys + fixture_keys)
         if offline:
-            command.append("--unshare=network")
+            # Flatpak's own namespace enables loopback. Keep the enclosing
+            # namespace, whose only interface is down, through package startup.
+            command = network_isolation + command + ["--share=network"]
         return command + [
             "--command=sh", args.flatpak_ref, "-eu", "-c", network_check, "sh",
             parent_network if offline else "", "/app/bin/karin", *arguments,
         ]
     if offline:
-        return [
-            "unshare", "--user", "--map-current-user", "--net", "--",
+        return network_isolation + [
             "sh", "-eu", "-c", network_check, "sh", parent_network, str(binary), *arguments,
         ]
     return [str(binary), *arguments]
