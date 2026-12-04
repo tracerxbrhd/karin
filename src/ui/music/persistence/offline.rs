@@ -4,6 +4,8 @@
 use super::*;
 use crate::{credentials::SavedAccount, session_lifecycle::PersistenceState};
 
+const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6);
+
 fn disconnected(monitor: &gio::NetworkMonitor) -> bool {
     !monitor.is_network_available()
         || matches!(
@@ -83,6 +85,37 @@ impl Controller {
         if self.offline_login_available() {
             self.open_login();
         } else {
+            self.retry_offline_session();
+        }
+    }
+
+    pub(in crate::ui::music) fn start_offline_reconnect(self: &Rc<Self>) {
+        if self.persistence.borrow().reconnect_timer.is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local(RECONNECT_INTERVAL, move || {
+            let Some(this) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !this.offline_session() {
+                this.persistence.borrow_mut().reconnect_timer.take();
+                return glib::ControlFlow::Break;
+            }
+            this.poll_offline_reconnect();
+            glib::ControlFlow::Continue
+        });
+        self.persistence.borrow_mut().reconnect_timer = Some(timer);
+    }
+
+    pub(in crate::ui::music) fn stop_offline_reconnect(&self) {
+        if let Some(timer) = self.persistence.borrow_mut().reconnect_timer.take() {
+            timer.remove();
+        }
+    }
+
+    fn poll_offline_reconnect(self: &Rc<Self>) {
+        if !self.network_disconnected() {
             self.retry_offline_session();
         }
     }

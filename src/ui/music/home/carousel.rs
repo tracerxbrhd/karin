@@ -984,7 +984,7 @@ impl Controller {
         }
         let (generation, token) = {
             let model = self.model.borrow();
-            if !model.account_valid || model.closed {
+            if !model.account_valid || model.offline || model.closed {
                 return;
             }
             let Some(token) = model.token.clone() else {

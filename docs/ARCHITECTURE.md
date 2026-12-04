@@ -80,8 +80,11 @@ Navigation and membership reads have independent ownership. Ordinary views
 stop at 2,000 positions or 100 pages. Opening Liked Tracks displays the first
 page and continues through the collection index in batches of up to 50 tracks.
 A search in an eligible playlist can use the same 20,000-position and 4 MiB
-index. The UI mounts a bounded row window and sorts and filters the available
-index. A new batch updates the model and mounts its rows together. A short,
+index. The UI mounts an overlapping bounded row window and sorts and filters
+the available index. An anchor row keeps its screen position as scrolling
+moves the mounted window. Downloads append from the verified local snapshot,
+keeping existing rows and their cache indicators mounted. A new batch updates
+the model and mounts its rows together. A short,
 capped opacity stagger applies to newly visible rows without changing their
 allocation, focus or interaction. Reduced Motion and High Contrast skip it
 ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
@@ -162,10 +165,13 @@ data. Unlimited retains disk headroom and bounds on work. Clear, Disable,
 logout and account changes fence pending admission. Automatic audio writes
 default to Favorites and playlists in My Collection. Wave, search, other
 catalog sources, and manually selected tracks each have an opt-in preference.
-The Save to cache action on an owned playlist uses a bounded catalog snapshot,
-the selected quality and the same MP3 admission and quota. It reports the
-records still present after the operation. Storage errors leave admitted
-online playback usable.
+The Download all action in Favorites and in owned or liked playlists uses the
+bounded catalog snapshot rather than the visible page (PR #63). It uses the
+selected quality, shared quota and the same MP3 storage admission. The job
+confirms membership of a foreign liked playlist again before requesting
+audio. Completion reports the distinct records still in the cache and which
+of those qualify for offline playback. Storage errors leave admitted online
+playback usable.
 
 A track has three separate cache states. **Presence** describes complete,
 integrity-checked local bytes. **Online reuse** compares the current Music
@@ -198,9 +204,11 @@ A completed audio record can include bounded normalized Track metadata in an
 optional header attribute, published atomically with the media and counted by
 the same budget. Downloads in My Collection lists verified records for the
 bound account and can recover names from saved collection pages when the audio
-record has no description. My Dislikes
-reads the account-bound reaction library through the existing membership and
-track metadata requests.
+record has no description. Filters on that view project the same verified
+account-scoped snapshot by offline eligibility. My Dislikes reads track
+membership and metadata through the existing reaction library. Its Artists
+tab reads the provider's bounded artist array for the validated account on
+demand. Both lists keep their search local to the data already received.
 
 A remembered credential in protected storage carries the account scope and
 display name established during successful online account validation. A cold
@@ -213,6 +221,12 @@ selection stays paused. A lapsed online token can
 still carry the previously verified local identity. Reconnect revalidates
 the account before enabling online actions and preserves current local
 playback. An explicit account denial or logout retires the saved session.
+Primary navigation stays available offline. Routes that need live catalog
+access use an offline status page while My Collection exposes the saved
+library. A six-second timer checks connectivity during offline sessions,
+in addition to system network-change notifications. Only one account check
+can run at a time. On reconnection the selected route returns to its normal
+view, while a lapsed credential offers sign-in and keeps the local library.
 See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 

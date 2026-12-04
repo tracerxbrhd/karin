@@ -444,6 +444,7 @@ pub(super) struct TrackFeed {
     play_button: RefCell<glib::WeakRef<gtk::Button>>,
     pub filter_ui: Option<collection_filter::FilterBar>,
     pub hero: RefCell<Option<collection_hero::LikedCollectionHero>>,
+    reaction_count: glib::WeakRef<gtk::ToggleButton>,
     auto_index: Cell<bool>,
     adjustment_guard: Cell<bool>,
     window_turning: Cell<bool>,
@@ -524,12 +525,13 @@ impl MusicPane {
                 && let (Some(this), Some(scroll)) = (weak_intent.upgrade(), weak_scroll.upgrade())
             {
                 let adjustment = scroll.vadjustment();
-                if this.turn_liked_window(&adjustment, dy > 0.0, false) {
+                if this.turn_collection_window(&adjustment, dy > 0.0, false) {
                     return glib::Propagation::Stop;
                 }
                 if dy > 0.0
                     && adjustment.value() + adjustment.page_size() + 320.0 >= adjustment.upper()
                 {
+                    this.extend_downloads();
                     this.load_visible_feed(true);
                 }
             }
@@ -537,6 +539,7 @@ impl MusicPane {
         });
         scroll.add_controller(scroll_input);
         let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak_keys = Rc::downgrade(&self.controller);
         let weak_scroll = scroll.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -544,13 +547,23 @@ impl MusicPane {
             if (forward || matches!(key, gtk::gdk::Key::Page_Up | gtk::gdk::Key::Home))
                 && let (Some(this), Some(scroll)) = (weak_keys.upgrade(), weak_scroll.upgrade())
             {
+                let to_boundary = matches!(key, gtk::gdk::Key::Home | gtk::gdk::Key::End);
+                if to_boundary
+                    && scroll
+                        .root()
+                        .and_then(|root| root.focus())
+                        .is_some_and(|widget| widget.is::<gtk::Editable>())
+                {
+                    return glib::Propagation::Proceed;
+                }
                 let adjustment = scroll.vadjustment();
-                if this.turn_liked_window(&adjustment, forward, true) {
+                if this.turn_collection_window(&adjustment, forward, to_boundary) {
                     return glib::Propagation::Stop;
                 }
                 if forward
                     && adjustment.value() + adjustment.page_size() + 320.0 >= adjustment.upper()
                 {
+                    this.extend_downloads();
                     this.load_visible_feed(true);
                 }
             }
@@ -561,15 +574,26 @@ impl MusicPane {
             .vadjustment()
             .connect_value_changed(move |adjustment| {
                 let old = previous.replace(adjustment.value());
-                // Only forward scrolling drives requests. Appending/remeasuring the
-                // viewport does not recursively drain a remote collection.
-                if adjustment.value() <= old + 0.5
-                    || adjustment.value() + adjustment.page_size() + 320.0 < adjustment.upper()
-                {
-                    return;
-                }
-                if let Some(this) = weak.upgrade() {
-                    this.load_visible_feed(false);
+                // A dragged scrollbar reaches the same boundaries as wheel/key
+                // input. Only forward scrolling can fetch another remote page.
+                let delta = adjustment.value() - old;
+                let reaches_end = delta > 0.5
+                    && adjustment.value() + adjustment.page_size() + 320.0 >= adjustment.upper();
+                let reaches_start = delta < -0.5 && adjustment.value() <= adjustment.lower() + 1.0;
+                if reaches_end || reaches_start {
+                    let adjustment = adjustment.clone();
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(this) = weak.upgrade()
+                            && !this.turn_collection_window(&adjustment, delta > 0.0, false)
+                            && delta > 0.0
+                            && adjustment.value() + adjustment.page_size() + 320.0
+                                >= adjustment.upper()
+                        {
+                            this.extend_downloads();
+                            this.load_visible_feed(false);
+                        }
+                    });
                 }
             });
     }
@@ -610,9 +634,10 @@ impl Controller {
             prefill_remaining: Cell::new(2),
             restart_required: Cell::new(false),
             play_button: RefCell::new(glib::WeakRef::new()),
-            filter_ui: (!matches!(source, FeedSource::Search(_) | FeedSource::Disliked))
+            filter_ui: (!matches!(source, FeedSource::Search(_)))
                 .then(collection_filter::FilterBar::new),
             hero: RefCell::new(None),
+            reaction_count: glib::WeakRef::new(),
             auto_index: Cell::new(false),
             adjustment_guard: Cell::new(false),
             window_turning: Cell::new(false),
@@ -872,31 +897,6 @@ impl Controller {
                 }
             }
         });
-        for (button, forward) in [(&bar.previous, false), (&bar.next, true)] {
-            let weak = Rc::downgrade(self);
-            let weak_feed = Rc::downgrade(feed);
-            button.connect_clicked(move |_| {
-                if let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade())
-                    && this.feed_is_current(&feed)
-                {
-                    let count = feed.data.borrow().filter.visible().len();
-                    let window = feed.result_window();
-                    let next = if forward {
-                        (feed.window_start.get() + window)
-                            .min(count.saturating_sub(1) / window * window)
-                    } else {
-                        feed.window_start.get().saturating_sub(window)
-                    };
-                    feed.window_start.set(next);
-                    this.render_collection_window(&feed);
-                    this.render_feed_status(&feed);
-                    this.sync_catalog_rows();
-                    if let Some(scroll) = this.content_scroll.borrow().upgrade() {
-                        scroll.vadjustment().set_value(0.0);
-                    }
-                }
-            });
-        }
     }
     fn update_filter_bar(&self, feed: &Feed) {
         let Some(bar) = &feed.filter_ui else {
@@ -945,7 +945,6 @@ impl Controller {
             None
         };
         bar.set_status(&message, active && data.loading, action);
-        index::update_window_buttons(feed, bar, count);
     }
     pub(super) fn install_liked_hero(self: &Rc<Self>, feed: &Feed) {
         clear_box(&self.widgets.library_hero);
@@ -977,8 +976,14 @@ impl Controller {
                 this.start_wave_from(crate::music::wave::WaveSource::LikedCollection);
             }
         });
-        let hero =
-            collection_hero::LikedCollectionHero::new(&play, &wave, &self.widgets.library_refresh);
+        let (download, download_status) = self.collection_cache_controls(CollectionSource::Liked);
+        let hero = collection_hero::LikedCollectionHero::new(
+            &play,
+            &wave,
+            &download,
+            &self.widgets.library_refresh,
+            &download_status,
+        );
         {
             let data = feed.data.borrow();
             hero.update(data.remaining_items(), data.remaining_tracks(), false);
@@ -1195,6 +1200,11 @@ impl Controller {
         });
     }
 
+    pub(super) fn set_disliked_track_count(self: &Rc<Self>, feed: &Feed, tab: &gtk::ToggleButton) {
+        feed.reaction_count.set(Some(tab));
+        self.render_feed_status(feed);
+    }
+
     pub(super) fn feed_play_button(self: &Rc<Self>, feed: &Feed) -> gtk::Button {
         let button = gtk::Button::with_label("Слушать");
         button.add_css_class("suggested-action");
@@ -1304,6 +1314,19 @@ impl Controller {
         }
         feed.status.set_widget_name("music-feed-status");
         let data = feed.data.borrow();
+        if let Some(tab) = feed.reaction_count.upgrade() {
+            let count = data.items.len();
+            let label = if data.has_more || data.incomplete || data.error.is_some() {
+                if count == 0 {
+                    "Треки".to_owned()
+                } else {
+                    format!("Треки · {count}+")
+                }
+            } else {
+                format!("Треки · {count}")
+            };
+            tab.set_label(&label);
+        }
         self.update_feed_play_button(feed, &data);
         if data.indexed {
             if !data.filter.active() {

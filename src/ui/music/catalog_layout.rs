@@ -148,7 +148,7 @@ fn compact_label(value: &str, class: &str) -> gtk::Label {
     label
 }
 
-fn song_list(list: &gtk::ListBox) {
+pub(super) fn song_list(list: &gtk::ListBox) {
     list.remove_css_class("boxed-list");
     list.add_css_class("music-track-list");
 }
@@ -752,6 +752,18 @@ impl Controller {
         marker: Option<CatalogMarker>,
         removal: Option<playlist_management::RowRemoval>,
     ) -> gtk::ListBoxRow {
+        self.track_row_with_presence(list, track, context, marker, removal, false)
+    }
+
+    pub(super) fn track_row_with_presence(
+        self: &Rc<Self>,
+        list: &gtk::ListBox,
+        track: Track,
+        context: Rc<dyn Fn() -> Option<PlaybackContext>>,
+        marker: Option<CatalogMarker>,
+        removal: Option<playlist_management::RowRemoval>,
+        stored: bool,
+    ) -> gtk::ListBoxRow {
         song_list(list);
         let subtitle = track.artists.join(", ");
         let (row, body) = catalog_item(&track.title, &subtitle);
@@ -790,6 +802,9 @@ impl Controller {
         cache_column.append(&cache);
         body.append(&cache_column);
         self.register_cache_indicator(&track.id, &cache);
+        if stored {
+            cache_presence::present(&cache, crate::audio_cache::Presence::Stored);
+        }
         let duration = track
             .duration_ms
             .map_or_else(|| "—".into(), format_duration);
@@ -930,7 +945,7 @@ impl Controller {
             "queue" => "Назад к очереди",
             "home" => "На главную",
             "collection" => "Назад в мою коллекцию",
-            "playlists" => "Назад к плейлистам",
+            "playlists" | "offline-playlists" => "Назад к плейлистам",
             "discovery" => "Назад к разделу «Что послушать»",
             _ => "Назад в библиотеку",
         };
@@ -993,6 +1008,11 @@ impl Controller {
             }
             "playlists" => {
                 self.widgets.nav_playlists.grab_focus();
+            }
+            "offline-playlists" => {
+                if !self.restore_saved_collection_focus() {
+                    self.widgets.nav_playlists.grab_focus();
+                }
             }
             "discovery" => {
                 let restored = self
@@ -1353,7 +1373,7 @@ impl Controller {
             &rows,
             &status,
         );
-        self.detail_primary(Some(self.feed_play_button(&feed)));
+        self.playlist_header_actions(self.feed_play_button(&feed), &playlist_for_management.id);
         self.append_playlist_management_action(&playlist_for_management);
         self.append_detail_wave(
             WaveSource::from_playlist(&playlist_for_management.id),

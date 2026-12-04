@@ -25,14 +25,6 @@ pub(super) fn has_dates(feed: &Feed) -> bool {
             .is_some_and(CollectionSnapshot::has_added_dates)
 }
 
-pub(super) fn update_window_buttons(feed: &Feed, bar: &collection_filter::FilterBar, count: usize) {
-    let windowed = feed.windowed.get();
-    bar.previous
-        .set_visible(windowed && feed.window_start.get() > 0);
-    bar.next
-        .set_visible(windowed && feed.window_start.get() + feed.result_window() < count);
-}
-
 enum IndexReply {
     Manifest(CollectionSnapshot),
     Batch(IndexedBatch),
@@ -52,10 +44,7 @@ impl Controller {
         let data = feed.data.borrow();
         let count = data.filter.visible().len();
         let window = feed.result_window();
-        let start = feed
-            .window_start
-            .get()
-            .min(count.saturating_sub(1) / window * window);
+        let start = feed.window_start.get().min(count.saturating_sub(window));
         feed.window_start.set(start);
         let positions = data
             .filter
@@ -70,18 +59,50 @@ impl Controller {
         if *rendered == positions && (!positions.is_empty() || feed.rows.first_child().is_none()) {
             return;
         }
-        // Retain the mounted prefix as tracks arrive; do not replace a row
-        // the listener might be focusing just because a batch appended below.
-        let reuse = !rendered.is_empty() && positions.starts_with(&rendered);
-        let kept = if reuse { rendered.len() } else { 0 };
-        drop(rendered);
-        if !reuse {
+        // Keep shared occurrences mounted when their relative ordering has
+        // not changed. Scrolling across a bounded window preserves actions,
+        // cover textures, and measured cache icons on overlapping rows.
+        let wanted = positions
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let kept = rendered
+            .iter()
+            .copied()
+            .filter(|index| wanted.contains(index))
+            .collect::<Vec<_>>();
+        let existing = kept
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        let same_order = positions
+            .iter()
+            .copied()
+            .filter(|index| existing.contains(index))
+            .eq(kept);
+        if same_order && !existing.is_empty() {
+            let mut rows =
+                std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling);
+            for (row, index) in rows.by_ref().zip(rendered.iter()) {
+                if !wanted.contains(index) {
+                    feed.rows.remove(&row);
+                }
+            }
+        } else {
             feed.arrival.cancel();
             clear_list(&feed.rows);
         }
+        drop(rendered);
         let mut arrived = Vec::new();
-        for &index in &positions[kept..] {
+        for (physical, &index) in positions.iter().enumerate() {
+            if same_order && existing.contains(&index) {
+                continue;
+            }
             let row = self.append_feed_row(feed, index);
+            if row.index() != physical as i32 {
+                feed.rows.remove(&row);
+                feed.rows.insert(&row, physical as i32);
+            }
             if arrived.len() < ROW_ARRIVAL_LIMIT && admitted.contains(&index) {
                 arrived.push(row);
             }
@@ -245,29 +266,36 @@ impl Controller {
         }
     }
 
-    pub(super) fn turn_liked_window(
+    pub(super) fn turn_collection_window(
         self: &Rc<Self>,
         adjustment: &gtk::Adjustment,
         forward: bool,
-        keyboard: bool,
+        to_boundary: bool,
     ) -> bool {
         let edge = if forward {
             adjustment.value() + adjustment.page_size() + 1.0 >= adjustment.upper()
         } else {
             adjustment.value() <= adjustment.lower() + 1.0
         };
-        if !edge || adjustment.page_size() <= 0.0 {
+        if (!edge && !to_boundary) || adjustment.page_size() <= 0.0 {
             return false;
         }
+        let Some(scroll) = self.content_scroll.borrow().upgrade() else {
+            return false;
+        };
+        let visible = self.widgets.stack.visible_child();
         let feed = self
             .track_feeds
             .borrow()
             .iter()
             .find(|feed| {
-                feed.auto_index.get()
+                feed.windowed.get()
                     && feed.rows.is_mapped()
                     && !feed.adjustment_guard.get()
                     && !feed.window_turning.get()
+                    && visible
+                        .as_ref()
+                        .is_some_and(|page| feed.rows.is_ancestor(page))
             })
             .cloned();
         let Some(feed) = feed.filter(|feed| self.feed_is_current(feed)) else {
@@ -275,27 +303,40 @@ impl Controller {
         };
         let start = feed.window_start.get();
         let window = feed.result_window();
-        let next = if forward {
-            let count = feed.data.borrow().filter.visible().len();
-            if start + window >= count {
-                return false;
-            }
-            start + window
-        } else if start == 0 {
-            return false;
-        } else {
-            start.saturating_sub(window)
+        let step = window / 2;
+        let count = feed.data.borrow().filter.visible().len();
+        let next = match (forward, to_boundary) {
+            (true, true) => count.saturating_sub(window),
+            (true, false) => start.saturating_add(step).min(count.saturating_sub(window)),
+            (false, true) => 0,
+            (false, false) => start.saturating_sub(step),
         };
+        if next == start {
+            return false;
+        }
+        let first = next.saturating_sub(start);
+        let last = (next + window).saturating_sub(start);
+        let anchor = (!to_boundary)
+            .then(|| {
+                std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
+                    .enumerate()
+                    .filter(|(index, _)| (first..last).contains(index))
+                    .find_map(|(_, row)| {
+                        let bounds = row.compute_bounds(&scroll)?;
+                        (bounds.y() + bounds.height() > 0.0 && bounds.y() < scroll.height() as f32)
+                            .then(|| (row.downgrade(), f64::from(bounds.y())))
+                    })
+            })
+            .flatten();
         feed.window_turning.set(true);
         feed.window_start.set(next);
         self.render_collection_window(&feed);
         self.render_feed_status(&feed);
         self.sync_catalog_rows();
-        if forward {
-            adjustment.set_value(adjustment.lower());
-        }
         let weak_feed = Rc::downgrade(&feed);
+        let weak_scroll = scroll.downgrade();
         let adjustment = adjustment.clone();
+        let first_frame = Cell::new(true);
         feed.rows.add_tick_callback(move |rows, _| {
             let Some(feed) = weak_feed.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -304,25 +345,20 @@ impl Controller {
                 feed.window_turning.set(false);
                 return glib::ControlFlow::Break;
             }
-            let row = if forward {
-                rows.first_child()
-            } else {
-                rows.last_child()
-            };
-            let Some(row) = row else {
-                feed.window_turning.set(false);
-                return glib::ControlFlow::Break;
-            };
-            if row.height() <= 0 || adjustment.upper() + 1.0 < f64::from(rows.height()) {
+            if first_frame.replace(false) {
                 return glib::ControlFlow::Continue;
             }
-            if !forward {
+            if let Some((row, before)) = &anchor
+                && let (Some(row), Some(scroll)) = (row.upgrade(), weak_scroll.upgrade())
+                && let Some(bounds) = row.compute_bounds(&scroll)
+            {
+                adjustment.set_value(adjustment.value() + f64::from(bounds.y()) - before);
+            } else if forward == to_boundary {
                 adjustment.set_value(
                     (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()),
                 );
-            }
-            if keyboard {
-                row.grab_focus();
+            } else {
+                adjustment.set_value(adjustment.lower());
             }
             feed.window_turning.set(false);
             glib::ControlFlow::Break
@@ -763,7 +799,6 @@ impl Controller {
     ) {
         let index = feed.index.borrow();
         let count = data.filter.visible().len();
-        update_window_buttons(feed, bar, count);
         if !data.filter.active() {
             let waiting = self.waiting_for_liked_shuffle(feed, data);
             bar.set_status(

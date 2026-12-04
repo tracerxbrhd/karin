@@ -35,6 +35,7 @@ mod navigation;
 mod navigation_tests;
 mod now_playing;
 mod now_playing_host;
+mod offline_page;
 mod open_catalog_link;
 mod persistence;
 mod playback_restore;
@@ -153,6 +154,7 @@ struct Widgets {
     home_wave: home::WaveParts,
     home_library: home::library::Library,
     discovery: Rc<discovery::Discovery>,
+    offline_pages: [offline_page::Page; 4],
     stack: gtk::Stack,
     library_mode: gtk::SingleSelection,
     primary_navigation: gtk::Box,
@@ -516,6 +518,8 @@ impl MusicPane {
         stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
         let discovery = Rc::new(discovery::Discovery::new());
         stack.add_titled(&discovery.widget, Some("discovery"), "Что послушать");
+        let offline_pages =
+            offline_page::Section::ALL.map(|section| offline_page::Page::new(&stack, section));
         stack.set_visible_child_name("home");
 
         let collection_overview = collection_overview::CollectionOverview::new(artwork.clone(), {
@@ -729,6 +733,7 @@ impl MusicPane {
             home_wave,
             home_library,
             discovery,
+            offline_pages,
             stack,
             library_mode,
             primary_navigation: navigation,
@@ -1120,6 +1125,9 @@ impl Controller {
         self.connect_home_player();
         self.connect_home_carousels();
         self.widgets.discovery.bind(self);
+        for page in &self.widgets.offline_pages {
+            page.bind(self);
+        }
         let weak = Rc::downgrade(self);
         self.widgets.status.connect_subtitle_notify(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -1200,18 +1208,7 @@ impl Controller {
                     {
                         this.close_global_search(false);
                     }
-                    this.widgets
-                        .nav_wave
-                        .set_active(route.as_deref() == Some("home"));
-                    this.widgets
-                        .nav_liked
-                        .set_active(matches!(route.as_deref(), Some("collection" | "library")));
-                    this.widgets
-                        .nav_playlists
-                        .set_active(route.as_deref() == Some("playlists"));
-                    this.widgets
-                        .nav_discovery
-                        .set_active(route.as_deref() == Some("discovery"));
+                    this.sync_primary_navigation(route.as_deref());
                     this.model.borrow_mut().view_generation += 1;
                     this.interrupt_feed_reads(Operation::Detail);
                     this.requests.borrow_mut().invalidate(Operation::Detail);
@@ -1363,14 +1360,17 @@ impl Controller {
         self.collection_overview
             .saved
             .set_login_available(offline && self.offline_login_available());
-        self.widgets.nav_wave.set_visible(!offline);
-        self.widgets.nav_playlists.set_visible(!offline);
-        self.widgets.nav_discovery.set_visible(!offline);
-        self.widgets.nav_search.set_visible(!offline);
+        let offline_busy = offline && self.requests.borrow().occupied(Operation::Account);
+        if offline {
+            let login = self.offline_login_available();
+            for page in &self.widgets.offline_pages {
+                page.update(login, offline_busy);
+            }
+        }
         self.widgets.nav_liked.set_sensitive(ready);
         self.widgets.nav_playlists.set_sensitive(ready);
-        self.widgets.nav_discovery.set_sensitive(ready && !offline);
-        self.widgets.nav_search.set_sensitive(ready && !offline);
+        self.widgets.nav_discovery.set_sensitive(ready);
+        self.widgets.nav_search.set_sensitive(ready);
         self.widgets.library_refresh.set_sensitive(ready);
         // Independent lanes accept actions during unrelated work. Repeated
         // requests in one lane retain only the latest pending action.
@@ -1392,11 +1392,7 @@ impl Controller {
                     .lookup_action(name)
                     .and_downcast::<gio::SimpleAction>()
                 {
-                    action.set_enabled(match name {
-                        "music-home" => !offline,
-                        "music-discovery" | "music-search" => ready && !offline,
-                        _ => ready,
-                    });
+                    action.set_enabled(name == "music-home" || ready);
                 }
             }
         }
@@ -1536,6 +1532,7 @@ impl Controller {
                 attempt.cancel();
             }
         }
+        self.stop_offline_reconnect();
         self.clear_track_feeds();
         self.dismiss_login();
         self.clear_workspace();

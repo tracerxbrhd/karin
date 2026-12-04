@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A liked collection's native identity and truthful loaded-source summary.
 //!
-//! The controller supplies the Play, Wave and Refresh buttons and the admitted
-//! source snapshot. This component neither requests music nor owns playback.
+//! The controller supplies the buttons and the admitted source snapshot.
+//! This component neither requests music nor owns playback.
 
 use std::cell::Cell;
 
@@ -22,7 +22,13 @@ pub(super) struct LikedCollectionHero {
 impl LikedCollectionHero {
     /// The caller retains action sensitivity, request epochs and lifecycle.
     /// Supplied buttons must be unparented before insertion into this hero.
-    pub(super) fn new(play: &gtk::Button, wave: &gtk::Button, refresh: &gtk::Button) -> Self {
+    pub(super) fn new(
+        play: &gtk::Button,
+        wave: &gtk::Button,
+        download: &gtk::Button,
+        refresh: &gtk::Button,
+        download_status: &gtk::Label,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         widget.set_widget_name("music-liked-hero");
         widget.add_css_class("music-liked-hero");
@@ -76,11 +82,12 @@ impl LikedCollectionHero {
         play.add_css_class("pill");
         wave.add_css_class("pill");
         refresh.set_widget_name("music-liked-refresh");
-        for button in [play, wave, refresh] {
+        for button in [play, wave, download, refresh] {
             button.set_valign(gtk::Align::Center);
             actions.append(button);
         }
         metadata.append(&actions);
+        metadata.append(download_status);
         widget.append(&metadata);
 
         // Observe the real content width, including an open pinned panel. No
@@ -153,7 +160,7 @@ fn profile_sizes(profile: u8) -> (i32, i32) {
     }
 }
 
-fn collection_facts<'a>(
+pub(super) fn collection_facts<'a>(
     item_count: usize,
     mut items: impl Iterator<Item = &'a Track>,
     complete: bool,

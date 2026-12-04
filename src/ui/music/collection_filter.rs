@@ -4,7 +4,7 @@
 use super::*;
 use std::{cmp::Reverse, collections::BTreeSet};
 
-fn folded(value: &str) -> String {
+pub(super) fn folded(value: &str) -> String {
     // Compatibility decomposition can introduce an ordinary capital letter
     // (for example mathematical 𝐀 → A). Normalize before casefolding so it
     // matches both its styled lowercase and the user's plain-text query.
@@ -194,8 +194,6 @@ pub(super) struct FilterBar {
     status_row: gtk::Box,
     spinner: gtk::Spinner,
     pub index_action: gtk::Button,
-    pub previous: gtk::Button,
-    pub next: gtk::Button,
     pub sort: gtk::MenuButton,
     sort_action: gio::SimpleAction,
     has_date_options: Rc<Cell<bool>>,
@@ -250,18 +248,8 @@ impl FilterBar {
         status_row.append(&status);
         status_row.append(&index_action);
 
-        let window = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let previous = gtk::Button::with_label("Предыдущие результаты");
-        previous.set_widget_name("music-collection-results-previous");
-        previous.set_visible(false);
-        let next = gtk::Button::with_label("Следующие результаты");
-        next.set_widget_name("music-collection-results-next");
-        next.set_visible(false);
-        window.append(&previous);
-        window.append(&next);
         widget.append(&toolbar);
         widget.append(&status_row);
-        widget.append(&window);
         Self {
             widget,
             search,
@@ -269,8 +257,6 @@ impl FilterBar {
             status_row,
             spinner,
             index_action,
-            previous,
-            next,
             sort,
             sort_action,
             has_date_options: Rc::new(Cell::new(false)),

@@ -481,6 +481,11 @@ impl Discovery {
     }
 
     pub(super) fn clear(&self) {
+        self.reset_catalog();
+        self.personal_tab.set_active(true);
+    }
+
+    pub(super) fn reset_catalog(&self) {
         for load in &self.loads {
             load.set(Load::Idle);
         }
@@ -499,7 +504,6 @@ impl Discovery {
         self.chart.clear();
         self.feedback.set_visible(false);
         self.spinner.stop();
-        self.personal_tab.set_active(true);
     }
 
     pub(super) fn update_wave(&self, this: &Controller) {
@@ -545,7 +549,7 @@ impl Discovery {
         }
         let (generation, token) = {
             let model = this.model.borrow();
-            if model.closed || !model.account_valid {
+            if model.closed || model.offline || !model.account_valid {
                 return;
             }
             let Some(token) = model.token.clone() else {
@@ -823,7 +827,10 @@ fn heading(title: &str, class: &str, level: i32) -> gtk::Label {
 
 fn active_account(this: &Controller, generation: Option<u64>) -> bool {
     let model = this.model.borrow();
-    !model.closed && model.account_valid && generation.is_none_or(|value| value == model.generation)
+    !model.closed
+        && !model.offline
+        && model.account_valid
+        && generation.is_none_or(|value| value == model.generation)
 }
 
 fn connect_card(

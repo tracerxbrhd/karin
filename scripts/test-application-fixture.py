@@ -848,7 +848,7 @@ def offline_cache_acceptance():
     assert offline_pid != online_pid, "offline run must start a new process"
     namespace_line = next(line for line in application_log.read_text().splitlines()
                           if line.startswith("Karin offline acceptance: namespace="))
-    widget("Нет подключения. Доступна сохранённая коллекция.")
+    widget("Без сети доступна сохранённая коллекция.")
     wait(lambda: mpris("PlaybackStatus") == "Playing" and
          (mpris("Metadata") or {}).get("xesam:title") == track, "cold last track resumed automatically")
     resumed_position = wait(
@@ -859,6 +859,16 @@ def offline_cache_acceptance():
          "automatically resumed offline position advanced")
     wait(lambda: log_contains("representation-validated"), "cache source confirms restored playback")
     capture("offline-cache-resumed")
+    for tab in ("Главная", "Что послушать", "Плейлисты"):
+        click(widget(tab, "toggle button"))
+        widget("Офлайн-режим")
+    widget("Сохранённые плейлисты", "button")
+    click(widget("Поиск музыки", "button"))
+    widget("Офлайн-режим")
+    assert not find("Поиск музыки", "search box")
+    capture("offline-navigation")
+    click(widget("Моя коллекция", "toggle button"))
+    assert mpris("PlaybackStatus") == "Playing", "offline navigation interrupted local playback"
     playerctl("stop")
     wait(lambda: mpris("PlaybackStatus") == "Stopped", "restored playback stopped before manual test")
     widget("Мне нравится", "button")

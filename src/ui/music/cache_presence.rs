@@ -62,7 +62,7 @@ pub(super) fn indicator(name: &str) -> gtk::Box {
     slot
 }
 
-fn present(slot: &gtk::Box, state: Presence) {
+pub(super) fn present(slot: &gtk::Box, state: Presence) {
     let Some(saving) = slot.first_child().and_downcast::<gtk::Spinner>() else {
         return;
     };

@@ -6,8 +6,8 @@
 //! Radio feedback uses a separate service contract.
 
 use super::{
-    Id, MAX_COLLECTION, MusicError, MusicService, Page, Playlist, PlaylistWire, TrackReference,
-    local_page, playlist_from_wire, validate_id,
+    Artist, ArtistWire, Id, MAX_COLLECTION, MusicError, MusicService, Page, Playlist, PlaylistId,
+    PlaylistWire, TrackReference, artist_from_wire, local_page, playlist_from_wire, validate_id,
 };
 use crate::session::AccessToken;
 use serde::Deserialize;
@@ -86,6 +86,23 @@ impl MusicService {
         let items = self.restore_tracks(token, &selectors)?;
         self.check_search_binding(token, &binding)?;
         Ok(Page { items, has_more })
+    }
+
+    /// The artist endpoint returns its own ordered list of canonical objects,
+    /// with no track library wrapper, revision, or server pagination.
+    pub(crate) fn disliked_artists(&self, token: &AccessToken) -> Result<Vec<Artist>, MusicError> {
+        let binding = self.search_binding(token)?;
+        let artists: Vec<ArtistWire> =
+            self.get(token, &["users", &binding.uid, "dislikes", "artists"], &[])?;
+        if artists.len() > MAX_COLLECTION {
+            return Err(MusicError::ResponseTooLarge);
+        }
+        let artists = artists
+            .into_iter()
+            .map(artist_from_wire)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.check_search_binding(token, &binding)?;
+        Ok(artists)
     }
 
     /// Read both independent account libraries using one validated account epoch.
@@ -234,15 +251,42 @@ impl MusicService {
         token: &AccessToken,
         page: u32,
     ) -> Result<Page<Playlist>, MusicError> {
-        let uid = self.account_id(token)?;
-        let wire: Vec<LikedPlaylistWire> =
-            self.get(token, &["users", &uid, "likes", "playlists"], &[])?;
-        let (wire, has_more) = local_page(wire, page)?;
+        let (wire, has_more) = local_page(self.liked_playlists_wire(token)?, page)?;
         let items = wire
             .into_iter()
             .map(|entry| playlist_from_wire(entry.playlist))
             .collect::<Result<_, _>>()?;
         Ok(Page { items, has_more })
+    }
+
+    /// Confirm membership for an explicit download, independently of the
+    /// rendered page. Membership alone never authorizes audio storage.
+    pub(crate) fn is_playlist_liked(
+        &self,
+        token: &AccessToken,
+        id: &PlaylistId,
+    ) -> Result<bool, MusicError> {
+        validate_id(&id.owner)?;
+        validate_id(&id.kind)?;
+        for entry in self.liked_playlists_wire(token)? {
+            if playlist_from_wire(entry.playlist)?.id == *id {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn liked_playlists_wire(
+        &self,
+        token: &AccessToken,
+    ) -> Result<Vec<LikedPlaylistWire>, MusicError> {
+        let binding = self.search_binding(token)?;
+        let wire: Vec<_> = self.get(token, &["users", &binding.uid, "likes", "playlists"], &[])?;
+        self.check_search_binding(token, &binding)?;
+        if wire.len() > MAX_COLLECTION {
+            return Err(MusicError::ResponseTooLarge);
+        }
+        Ok(wire)
     }
 
     fn liked_membership(

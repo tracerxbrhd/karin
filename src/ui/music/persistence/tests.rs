@@ -322,6 +322,9 @@ fn serve(
         "/account/status" => json!({"result":{"account":{"uid":1234,"displayName":"Synthetic remembered account"}}}),
         "/users/1234/likes/tracks" | "/users/1234/dislikes/tracks" => json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}}),
         "/users/1234/playlists/list" | "/users/1234/likes/playlists" => json!({"result":[]}),
+        "/rotor/stations/dashboard" => json!({"result":{"stations":[]}}),
+        "/rotor/stations/list" => json!({"result":[]}),
+        "/landing-blocks/new-releases" => json!({"newReleases":[]}),
         "/tracks" if allow_queue_restore.load(Ordering::Acquire) => json!({"result":[{
             "id":"42","title":"Local fixture song","available":true,"durationMs":210_000,
             "artists":[],"albums":[]
@@ -1345,6 +1348,59 @@ fn native_persistent_session_restore_settings_forget_and_close() {
                 "music-collection-open-downloads",
             )
     });
+    let widgets = &offline.widgets;
+    let press = |widget: &gtk::Widget| {
+        use super::super::test_input::{Target, pointer};
+        let (x, y) = pointer(&offline_ui.window, widget, Target::Center);
+        assert!(
+            std::process::Command::new("xdotool")
+                .args([
+                    "mousemove",
+                    "--window",
+                    window,
+                    &x.to_string(),
+                    &y.to_string(),
+                    "click",
+                    "1"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let nav_buttons = [
+        widgets.nav_wave.upcast_ref::<gtk::Widget>(),
+        widgets.nav_discovery.upcast_ref(),
+        widgets.nav_playlists.upcast_ref(),
+        widgets.nav_search.upcast_ref(),
+    ];
+    for (button, page) in nav_buttons.into_iter().zip([
+        "offline-home",
+        "offline-discovery",
+        "offline-playlists",
+        "offline-search",
+    ]) {
+        assert!(
+            nav_buttons
+                .iter()
+                .all(|nav| nav.is_mapped() && nav.is_sensitive())
+        );
+        assert!(widgets.nav_liked.is_mapped());
+        press(button);
+        pump_until(|| {
+            widgets.stack.visible_child_name().as_deref() == Some(page)
+                && mapped_widget_named(offline_ui.window.upcast_ref(), "music-offline-skull")
+        });
+        assert!(contains_text(
+            &widgets.stack.visible_child().unwrap(),
+            "Офлайн-режим"
+        ));
+    }
+    assert!(!widgets.search_header.is_open());
+    assert!(!offline.persistence.borrow().banner.is_visible());
+    capture_native("offline-search");
+    press(widgets.nav_liked.upcast_ref());
+    pump_until(|| widgets.stack.visible_child_name().as_deref() == Some("collection"));
 
     // The local player can decode an exact, independently authorised audio
     // file while the synthetic Music service still has no authenticated session.
@@ -1593,10 +1649,22 @@ fn native_persistent_session_restore_settings_forget_and_close() {
         assert_eq!(model.queue.repeat_mode(), crate::queue::RepeatMode::Queue);
     }
 
+    cold.navigate_music_section("discovery");
+    assert_eq!(
+        cold.widgets.stack.visible_child_name().as_deref(),
+        Some("offline-discovery")
+    );
+    assert!(cold.persistence.borrow().reconnect_timer.is_some());
     api.fail_account.store(false, Ordering::Release);
     cold.persistence.borrow_mut().network_disconnected_for_test = Some(false);
-    cold.retry_offline_session();
+    // The test changes connectivity without emitting a system signal. The
+    // periodic retry alone must restore the selected page and preserve audio.
     pump_until(|| !cold.offline_session() && settled(cold));
+    assert_eq!(
+        cold.widgets.stack.visible_child_name().as_deref(),
+        Some("discovery")
+    );
+    assert!(cold.persistence.borrow().reconnect_timer.is_none());
     assert_eq!(
         cold.music_snapshot().unwrap().generation,
         playing.generation

@@ -253,9 +253,17 @@ impl Controller {
     /// existing bounded request lanes. Its boolean state is presentation only.
     pub(super) fn render_catalog_refresh(&self) {
         let operation = self.refresh_operation();
+        let offline_page = self
+            .widgets
+            .stack
+            .visible_child_name()
+            .as_deref()
+            .is_some_and(offline_page::Section::is_status_route);
         let shelf = self.current_carousel();
         let discovery = self.widgets.stack.visible_child_name().as_deref() == Some("discovery");
-        let busy = if discovery {
+        let busy = if offline_page {
+            self.requests.borrow().occupied(Operation::Account)
+        } else if discovery {
             self.widgets.discovery.loading()
         } else {
             shelf.map_or_else(
@@ -274,7 +282,9 @@ impl Controller {
             .and_downcast::<gio::SimpleAction>()
         {
             action.set_enabled(
-                ready && (discovery || shelf.is_some() || operation.is_some()) && !busy,
+                ready
+                    && (offline_page || discovery || shelf.is_some() || operation.is_some())
+                    && !busy,
             );
             action.set_state(&(ready && busy).to_variant());
         }
@@ -285,6 +295,18 @@ impl Controller {
             let model = self.model.borrow();
             model.account_valid && !model.closed
         };
+        if ready
+            && self.offline_session()
+            && self
+                .widgets
+                .stack
+                .visible_child_name()
+                .as_deref()
+                .is_some_and(offline_page::Section::is_status_route)
+        {
+            self.retry_offline_session_manually();
+            return;
+        }
         if ready && self.widgets.stack.visible_child_name().as_deref() == Some("discovery") {
             self.widgets.discovery.load(self, true);
             return;

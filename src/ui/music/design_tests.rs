@@ -422,6 +422,10 @@ impl Fixture {
                             };
                             json!({"result":{"library":{"uid":1234,"revision":1,"tracks":tracks}}})
                         }
+                        "/users/1234/dislikes/artists" => {
+                            assert!(headers.starts_with("GET "));
+                            json!({"result":[{"id":11,"name":"Aster Field","cover":{"uri":cover(1)}}]})
+                        }
                         "/users/1234/playlists/list" => {
                             json!({"result":(0..3).map(playlist).collect::<Vec<_>>()})
                         }
@@ -1675,9 +1679,11 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
         this.widgets.stack.visible_child_name().as_deref() == Some("collection")
             && !this.model.borrow().busy
             && downloaded_rows.row_at_index(0).is_some()
-            && disliked_rows.row_at_index(3).is_some()
+            && disliked_rows.row_at_index(2).is_some()
     });
-    assert!(disliked_rows.row_at_index(4).is_none());
+    assert!(disliked_rows.row_at_index(3).is_none());
+    let saved_row = downloaded_rows.row_at_index(0).unwrap();
+    assert!(named_widget(&saved_row, "music-audio-cache-stored").is_visible());
     assert!(super::tests::contains_text(
         downloads.as_ref(),
         &downloaded_title
@@ -1715,6 +1721,20 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
         this.widgets.detail.upcast_ref(),
         "Мои дизлайки"
     ));
+    let track_tab = named_widget(&this.widgets.detail, "music-disliked-tracks-tab")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    let artist_tab = named_widget(&this.widgets.detail, "music-disliked-artists-tab")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    assert_eq!(track_tab.label().as_deref(), Some("Треки · 6"));
+    native_click(&ui, &artist_tab);
+    pump(|| artist_tab.label().as_deref() == Some("Исполнители · 1"));
+    assert!(named_widget(&this.widgets.detail, "music-disliked-artist-row").is_mapped());
+    evidence(&ui, "dislikes-artists");
+    native_click(&ui, &track_tab);
+    pump(|| named_widget(&this.widgets.detail, "music-disliked-tracks").is_mapped());
+    evidence(&ui, "dislikes-tracks");
     native_click(
         &ui,
         &named_widget(&this.widgets.detail, "music-detail-back"),
@@ -1729,6 +1749,43 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
         this.widgets.detail.upcast_ref(),
         "Скачанное"
     ));
+    let offline_filter = named_widget(&this.widgets.detail, "music-downloads-offline");
+    native_click(&ui, &offline_filter);
+    pump(|| {
+        super::tests::contains_text(
+            this.widgets.detail.upcast_ref(),
+            "Нет треков по этому фильтру.",
+        )
+    });
+    native_click(
+        &ui,
+        &named_widget(&this.widgets.detail, "music-downloads-online"),
+    );
+    let search = named_widget(&this.widgets.detail, "music-downloads-search")
+        .downcast::<gtk::SearchEntry>()
+        .unwrap();
+    let rows = named_widget(&this.widgets.detail, "music-downloads-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    pump(|| rows.row_at_index(0).is_some());
+    native_click(&ui, &search);
+    assert!(
+        Command::new("xdotool")
+            .args(["type", "no such download"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| rows.row_at_index(0).is_none());
+    assert!(
+        Command::new("xdotool")
+            .args(["key", "ctrl+a", "BackSpace"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    pump(|| rows.row_at_index(0).is_some());
+    evidence(&ui, "downloads-list");
     this.model.borrow_mut().offline = true;
     this.offline_mode_changed();
     pump(|| {
@@ -1741,6 +1798,116 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
         Some("Для воспроизведения нужен интернет")
     );
     assert!(downloads.width() > overview.width() / 2);
+    ui.music.close();
+    ui.window.close();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires real GTK/X11 collection input and an isolated synthetic audio cache"]
+fn native_collection_downloads_appends_below_the_viewport() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, ResourceKey,
+        test_support::SyntheticAuthority,
+    };
+    use std::os::unix::fs::DirBuilderExt;
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let _manager = WindowManager::start();
+    let (fixture, _app, ui, liked, _) = populated_window(false);
+    set_panel(&ui, workspace::PanelMode::Closed);
+    let this = &ui.music.controller;
+    let directory =
+        std::env::temp_dir().join(format!("karin-downloads-scroll-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let service = this.service.clone().unwrap();
+    let token = this.model.borrow().token.clone().unwrap();
+    let scope = service.cache_scope(&token).unwrap();
+    let authority = Arc::new(SyntheticAuthority::default());
+    let tracks = (1..=53)
+        .map(|index| {
+            let mut track = liked.items[0].clone();
+            track.id = (1000 + index).to_string();
+            track.title = format!("Сохранённый трек {index:02}");
+            authority.allow(&scope, &ResourceKey::track(&track.id).unwrap());
+            track
+        })
+        .collect::<Vec<_>>();
+    let cache = AudioCache::open(
+        directory.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(authority)),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    let resolver =
+        crate::stream::StreamResolver::for_test(&fixture.origin, &fixture.origin, &fixture.origin);
+    thread::spawn(move || {
+        for track in tracks {
+            crate::audio_cache::bridge::resolve(
+                resolver.clone(),
+                &service,
+                &token,
+                &track.id,
+                &crate::stream::DeliveryCancellation::new(),
+                Some((cache.clone(), lease.clone())),
+            )
+            .unwrap()
+            .fill
+            .unwrap()
+            .with_track(&track)
+            .run()
+            .unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-collection", None).unwrap();
+    let preview = named_widget(
+        &this.collection_overview.widget,
+        "music-collection-downloads-preview-tracks",
+    )
+    .downcast::<gtk::ListBox>()
+    .unwrap();
+    pump(|| preview.row_at_index(2).is_some());
+    assert!(preview.row_at_index(3).is_none());
+    let scroll = this.content_scroll.borrow().upgrade().unwrap();
+    let adjustment = scroll.vadjustment();
+    adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));
+    settle();
+    native_click(
+        &ui,
+        &named_widget(
+            &this.collection_overview.widget,
+            "music-collection-open-downloads",
+        ),
+    );
+    let rows = named_widget(&this.widgets.detail, "music-downloads-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    pump(|| rows.row_at_index(49).is_some() && adjustment.upper() > 2000.0);
+    let retained = rows.row_at_index(46).unwrap();
+    assert!(rows.row_at_index(50).is_none());
+    assert!(named_widget(&retained, "music-audio-cache-stored").is_visible());
+    adjustment.set_value(adjustment.upper() - adjustment.page_size() - 365.0);
+    let before = adjustment.value();
+    settle();
+    for _ in 0..4 {
+        native_pointer_button(&ui, &scroll, "5");
+        if rows.row_at_index(52).is_some() {
+            break;
+        }
+    }
+    pump(|| rows.row_at_index(52).is_some());
+    assert_eq!(rows.row_at_index(46), Some(retained.clone()));
+    assert!(named_widget(&retained, "music-audio-cache-stored").is_visible());
+    assert!(adjustment.value() >= before - 1.0);
+    assert!(rows.row_at_index(53).is_none());
     ui.music.close();
     ui.window.close();
     std::fs::remove_dir_all(directory).unwrap();

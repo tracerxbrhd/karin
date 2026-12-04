@@ -593,7 +593,14 @@ impl Fill {
     /// A speculative lookup miss is not proof that the disk record is absent.
     /// Verify the candidate on this worker before issuing any media GET; modern
     /// complete records are retained until selection can revalidate them.
-    fn retain_speculative_record(&self) -> Result<bool, CacheError> {
+    fn retain_existing_record(&self) -> Result<bool, CacheError> {
+        if self.mode == FillMode::Explicit && self.cache.0.authority.private_http() {
+            // A whole-file download may have become eligible in a concurrent
+            // fill. Retain it only if it can meet this request's offline goal.
+            return self
+                .cache
+                .offline_availability(&self.request.lease, self.request.permit.identity.track);
+        }
         if !matches!(self.mode, FillMode::Speculative | FillMode::Explicit) {
             return Ok(false);
         }
@@ -650,7 +657,7 @@ impl Fill {
         rejection: &mut Option<Reason>,
         earlier_refusal: &mut Option<Reason>,
     ) -> Result<bool, CacheError> {
-        if self.retain_speculative_record()? {
+        if self.retain_existing_record()? {
             return Ok(false);
         }
         self.cache.start_write(&self.request)?;

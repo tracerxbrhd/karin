@@ -185,6 +185,10 @@ impl Controller {
     }
 
     pub(super) fn open_global_search(self: &Rc<Self>) {
+        if self.offline_session() {
+            self.navigate_music_section("search");
+            return;
+        }
         if !self.widgets.search.is_sensitive() {
             return;
         }
@@ -773,6 +777,7 @@ impl Controller {
             "Моя волна по плейлисту",
             &playlist.title,
         );
+        let playlist_id = playlist.id.clone();
         let feed = self.new_track_feed(
             continuous_loading::FeedSource::SearchPlaylist(playlist),
             ContextKind::Playlist,
@@ -780,7 +785,7 @@ impl Controller {
             &rows,
             &status,
         );
-        self.detail_primary(Some(self.feed_play_button(&feed)));
+        self.playlist_header_actions(self.feed_play_button(&feed), &playlist_id);
         self.request_track_feed(&feed, force);
     }
 }

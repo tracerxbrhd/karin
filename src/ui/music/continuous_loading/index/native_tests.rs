@@ -225,7 +225,6 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
     let scroll = this.content_scroll.borrow().upgrade().unwrap();
     let adjustment = scroll.vadjustment();
     pump_until(|| adjustment.upper() > adjustment.page_size());
-    adjustment.set_value(adjustment.upper() - adjustment.page_size());
     let ids = Command::new("xdotool")
         .args([
             "search",
@@ -239,7 +238,19 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
     let ids = String::from_utf8(ids.stdout).unwrap();
     let id = ids.lines().next().unwrap();
     let (x, y) = test_input::pointer(window, &scroll, test_input::Target::Center);
-    for (wheel, expected) in [("5", LIKED_RESULT_WINDOW), ("4", 0)] {
+    let shared = feed
+        .rows
+        .row_at_index((LIKED_RESULT_WINDOW / 2) as i32)
+        .unwrap();
+    for (wheel, expected) in [("5", LIKED_RESULT_WINDOW / 2), ("4", 0)] {
+        feed.adjustment_guard.set(true);
+        adjustment.set_value(if wheel == "5" {
+            adjustment.upper() - adjustment.page_size()
+        } else {
+            adjustment.lower()
+        });
+        settle();
+        feed.adjustment_guard.set(false);
         input(&[
             "mousemove",
             "--window",
@@ -251,6 +262,11 @@ fn native_liked_index_loads_without_scroll_and_keeps_list_navigation() {
         ]);
         pump_until(|| feed.window_start.get() == expected && !feed.window_turning.get());
         assert_eq!(row_count(&feed.rows), LIKED_RESULT_WINDOW);
+        assert_eq!(
+            feed.rows
+                .row_at_index((LIKED_RESULT_WINDOW / 2 - expected) as i32),
+            Some(shared.clone())
+        );
     }
     adjustment.set_value(0.0);
     let sort_button = &feed.filter_ui.as_ref().unwrap().sort;
@@ -583,16 +599,17 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     assert_eq!(this.model.borrow().queue.context(), Some(&initial));
     assert_eq!(fixture.batches.load(Ordering::Acquire), after_index);
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
-    click(window, id, &bar.next);
-    assert_eq!(feed.window_start.get(), RESULT_WINDOW);
+    let scroll = this.content_scroll.borrow().upgrade().unwrap();
+    let adjustment = scroll.vadjustment();
+    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    pump_until(|| feed.window_start.get() == RESULT_WINDOW / 2 && !feed.window_turning.get());
     assert_eq!(row_count(&feed.rows), RESULT_WINDOW);
     let expected = feed.rendered_positions.borrow()[0];
     assert_eq!(
         feed.data.borrow().context(expected).unwrap().items().len(),
         feed.data.borrow().filter.visible().len()
     );
-    let row = feed.rows.row_at_index(0).unwrap();
-    let (x, y) = test_input::pointer(window, &row, test_input::Target::Leading);
+    let (x, y) = test_input::pointer(window, &scroll, test_input::Target::Center);
     input(&[
         "mousemove",
         "--window",
@@ -606,7 +623,6 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
         "15",
         "5",
     ]);
-    let scroll = this.content_scroll.borrow().upgrade().unwrap();
     pump_until(|| scroll.vadjustment().value() > 20.0);
     let saved_scroll = scroll.vadjustment().value();
     eprintln!(
@@ -638,10 +654,25 @@ fn native_v08_whole_collection_index_search_sort_and_cancellation() {
     });
     assert_eq!(bar.search.text(), saved_query);
     assert_eq!(bar.selected_sort(), Some(CollectionSort::Title));
-    assert_eq!(feed.window_start.get(), RESULT_WINDOW);
+    assert_eq!(feed.window_start.get(), RESULT_WINDOW / 2);
     assert!(feed.index.borrow().complete);
     assert_eq!(fixture.batches.load(Ordering::Acquire), after_index);
-    scroll.vadjustment().set_value(0.0);
+    settle();
+    let visible_row = std::iter::successors(feed.rows.first_child(), gtk::Widget::next_sibling)
+        .find(|row| {
+            row.compute_bounds(&scroll).is_some_and(|bounds| {
+                bounds.y() > 0.0 && bounds.y() + bounds.height() < scroll.height() as f32
+            })
+        })
+        .unwrap();
+    assert!(visible_row.grab_focus());
+    pump_until(|| visible_row.has_focus());
+    input(&["key", "--clearmodifiers", "Home"]);
+    pump_until(|| {
+        feed.window_start.get() == 0
+            && !feed.window_turning.get()
+            && scroll.vadjustment().value() < 1.0
+    });
     query(window, id, &feed, "Original 102402");
     // The accepted default remembers an open Track Info pane, and this fixture
     // deliberately seeded a selected queue occurrence. Compact therefore

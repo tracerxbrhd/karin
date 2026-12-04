@@ -99,6 +99,7 @@ pub(super) struct State {
     started: bool,
     retry_connected: bool,
     network_watch: Option<(gio::NetworkMonitor, glib::SignalHandlerId)>,
+    reconnect_timer: Option<glib::SourceId>,
     #[cfg(test)]
     network_disconnected_for_test: Option<bool>,
     pub(super) closed: bool,
@@ -222,6 +223,7 @@ impl State {
             started: false,
             retry_connected: false,
             network_watch: None,
+            reconnect_timer: None,
             #[cfg(test)]
             network_disconnected_for_test: None,
             closed: false,
@@ -1356,8 +1358,14 @@ impl Controller {
     }
     pub(super) fn render_persistence(&self) {
         let p = self.persistence.borrow();
+        let (account_valid, offline) = {
+            let model = self.model.borrow();
+            (model.account_valid, model.offline)
+        };
+        let show_session = !offline || p.values.forget_pending || p.phase != Phase::Idle;
         let visible = p.enabled
-            && (self.model.borrow().account_valid || !p.checking_saved_session())
+            && show_session
+            && (account_valid || !p.checking_saved_session())
             && (p.phase != Phase::Idle
                 || p.retry != Retry::None
                 || p.values.forget_pending
@@ -1853,6 +1861,7 @@ impl Controller {
         self.flush_preferences();
     }
     pub(super) fn close_persistence(&self) {
+        self.stop_offline_reconnect();
         let (flush, queued, view) = {
             let mut p = self.persistence.borrow_mut();
             if p.closed {

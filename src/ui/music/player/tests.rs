@@ -51,6 +51,9 @@ struct Counts {
     wave_initial: Option<Vec<u64>>,
     wave_next: Option<Vec<u64>>,
     wave_unavailable: Vec<u64>,
+    favorite_tracks: Vec<u64>,
+    likes_foreign_playlist: bool,
+    offline_cache_tracks: Vec<usize>,
     disliked_tracks: Vec<u64>,
     reaction_posts: usize,
 }
@@ -357,7 +360,11 @@ fn serve(
                 .map(|id| json!({"id": id}))
                 .collect::<Vec<_>>()
         } else {
-            Vec::new()
+            state
+                .favorite_tracks
+                .iter()
+                .map(|id| json!({"id": id}))
+                .collect::<Vec<_>>()
         };
         json_response(
             &mut stream,
@@ -368,7 +375,15 @@ fn serve(
         "/users/1234/playlists/list" | "/users/1234/likes/playlists"
     ) {
         assert_eq!(first[0], "GET");
-        json_response(&mut stream, json!({"result":[]}));
+        let likes_foreign_playlist =
+            url.path().contains("/likes/") && counts.lock().unwrap().likes_foreign_playlist;
+        let playlists = if likes_foreign_playlist {
+            vec![json!({"playlist":{"owner":{"uid":9012},"kind":98,
+                "title":"Synthetic save playlist","trackCount":2}})]
+        } else {
+            Vec::new()
+        };
+        json_response(&mut stream, json!({"result":playlists}));
     } else if matches!(
         url.path(),
         "/users/1234/playlists/98" | "/users/9012/playlists/98"
@@ -445,12 +460,13 @@ fn serve(
     } else if url.path().starts_with("/tracks/") && url.path().ends_with("/download-info") {
         let track: usize = url.path().split('/').nth(2).unwrap().parse().unwrap();
         assert!((42..=45).contains(&track));
-        let (rejected, quality_offers) = {
+        let (rejected, quality_offers, scoped_object) = {
             let mut counts = counts.lock().unwrap();
             counts.offers[track - 42] += 1;
             (
                 counts.reject_delivery_track == Some(track),
                 counts.quality_offers,
+                !counts.offline_cache_tracks.is_empty(),
             )
         };
         if rejected {
@@ -465,6 +481,11 @@ fn serve(
             (true, _) => &[128, 192, 320][..],
             (false, _) => &[192][..],
         };
+        let descriptor_path = if scoped_object {
+            "download-info/cache"
+        } else {
+            "download-info"
+        };
         let offers = bitrates
             .iter()
             .map(|&bitrate| {
@@ -474,11 +495,12 @@ fn serve(
                     track.to_string()
                 };
                 json!({"codec":"mp3","bitrateInKbps":bitrate,"preview":false,"direct":false,
-                "downloadInfoUrl":format!("{origin}download-info/{object}")})
+                "downloadInfoUrl":format!("{origin}{descriptor_path}/{object}")})
             })
             .collect::<Vec<_>>();
         json_response(&mut stream, json!({"result":offers}));
     } else if let Some(object) = url.path().strip_prefix("/download-info/") {
+        let object = object.strip_prefix("cache/").unwrap_or(object);
         let (track, bitrate) = object
             .split_once('-')
             .map_or((object, None), |(track, bitrate)| {
@@ -533,7 +555,7 @@ fn serve(
         // souphttpsrc does not send this header, so count the two real clients
         // independently without changing the production playback request.
         let cache_copy = first[0] == "GET" && header("cache-control") == Some("no-cache");
-        let hold_cache = {
+        let (hold_cache, cache_policy) = {
             let mut state = counts.lock().unwrap();
             state.media[track - 42] += 1;
             if range.is_some() {
@@ -547,7 +569,15 @@ fn serve(
                 );
                 state.cache_reads[track - 42] += 1;
             }
-            cache_copy && state.hold_cache_track == Some(track)
+            let cache_policy = if state.offline_cache_tracks.contains(&track) {
+                "private, max-age=3600"
+            } else {
+                "private, max-age=0, must-revalidate"
+            };
+            (
+                cache_copy && state.hold_cache_track == Some(track),
+                cache_policy,
+            )
         };
         if reject_media.load(Ordering::Acquire) {
             let body = "synthetic-http-private-body synthetic-response-secret";
@@ -569,7 +599,7 @@ fn serve(
         };
         let _ = write!(
             stream,
-            "HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nCache-Control: private, max-age=0, must-revalidate\r\nETag: \"original-native-player-mp3-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nCache-Control: {cache_policy}\r\nETag: \"original-native-player-mp3-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n",
             end - start + 1
         );
         if range.is_some() {
@@ -1192,6 +1222,7 @@ fn native_music_playback_resolver_queue_controls_and_logout() {
     native_granted_audio_cache_fill_reuse_and_retirement();
     native_local_first_cached_handoff_retries_online_once();
     native_explicit_playlist_save_keeps_foreground_admission();
+    native_bulk_downloads_favorite_pages_and_rechecks_liked_playlist();
 }
 
 fn native_explicit_playlist_save_keeps_foreground_admission() {
@@ -1251,17 +1282,18 @@ fn native_explicit_playlist_save_keeps_foreground_admission() {
     let detail = &this.widgets.detail;
     this.open_playlist(playlist("9012"), 0);
     pump_until(|| contains_text(detail.upcast_ref(), "Synthetic remote player track"));
-    assert!(!contains_text(detail.upcast_ref(), "Сохранить в кеш"));
+    assert!(!contains_text(detail.upcast_ref(), "Скачать всё"));
 
     this.open_playlist(playlist("1234"), 0);
     let button = crate::ui::music::design_tests::named_widget(detail, "music-playlist-cache")
         .downcast::<gtk::Button>()
         .unwrap();
     pump_until(|| button.is_mapped());
+    assert!(contains_text(button.upcast_ref(), "Скачать всё"));
     assert_eq!(fixture.counts.lock().unwrap().cache_reads, [0; 4]);
     fixture.hold_descriptor();
     fixture.counts.lock().unwrap().hold_cache_track = Some(42);
-    button.emit_clicked();
+    native_click(&ui.window, &button);
     pump_until(|| fixture.counts.lock().unwrap().cache_hold_started);
     assert_eq!(
         cache.presence(&lease, &[saved]).unwrap(),
@@ -1274,13 +1306,121 @@ fn native_explicit_playlist_save_keeps_foreground_admission() {
     pump_until(|| !button.is_mapped());
     fixture.release_descriptor();
     this.open_playlist(playlist("1234"), 0);
-    pump_until(|| contains_text(detail.upcast_ref(), "Разных треков в кеше: 1"));
+    pump_until(|| {
+        contains_text(
+            detail.upcast_ref(),
+            "Треков в кеше: 1. Доступно без сети: 0.",
+        )
+    });
     cache.check_request(&active).unwrap();
     let tracks = cache.stored_track_metadata(&lease).unwrap().tracks;
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].id, "42");
     assert_eq!(tracks[0].title, "Synthetic remote player track");
     assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 0, 0, 0]);
+    assert!(this.music_snapshot().is_none());
+    ui.window.close();
+}
+
+fn native_bulk_downloads_favorite_pages_and_rechecks_liked_playlist() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, PrivateHttpCachePolicy, ResourceKey,
+    };
+
+    let fixture = Fixture::new();
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    let scope = this
+        .service
+        .as_ref()
+        .unwrap()
+        .cache_scope(this.model.borrow().token.as_ref().unwrap())
+        .unwrap();
+    let directory = std::env::temp_dir().join(format!(
+        "karin-favorites-cache-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let directory = GeneratedDirectory(directory);
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    {
+        let mut state = fixture.counts.lock().unwrap();
+        state.favorite_tracks = [vec![42; 50], vec![43]].concat();
+        state.offline_cache_tracks = vec![43];
+    }
+
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-library", None).unwrap();
+    let hero = &this.widgets.library_hero;
+    pump_until(|| contains_text(hero.upcast_ref(), "Скачать всё") && hero.is_mapped());
+    let download = crate::ui::music::design_tests::named_widget(hero, "music-liked-cache")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    native_click(&ui.window, &download);
+    pump_until(|| {
+        contains_text(
+            hero.upcast_ref(),
+            "Проверено позиций: 51. Треков в кеше: 2. Доступно без сети: 1.",
+        )
+    });
+    assert!(cache.offline_playable(&lease, ResourceKey::track("43").unwrap()));
+    assert!(!cache.offline_playable(&lease, ResourceKey::track("42").unwrap()));
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 1, 0, 0]);
+
+    let playlist = Playlist {
+        id: crate::music::PlaylistId {
+            owner: "9012".into(),
+            kind: "98".into(),
+        },
+        title: "Synthetic save playlist".into(),
+        track_count: 2,
+        cover: None,
+    };
+    // The local page is deliberately stale. The download must recheck the
+    // foreign playlist's membership against the signed-in account.
+    this.model.borrow_mut().liked_playlists = Some(Ok(Page {
+        items: vec![playlist.clone()],
+        has_more: false,
+    }));
+    this.open_playlist(playlist, 0);
+    let detail = &this.widgets.detail;
+    let download = crate::ui::music::design_tests::named_widget(detail, "music-playlist-cache")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    pump_until(|| download.is_mapped());
+    assert!(!contains_text(detail.upcast_ref(), "Управление плейлистом"));
+    native_click(&ui.window, &download);
+    pump_until(|| contains_text(detail.upcast_ref(), "Добавьте плейлист в «Мою коллекцию»"));
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [1, 1, 0, 0]);
+    {
+        let mut state = fixture.counts.lock().unwrap();
+        state.likes_foreign_playlist = true;
+        state.offline_cache_tracks.push(42);
+    }
+    native_click(&ui.window, &download);
+    pump_until(|| {
+        contains_text(
+            detail.upcast_ref(),
+            "Проверено позиций: 2. Треков в кеше: 1. Доступно без сети: 1.",
+        )
+    });
+    assert_eq!(fixture.counts.lock().unwrap().cache_reads, [2, 1, 0, 0]);
+    assert!(cache.offline_playable(&lease, ResourceKey::track("42").unwrap()));
     assert!(this.music_snapshot().is_none());
     ui.window.close();
 }

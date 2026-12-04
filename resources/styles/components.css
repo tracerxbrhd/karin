@@ -95,6 +95,37 @@
     min-height: 36px;
     padding: 0;
 }
+.karin-presentation-root .music-offline-page { padding: 28px 16px; }
+.karin-presentation-root .music-offline-skull { color: @accent_color; }
+.karin-presentation-root.karin-high-contrast .music-offline-skull { color: @window_fg_color; }
+.karin-presentation-root .music-offline-search-current {
+    background: alpha(@theme_fg_color, .10);
+    border-radius: 8px;
+    box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, .14);
+}
+.karin-presentation-root .music-saved-heading { padding-top: 6px; padding-bottom: 8px; }
+.karin-presentation-root .music-saved-emblem {
+    background: alpha(@accent_color, .13);
+    color: @accent_color;
+    border-radius: 14px;
+}
+.karin-presentation-root .music-saved-emblem.saved-dislikes {
+    background: alpha(@theme_fg_color, .09);
+    color: @theme_fg_color;
+}
+.karin-presentation-root .music-saved-choice {
+    padding: 5px 13px;
+    border-radius: 999px;
+}
+.karin-presentation-root .music-saved-choice:checked {
+    background: alpha(@accent_color, .17);
+    box-shadow: inset 0 0 0 1px @accent_color;
+}
+.karin-presentation-root.karin-high-contrast .music-saved-choice:checked,
+.karin-presentation-root.karin-high-contrast .music-saved-emblem {
+    box-shadow: inset 0 0 0 2px @window_fg_color;
+    color: @window_fg_color;
+}
 .karin-presentation-root .music-back-button { min-height: 40px; border-radius: 8px; }
 .karin-presentation-root .music-header-tab {
     min-width: 18px;
@@ -166,6 +197,10 @@
 .karin-presentation-root .music-catalog-results { background: transparent; }
 .karin-presentation-root .music-catalog-grid-row { padding: 0; background: transparent; }
 .karin-presentation-root .music-catalog-grid > flowboxchild { padding: 0; }
+.karin-presentation-root .music-collection-saved-grid > flowboxchild {
+  padding: 0;
+  background: transparent;
+}
 .karin-presentation-root .music-discovery-title { font-size: 1.8em; font-weight: 800; }
 .karin-presentation-root button.music-discovery-switch {
     min-height: 34px;

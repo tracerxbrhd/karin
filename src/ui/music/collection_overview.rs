@@ -38,6 +38,7 @@ pub(super) struct CollectionOverview {
     playlist_liked: gtk::ToggleButton,
     playlist_grid: playlist_grid::PlaylistGrid,
     track_state: RefCell<Section<Page<Track>>>,
+    track_generation: Cell<Option<u64>>,
     playlist_state: RefCell<Section<Vec<Playlist>>>,
 }
 
@@ -151,6 +152,7 @@ impl CollectionOverview {
             playlist_liked,
             playlist_grid,
             track_state: RefCell::new(Section::Hidden),
+            track_generation: Cell::new(None),
             playlist_state: RefCell::new(Section::Hidden),
         }
     }
@@ -394,7 +396,7 @@ impl Controller {
         }
         let liked_playlists = overview.is_showing_liked_playlists();
         let (_, liked_busy, _, _) = self.collection_busy();
-        let (tracks, playlists) = {
+        let (tracks, playlists, generation) = {
             let model = self.model.borrow();
             if model.account_valid && !model.closed {
                 if self.widgets.stack.visible_child_name().as_deref() != Some("collection") {
@@ -421,13 +423,15 @@ impl Controller {
                         None => Section::Loading,
                     }
                 };
-                (tracks, playlists)
+                (tracks, playlists, Some(model.generation))
             } else {
-                (Section::Hidden, Section::Hidden)
+                (Section::Hidden, Section::Hidden, None)
             }
         };
 
-        if *overview.track_state.borrow() != tracks {
+        if overview.track_generation.replace(generation) != generation
+            || *overview.track_state.borrow() != tracks
+        {
             overview
                 .liked_spinner
                 .set_spinning(tracks == Section::Loading);
