@@ -4,6 +4,9 @@
 use super::*;
 
 mod marquee;
+pub(super) fn install_track_marquee(row: &gtk::ListBoxRow) {
+    marquee::install(row);
+}
 
 const TRACK_PREVIEW: usize = 6;
 const PLAYLIST_PREVIEW: usize = 8;
@@ -130,7 +133,7 @@ impl CollectionOverview {
         playlist_grid.clear();
         playlists.append(&playlist_grid.widget);
         widget.append(&playlists);
-        widget.append(&saved.links);
+        widget.append(&saved.previews);
         Self {
             widget,
             open_liked,
@@ -158,7 +161,7 @@ impl CollectionOverview {
 
     pub(super) fn set_offline(&self, offline: bool) {
         self.saved.offline.set_visible(offline);
-        self.saved.disliked.set_visible(!offline);
+        self.saved.set_offline(offline);
         self.liked_section.set_visible(!offline);
         self.playlist_section.set_visible(!offline);
     }
@@ -303,10 +306,11 @@ impl Controller {
     }
 
     pub(super) fn show_collection_overview(self: &Rc<Self>) {
+        self.render_collection_overview();
+        self.load_saved_collection_previews(false);
         if self.offline_session() {
             return;
         }
-        self.render_collection_overview();
         self.refresh_catalog_notice();
         let (need_liked, need_owned, need_saved) = {
             let model = self.model.borrow();
@@ -351,6 +355,7 @@ impl Controller {
     }
 
     pub(super) fn refresh_collection(self: &Rc<Self>) {
+        self.load_saved_collection_previews(true);
         if self.offline_session() {
             self.retry_offline_session();
             return;
@@ -381,6 +386,12 @@ impl Controller {
 
     pub(super) fn render_collection_overview(self: &Rc<Self>) {
         let overview = &self.collection_overview;
+        {
+            let model = self.model.borrow();
+            overview.saved.set_preview_account(
+                (model.account_valid && !model.closed).then_some((model.generation, model.offline)),
+            );
+        }
         let liked_playlists = overview.is_showing_liked_playlists();
         let (_, liked_busy, _, _) = self.collection_busy();
         let (tracks, playlists) = {
@@ -487,7 +498,7 @@ impl Controller {
                         Some(marker),
                         None,
                     );
-                    marquee::install(&row);
+                    install_track_marquee(&row);
                 }
                 overview.liked_scroll.set_visible(true);
             }

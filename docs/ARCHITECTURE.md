@@ -60,10 +60,14 @@ records the result. [#35](https://github.com/tracerxbrhd/karin/issues/35) covers
 the desktop login changes.
 
 Native uses Secret Service. Flatpak stores an encrypted token envelope backed
-by the Secret Portal. Unavailable storage permits memory-only login. Restore
-requires fresh Music validation. Logout fences late work, drops the credential
-and purges retired personal data. An uncertain cleanup keeps a visible Retry
-and prevents restore. Ordinary playback continuation stores bounded,
+by the Secret Portal. Both backends validate the saved account envelope,
+including the token within it. Native confirms that Secret Service returns the
+same bytes before completing a protected save. The D-Bus fixture covers legacy
+text tokens and the binary account envelope ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+Unavailable storage permits memory-only login. Online restore requires fresh
+Music validation. The offline admission rules below use a previously verified
+account. Logout fences late work, drops the credential and purges retired
+personal data. An uncertain cleanup keeps a visible Retry and prevents restore. Ordinary playback continuation stores bounded,
 account-bound selectors, order and position. A normal exit also records whether
 the current track was playing. After fresh account and track validation, Karin
 resumes that occurrence from the saved position if it was playing. Paused

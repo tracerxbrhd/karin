@@ -1005,6 +1005,7 @@ impl Controller {
                     (!p.values.forget_pending).then(|| p.scope.clone()).flatten()
                 };
                 if let Some(scope) = scope {
+                    this.refresh_downloads_if_visible();
                     this.start_playback_restore(scope);
                 }
             },

@@ -12,15 +12,17 @@ use crate::{
 
 const DOWNLOADS: &str = "Скачанное";
 const DISLIKES: &str = "Мои дизлайки";
+const DOWNLOADS_SOURCE: &str = "collection-downloads";
+const PREVIEW_ROWS: usize = 4;
 const DOWNLOADS_PAGE: usize = 50;
 const LEGACY_READS: usize = 128;
 const PRESENCE_BATCH: usize = 512;
 
 pub(super) struct CollectionSaved {
     pub(super) offline: gtk::Box,
-    pub(super) links: gtk::Box,
-    pub(super) disliked: gtk::Button,
-    downloads: gtk::Button,
+    pub(super) previews: gtk::FlowBox,
+    disliked: TrackPreview,
+    downloads: TrackPreview,
     banner: adw::Banner,
     offline_liked: gtk::Button,
     offline_playlists: gtk::Button,
@@ -28,6 +30,58 @@ pub(super) struct CollectionSaved {
     downloads_view: RefCell<Option<(glib::WeakRef<gtk::Box>, usize)>>,
     downloads_running: Cell<bool>,
     downloads_dirty: Cell<bool>,
+    disliked_dirty: Cell<bool>,
+    preview_account: Cell<Option<(u64, bool)>>,
+}
+
+struct TrackPreview {
+    column: gtk::Box,
+    open: gtk::Button,
+    rows: gtk::ListBox,
+    status: gtk::Label,
+}
+
+impl TrackPreview {
+    fn new(title: &str, icon: &str, name: &str) -> Self {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        column.set_widget_name(&format!("music-collection-{name}-preview"));
+        column.set_width_request(264);
+        column.set_valign(gtk::Align::Start);
+        let open = collection_overview::section_link(
+            title,
+            icon,
+            &format!("music-collection-open-{name}"),
+            None,
+        );
+        let rows = list();
+        rows.set_widget_name(&format!("music-collection-{name}-preview-tracks"));
+        rows.set_visible(false);
+        let status = text("", "dim-label");
+        status.set_margin_start(8);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_visible(false);
+        for child in [
+            open.upcast_ref::<gtk::Widget>(),
+            rows.upcast_ref(),
+            status.upcast_ref(),
+        ] {
+            column.append(child);
+        }
+        Self {
+            column,
+            open,
+            rows,
+            status,
+        }
+    }
+
+    fn reset(&self, status: &str) {
+        clear_list(&self.rows);
+        self.rows.set_visible(status.is_empty());
+        self.status.set_text(status);
+        self.status.set_visible(!status.is_empty());
+    }
 }
 
 impl CollectionSaved {
@@ -65,24 +119,18 @@ impl CollectionSaved {
             Some("win.music-playlists"),
         );
         offline.append(&offline_playlists);
-        let links = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let downloads = collection_overview::section_link(
-            DOWNLOADS,
-            "karin-download-symbolic",
-            "music-collection-open-downloads",
-            None,
-        );
-        let disliked = collection_overview::section_link(
-            DISLIKES,
-            "karin-thumb-down-symbolic",
-            "music-collection-open-disliked",
-            None,
-        );
-        links.append(&downloads);
-        links.append(&disliked);
+        let previews = catalog_layout::tile_grid();
+        previews.remove_css_class("music-catalog-grid");
+        previews.set_widget_name("music-collection-saved-previews");
+        previews.set_halign(gtk::Align::Fill);
+        previews.set_max_children_per_line(2);
+        let downloads = TrackPreview::new(DOWNLOADS, "karin-download-symbolic", "downloads");
+        let disliked = TrackPreview::new(DISLIKES, "karin-thumb-down-symbolic", "disliked");
+        catalog_layout::append_tile(&previews, &downloads.column);
+        catalog_layout::append_tile(&previews, &disliked.column);
         Self {
             offline,
-            links,
+            previews,
             disliked,
             downloads,
             banner,
@@ -91,8 +139,28 @@ impl CollectionSaved {
             return_focus: glib::WeakRef::new(),
             downloads_view: RefCell::new(None),
             downloads_running: Cell::new(false),
-            downloads_dirty: Cell::new(false),
+            downloads_dirty: Cell::new(true),
+            disliked_dirty: Cell::new(true),
+            preview_account: Cell::new(None),
         }
+    }
+
+    pub(super) fn set_offline(&self, offline: bool) {
+        self.previews
+            .set_max_children_per_line(if offline { 1 } else { 2 });
+        if let Some(wrapper) = self.disliked.column.parent() {
+            wrapper.set_visible(!offline);
+        }
+    }
+
+    pub(super) fn set_preview_account(&self, account: Option<(u64, bool)>) {
+        if self.preview_account.replace(account) != account {
+            self.downloads.reset("Проверяем кеш…");
+            self.disliked.reset("Загрузка треков…");
+            self.downloads_dirty.set(true);
+            self.disliked_dirty.set(true);
+        }
+        self.previews.set_visible(account.is_some());
     }
 }
 
@@ -121,6 +189,12 @@ struct LocalTrack {
     offline: bool,
 }
 
+impl LocalTrack {
+    fn can_play(&self, offline: bool) -> bool {
+        self.track.available && (!offline || self.offline)
+    }
+}
+
 impl Controller {
     pub(super) fn connect_collection_saved(self: &Rc<Self>) {
         let saved = &self.collection_overview.saved;
@@ -131,7 +205,7 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        saved.downloads.connect_clicked(move |button| {
+        saved.downloads.open.connect_clicked(move |button| {
             if let Some(this) = weak.upgrade() {
                 this.collection_overview
                     .saved
@@ -141,7 +215,7 @@ impl Controller {
             }
         });
         let weak = Rc::downgrade(self);
-        saved.disliked.connect_clicked(move |button| {
+        saved.disliked.open.connect_clicked(move |button| {
             if let Some(this) = weak.upgrade().filter(|this| !this.offline_session()) {
                 this.collection_overview
                     .saved
@@ -188,6 +262,8 @@ impl Controller {
     }
 
     pub(super) fn refresh_disliked_if_visible(self: &Rc<Self>) {
+        self.collection_overview.saved.disliked_dirty.set(true);
+        self.load_disliked_preview();
         if self.widgets.stack.visible_child_name().as_deref() == Some("detail")
             && self
                 .widgets
@@ -237,32 +313,105 @@ impl Controller {
     }
 
     pub(super) fn refresh_downloads_if_visible(self: &Rc<Self>) {
+        self.collection_overview.saved.downloads_dirty.set(true);
+        self.load_downloads_if_visible();
+    }
+
+    pub(super) fn load_saved_collection_previews(self: &Rc<Self>, force: bool) {
         let saved = &self.collection_overview.saved;
-        let Some((view, page)) = saved
-            .downloads_view
-            .borrow()
-            .as_ref()
-            .and_then(|(view, page)| Some((view.upgrade()?, *page)))
-        else {
+        if force {
+            saved.downloads_dirty.set(true);
+            saved.disliked_dirty.set(true);
+        }
+        self.load_downloads_if_visible();
+        self.load_disliked_preview();
+    }
+
+    fn load_disliked_preview(self: &Rc<Self>) {
+        let saved = &self.collection_overview.saved;
+        let Some((_, false)) = saved.preview_account.get() else {
             return;
         };
-        if self.widgets.stack.visible_child_name().as_deref() != Some("detail")
-            || !view.is_ancestor(&self.widgets.detail)
+        if self.widgets.stack.visible_child_name().as_deref() != Some("collection")
+            || self.offline_session()
+            || !saved.disliked_dirty.replace(false)
         {
             return;
         }
-        if saved.downloads_running.replace(true) {
-            saved.downloads_dirty.set(true);
+        self.run(
+            Operation::DislikedPreview,
+            move |service, token| service.disliked_tracks(&token, 0),
+            move |this, result| {
+                if this.offline_session() {
+                    return;
+                }
+                let preview = &this.collection_overview.saved.disliked;
+                let page = match result {
+                    Ok(page) if page.items.is_empty() => {
+                        preview.reset("В этом разделе пока нет треков.");
+                        return;
+                    }
+                    Ok(page) => page,
+                    Err(_) => {
+                        preview.reset("Не удалось загрузить треки.");
+                        return;
+                    }
+                };
+                preview.reset("");
+                let context =
+                    PlaybackContext::new(ContextKind::Queue, None, page.items, 0, page.has_more)
+                        .ok()
+                        .map(|context| context.with_display_name(Some(Arc::from(DISLIKES))));
+                if let Some(context) = context {
+                    for (index, track) in context.items().iter().take(PREVIEW_ROWS).enumerate() {
+                        this.append_collection_preview_row(
+                            &preview.rows,
+                            track.clone(),
+                            context.with_current_index(index),
+                            None,
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    fn visible_downloads_detail(&self) -> Option<(gtk::Box, usize)> {
+        let saved = &self.collection_overview.saved;
+        if self.widgets.stack.visible_child_name().as_deref() != Some("detail") {
+            return None;
+        }
+        let (view, page) = saved
+            .downloads_view
+            .borrow()
+            .as_ref()
+            .and_then(|(view, page)| Some((view.upgrade()?, *page)))?;
+        view.is_ancestor(&self.widgets.detail)
+            .then_some((view, page))
+    }
+
+    fn load_downloads_if_visible(self: &Rc<Self>) {
+        let saved = &self.collection_overview.saved;
+        let overview = self.widgets.stack.visible_child_name().as_deref() == Some("collection");
+        let detail = self.visible_downloads_detail();
+        if !(overview && saved.preview_account.get().is_some() || detail.is_some())
+            || saved.downloads_running.get()
+            || !saved.downloads_dirty.replace(false)
+        {
             return;
         }
         let Some((cache, lease)) = self.audio_cache_binding() else {
-            saved.downloads_running.set(false);
-            clear_box(&view);
-            view.append(&text("Нет треков в доступном кеше.", "dim-label"));
+            let message = "Нет треков в доступном кеше.";
+            saved.downloads.reset(message);
+            if let Some((view, _)) = detail {
+                clear_box(&view);
+                view.append(&text(message, "dim-label"));
+            }
             return;
         };
+        saved.downloads_running.set(true);
         let catalog = self.saved_catalog_binding();
-        let generation = self.model.borrow().generation;
+        let account = saved.preview_account.get();
         let weak = Rc::downgrade(self);
         let admitted = (cache.clone(), lease.clone());
         glib::spawn_future_local(async move {
@@ -271,16 +420,16 @@ impl Controller {
             let Some(this) = weak.upgrade() else { return };
             let saved = &this.collection_overview.saved;
             saved.downloads_running.set(false);
-            if this.model.borrow().generation == generation
-                && admitted.0.presence_current(&admitted.1)
-                && this.widgets.stack.visible_child_name().as_deref() == Some("detail")
-                && view.is_ancestor(&this.widgets.detail)
-            {
-                this.render_downloads(&view, page, result.ok().flatten());
+            if saved.preview_account.get() == account && admitted.0.presence_current(&admitted.1) {
+                let tracks = result.ok().flatten();
+                this.render_downloads_preview(tracks.as_deref());
+                if let Some((view, page)) = this.visible_downloads_detail() {
+                    this.render_downloads(&view, page, tracks);
+                }
+            } else {
+                saved.downloads_dirty.set(true);
             }
-            if saved.downloads_dirty.replace(false) {
-                this.refresh_downloads_if_visible();
-            }
+            this.load_downloads_if_visible();
         });
     }
 
@@ -313,6 +462,73 @@ impl Controller {
             });
         });
         self.append_saved_track_rows(view, DOWNLOADS, &tracks[start..end], true);
+    }
+
+    fn render_downloads_preview(self: &Rc<Self>, tracks: Option<&[LocalTrack]>) {
+        let preview = &self.collection_overview.saved.downloads;
+        let Some(tracks) = tracks else {
+            preview.reset("Не удалось прочитать кеш.");
+            return;
+        };
+        if tracks.is_empty() {
+            preview.reset("В кеше пока нет треков.");
+            return;
+        }
+        preview.reset("");
+        let tracks = &tracks[..tracks.len().min(DOWNLOADS_PAGE)];
+        let offline = self.offline_session();
+        let context = saved_playback_context(DOWNLOADS, tracks, offline, true);
+        let mut position = 0;
+        for item in tracks.iter().take(PREVIEW_ROWS) {
+            let selected = if item.can_play(offline) {
+                let selected = context
+                    .as_ref()
+                    .and_then(|context| context.with_current_index(position));
+                position += 1;
+                selected
+            } else {
+                None
+            };
+            let status = if !item.track.available {
+                "Трек недоступен"
+            } else if item.offline {
+                "Доступен офлайн"
+            } else {
+                "Для воспроизведения нужен интернет"
+            };
+            self.append_collection_preview_row(
+                &preview.rows,
+                item.track.clone(),
+                selected,
+                Some(status),
+            );
+        }
+    }
+
+    fn append_collection_preview_row(
+        self: &Rc<Self>,
+        rows: &gtk::ListBox,
+        mut track: Track,
+        context: Option<PlaybackContext>,
+        status: Option<&str>,
+    ) {
+        track.available &= context.is_some();
+        let account = self.collection_overview.saved.preview_account.get();
+        let weak = Rc::downgrade(self);
+        let row = self.track_row_source(
+            rows,
+            track,
+            Rc::new(move || {
+                let this = weak.upgrade()?;
+                (this.collection_overview.saved.preview_account.get() == account)
+                    .then(|| context.clone())
+                    .flatten()
+            }),
+        );
+        if let Some(status) = status {
+            row.set_tooltip_text(Some(status));
+        }
+        collection_overview::install_track_marquee(&row);
     }
 
     pub(super) fn saved_catalog_binding(&self) -> Option<(CachedCatalog, CacheLease)> {
@@ -478,18 +694,10 @@ impl Controller {
     ) {
         let rows = list();
         let offline = self.offline_session();
-        let playable = tracks
-            .iter()
-            .filter(|item| item.track.available && (!offline || item.offline))
-            .map(|item| item.track.clone())
-            .collect();
-        let context = PlaybackContext::new(ContextKind::Queue, None, playable, 0, false)
-            .ok()
-            .map(|context| context.with_display_name(Some(Arc::from(title))));
+        let context = saved_playback_context(title, tracks, offline, downloads);
         let mut position = 0;
         for item in tracks {
-            let plays = item.track.available && (!offline || item.offline);
-            if plays
+            if item.can_play(offline)
                 && let Some(context) = context
                     .as_ref()
                     .and_then(|context| context.with_current_index(position))
@@ -532,6 +740,23 @@ impl Controller {
         }
         view.append(&rows);
     }
+}
+
+fn saved_playback_context(
+    title: &str,
+    tracks: &[LocalTrack],
+    offline: bool,
+    downloads: bool,
+) -> Option<PlaybackContext> {
+    let playable = tracks
+        .iter()
+        .filter(|item| item.can_play(offline))
+        .map(|item| item.track.clone())
+        .collect();
+    let source = downloads.then(|| String::from(DOWNLOADS_SOURCE));
+    PlaybackContext::new(ContextKind::Queue, source, playable, 0, false)
+        .ok()
+        .map(|context| context.with_display_name(Some(Arc::from(title))))
 }
 
 enum LocalPage {

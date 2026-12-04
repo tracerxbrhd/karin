@@ -207,6 +207,7 @@ struct Fixture {
     media_requests: Arc<AtomicUsize>,
     search_error: Arc<AtomicBool>,
     search_hold: Arc<AtomicBool>,
+    disliked_tracks: Arc<AtomicBool>,
     server: Option<JoinHandle<()>>,
 }
 impl Fixture {
@@ -264,6 +265,7 @@ impl Fixture {
         let images = Arc::new(AtomicUsize::new(0));
         let search_error = Arc::new(AtomicBool::new(false));
         let search_hold = Arc::new(AtomicBool::new(false));
+        let disliked_tracks = Arc::new(AtomicBool::new(false));
         let media_requests = Arc::new(AtomicUsize::new(0));
         let media = player::tests::generated_mp3_for_seconds(media_seconds);
         let server = {
@@ -271,6 +273,7 @@ impl Fixture {
             let images = images.clone();
             let search_error = search_error.clone();
             let search_hold = search_hold.clone();
+            let disliked_tracks = disliked_tracks.clone();
             let media_requests = media_requests.clone();
             let origin = origin.clone();
             thread::spawn(move || {
@@ -412,7 +415,12 @@ impl Fixture {
                         }
                         "/users/1234/dislikes/tracks" => {
                             assert!(headers.starts_with("GET "));
-                            json!({"result":{"library":{"uid":1234,"revision":1,"tracks":[]}}})
+                            let tracks = if disliked_tracks.load(Ordering::Acquire) {
+                                &references[2..]
+                            } else {
+                                &[]
+                            };
+                            json!({"result":{"library":{"uid":1234,"revision":1,"tracks":tracks}}})
                         }
                         "/users/1234/playlists/list" => {
                             json!({"result":(0..3).map(playlist).collect::<Vec<_>>()})
@@ -497,6 +505,7 @@ impl Fixture {
             media_requests,
             search_error,
             search_hold,
+            disliked_tracks,
             server: Some(server),
         }
     }
@@ -1599,18 +1608,95 @@ fn activate_design_player_observed(ui: &crate::ui::MainWindow, fixture: &Fixture
 #[test]
 #[ignore = "requires real GTK/X11 collection input and a synthetic Music account"]
 fn native_collection_downloads_and_dislikes_open_from_the_collection() {
+    use crate::audio_cache::{
+        AudioCache, CachePolicy, OnlineStreamAuthority, ResourceKey,
+        test_support::SyntheticAuthority,
+    };
+    use std::os::unix::fs::DirBuilderExt;
     gtk::init().unwrap();
     adw::init().unwrap();
     let _manager = WindowManager::start();
-    let (_fixture, _app, ui, _, _) = populated_window(false);
+    let (fixture, _app, ui, liked, _) = populated_window(false);
+    fixture.disliked_tracks.store(true, Ordering::Release);
     set_panel(&ui, workspace::PanelMode::Closed);
     let this = &ui.music.controller;
+    let directory =
+        std::env::temp_dir().join(format!("karin-collection-preview-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let service = this.service.clone().unwrap();
+    let token = this.model.borrow().token.clone().unwrap();
+    let scope = service.cache_scope(&token).unwrap();
+    let authority = Arc::new(SyntheticAuthority::default());
+    let downloaded = liked.items[0].clone();
+    authority.allow(&scope, &ResourceKey::track(&downloaded.id).unwrap());
+    let cache = AudioCache::open(
+        directory.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(authority)),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    this.install_audio_cache_for_test(cache.clone(), scope);
+    let lease = cache.lease().unwrap();
+    let resolver =
+        crate::stream::StreamResolver::for_test(&fixture.origin, &fixture.origin, &fixture.origin);
+    let downloaded_title = downloaded.title.clone();
+    thread::spawn(move || {
+        crate::audio_cache::bridge::resolve(
+            resolver,
+            &service,
+            &token,
+            &downloaded.id,
+            &crate::stream::DeliveryCancellation::new(),
+            Some((cache, lease)),
+        )
+        .unwrap()
+        .fill
+        .unwrap()
+        .with_track(&downloaded)
+        .run()
+        .unwrap();
+    })
+    .join()
+    .unwrap();
     gtk::prelude::WidgetExt::activate_action(&ui.window, "win.music-collection", None).unwrap();
+    let overview = &this.collection_overview.widget;
+    let downloads = named_widget(overview, "music-collection-downloads-preview");
+    let dislikes = named_widget(overview, "music-collection-disliked-preview");
+    let downloaded_rows = named_widget(&downloads, "music-collection-downloads-preview-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
+    let disliked_rows = named_widget(&dislikes, "music-collection-disliked-preview-tracks")
+        .downcast::<gtk::ListBox>()
+        .unwrap();
     pump(|| {
         this.widgets.stack.visible_child_name().as_deref() == Some("collection")
             && !this.model.borrow().busy
+            && downloaded_rows.row_at_index(0).is_some()
+            && disliked_rows.row_at_index(3).is_some()
     });
-    let overview = &this.collection_overview.widget;
+    assert!(disliked_rows.row_at_index(4).is_none());
+    assert!(super::tests::contains_text(
+        downloads.as_ref(),
+        &downloaded_title
+    ));
+    assert!(super::tests::contains_text(dislikes.as_ref(), TITLES[2]));
+    let bounds = || {
+        (
+            downloads.compute_bounds(overview).unwrap(),
+            dislikes.compute_bounds(overview).unwrap(),
+        )
+    };
+    let (download_rect, dislike_rect) = bounds();
+    assert!(download_rect.x() + download_rect.width() <= dislike_rect.x());
+    assert!((download_rect.y() - dislike_rect.y()).abs() < 1.0);
+    resize(&ui, 420, 720);
+    let (download_rect, dislike_rect) = bounds();
+    assert!((download_rect.x() - dislike_rect.x()).abs() < 1.0);
+    assert!(download_rect.y() + download_rect.height() <= dislike_rect.y());
+    resize(&ui, 900, 650);
     let target_at_bottom = |name| {
         let target = named_widget(overview, name);
         let scroll = this.content_scroll.borrow().upgrade().unwrap();
@@ -1623,7 +1709,7 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
     pump(|| {
         this.widgets.stack.visible_child_name().as_deref() == Some("detail")
             && !this.model.borrow().busy
-            && super::tests::contains_text(this.widgets.detail.upcast_ref(), "Треков пока нет.")
+            && super::tests::contains_text(this.widgets.detail.upcast_ref(), TITLES[7])
     });
     assert!(super::tests::contains_text(
         this.widgets.detail.upcast_ref(),
@@ -1637,17 +1723,27 @@ fn native_collection_downloads_and_dislikes_open_from_the_collection() {
     native_click(&ui, &target_at_bottom("music-collection-open-downloads"));
     pump(|| {
         this.widgets.stack.visible_child_name().as_deref() == Some("detail")
-            && super::tests::contains_text(
-                this.widgets.detail.upcast_ref(),
-                "Нет треков в доступном кеше.",
-            )
+            && super::tests::contains_text(this.widgets.detail.upcast_ref(), &downloaded_title)
     });
     assert!(super::tests::contains_text(
         this.widgets.detail.upcast_ref(),
         "Скачанное"
     ));
+    this.model.borrow_mut().offline = true;
+    this.offline_mode_changed();
+    pump(|| {
+        downloads.is_mapped() && !dislikes.is_mapped() && downloaded_rows.row_at_index(0).is_some()
+    });
+    let requires_online = downloaded_rows.row_at_index(0).unwrap();
+    assert!(!requires_online.is_activatable());
+    assert_eq!(
+        requires_online.tooltip_text().as_deref(),
+        Some("Для воспроизведения нужен интернет")
+    );
+    assert!(downloads.width() > overview.width() / 2);
     ui.music.close();
     ui.window.close();
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

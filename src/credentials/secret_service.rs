@@ -333,7 +333,7 @@ impl Session<'_> {
         {
             return Err(StorageError::Corrupt);
         }
-        validate_token(&value)?;
+        parse_credential(&value)?;
         Ok(value)
     }
 }
