@@ -1666,16 +1666,35 @@ impl AudioCache {
         self.read_offline(lease, track, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn offline_playable(&self, lease: &Lease, track: ResourceKey) -> bool {
-        self.read_offline(lease, track, false)
-            .is_ok_and(|hit| hit.is_some())
+        self.offline_availability(lease, track).unwrap_or(false)
+    }
+
+    pub(crate) fn offline_availability(&self, lease: &Lease, track: ResourceKey) -> Result<bool> {
+        match self.read_offline(lease, track, false) {
+            Ok(hit) => Ok(hit.is_some()),
+            Err(error @ (CacheError::Busy | CacheError::Cancelled)) => Err(error),
+            Err(_) => Ok(false),
+        }
     }
 
     fn read_offline(&self, lease: &Lease, track: ResourceKey, touch: bool) -> Result<Option<Hit>> {
-        if self.0.authority.private_http() {
-            self.read_private_http(lease, track, touch)
-        } else {
-            self.read_cached(lease, track, true, touch)
+        let deadline = Instant::now() + Duration::from_millis(250);
+        loop {
+            let result = if self.0.authority.private_http() {
+                self.read_private_http(lease, track, touch)
+            } else {
+                self.read_cached(lease, track, true, touch)
+            };
+            match result {
+                Err(CacheError::Busy) if Instant::now() < deadline => {
+                    // A concurrent collection scan can briefly hold the file
+                    // gate. Wait on this worker and recheck the account lease.
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => return result,
+            }
         }
     }
 

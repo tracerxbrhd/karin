@@ -205,9 +205,11 @@ track metadata requests.
 A remembered credential in protected storage carries the account scope and
 display name established during successful online account validation. A cold
 start with confirmed disconnection opens account-scoped collection metadata,
-cached artwork and the eligible occurrences of the saved queue. The original
-position is restored for the same occurrence. If that entry is unavailable,
-the next available local selection stays paused. A lapsed online token can
+cached artwork and the eligible occurrences of the saved queue. Offline cache
+reads retry brief disk contention on their worker. A still-busy store leaves
+the saved queue eligible for retry. The original position is restored for the
+same occurrence. If that entry is unavailable, the next available local
+selection stays paused. A lapsed online token can
 still carry the previously verified local identity. Reconnect revalidates
 the account before enabling online actions and preserves current local
 playback. An explicit account denial or logout retires the saved session.

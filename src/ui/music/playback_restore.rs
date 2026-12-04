@@ -117,7 +117,10 @@ fn offline_tracks(
             return Err(());
         }
         let resource = ResourceKey::track(&id).map_err(|_| ())?;
-        if !cache.offline_playable(lease, resource) {
+        if !cache
+            .offline_availability(lease, resource)
+            .map_err(|_| ())?
+        {
             continue;
         }
         let description = cache

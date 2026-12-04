@@ -122,6 +122,40 @@ fn private_http_policy_reopens_real_complete_records_without_online_authority() 
 }
 
 #[test]
+fn offline_read_retries_while_another_worker_holds_the_cache_gate() {
+    use std::{sync::mpsc, thread};
+
+    let (_sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        100,
+    );
+    let guard = cache.io().unwrap();
+    let (scheduled, started) = mpsc::channel();
+    let (completed, result) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            scheduled.send(()).unwrap();
+            completed.send(cache.get_offline(&lease, track)).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let while_busy = result.recv_timeout(Duration::from_millis(25));
+        drop(guard);
+        assert!(matches!(while_busy, Err(mpsc::RecvTimeoutError::Timeout)));
+        let hit = result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.admit().unwrap().as_ref(), structural_mp3());
+    });
+}
+
+#[test]
 fn offline_presence_does_not_authorize_legacy_stale_or_revalidation_only_records() {
     for (directive, binding, receipt_age, expected) in [
         ("private", None, 100, CacheError::NeedsOnline),

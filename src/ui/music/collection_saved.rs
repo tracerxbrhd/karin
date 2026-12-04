@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Additional collection views and read-only access to the saved library.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use super::*;
 use crate::{
-    audio_cache::{AudioCache, Lease, Presence, ResourceKey},
+    audio_cache::{AudioCache, CacheError, Lease, Presence, ResourceKey},
     cache::CacheLease,
     catalog_cache::CachedCatalog,
 };
@@ -13,6 +16,8 @@ use crate::{
 const DOWNLOADS: &str = "Скачанное";
 const DISLIKES: &str = "Мои дизлайки";
 const DOWNLOADS_SOURCE: &str = "collection-downloads";
+const DOWNLOADS_STATUS: &str = "music-downloads-status";
+const DOWNLOADS_BUSY: &str = "Кеш сейчас занят. Обновите список, чтобы повторить.";
 const PREVIEW_ROWS: usize = 4;
 const DOWNLOADS_PAGE: usize = 50;
 const LEGACY_READS: usize = 128;
@@ -79,6 +84,10 @@ impl TrackPreview {
     fn reset(&self, status: &str) {
         clear_list(&self.rows);
         self.rows.set_visible(status.is_empty());
+        self.set_status(status);
+    }
+
+    fn set_status(&self, status: &str) {
         self.status.set_text(status);
         self.status.set_visible(!status.is_empty());
     }
@@ -308,7 +317,7 @@ impl Controller {
             .saved
             .downloads_view
             .replace(Some((view.downgrade(), page)));
-        view.append(&text("Проверяем кеш…", "dim-label"));
+        downloads_detail_status(&view, "Проверяем кеш…");
         self.refresh_downloads_if_visible();
     }
 
@@ -421,10 +430,19 @@ impl Controller {
             let saved = &this.collection_overview.saved;
             saved.downloads_running.set(false);
             if saved.preview_account.get() == account && admitted.0.presence_current(&admitted.1) {
-                let tracks = result.ok().flatten();
-                this.render_downloads_preview(tracks.as_deref());
-                if let Some((view, page)) = this.visible_downloads_detail() {
-                    this.render_downloads(&view, page, tracks);
+                let result = result.unwrap_or(Err(CacheError::Unavailable));
+                let detail = this.visible_downloads_detail();
+                if matches!(result, Err(CacheError::Busy)) {
+                    saved.downloads.set_status(DOWNLOADS_BUSY);
+                    if let Some((view, _)) = detail {
+                        downloads_detail_status(&view, DOWNLOADS_BUSY);
+                    }
+                } else {
+                    let tracks = result.ok();
+                    this.render_downloads_preview(tracks.as_deref());
+                    if let Some((view, page)) = detail {
+                        this.render_downloads(&view, page, tracks);
+                    }
                 }
             } else {
                 saved.downloads_dirty.set(true);
@@ -742,6 +760,20 @@ impl Controller {
     }
 }
 
+fn downloads_detail_status(view: &gtk::Box, message: &str) {
+    if let Some(status) = view
+        .last_child()
+        .and_downcast::<gtk::Label>()
+        .filter(|status| status.widget_name() == DOWNLOADS_STATUS)
+    {
+        status.set_text(message);
+    } else {
+        let status = text(message, "dim-label");
+        status.set_widget_name(DOWNLOADS_STATUS);
+        view.append(&status);
+    }
+}
+
 fn saved_playback_context(
     title: &str,
     tracks: &[LocalTrack],
@@ -809,7 +841,7 @@ fn local_tracks(tracks: Vec<Track>, audio: Option<&(AudioCache, Lease)>) -> Vec<
             let offline = stored
                 && audio.is_some_and(|(cache, lease)| {
                     ResourceKey::track(&track.id)
-                        .is_ok_and(|track| cache.offline_playable(lease, track))
+                        .is_ok_and(|track| cache.offline_availability(lease, track) == Ok(true))
                 });
             LocalTrack {
                 track,
@@ -825,8 +857,11 @@ fn downloaded_tracks(
     cache: &AudioCache,
     lease: &Lease,
     catalog: Option<(CachedCatalog, CacheLease)>,
-) -> Option<Vec<LocalTrack>> {
-    let library = cache.stored_track_metadata(lease).ok()?;
+) -> Result<Vec<LocalTrack>, CacheError> {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let library = download_read(cache, lease, deadline, || {
+        cache.stored_track_metadata(lease)
+    })?;
     let mut tracks: BTreeMap<String, Track> = library
         .tracks
         .into_iter()
@@ -836,15 +871,68 @@ fn downloaded_tracks(
         && let Some((catalog, catalog_lease)) = catalog
     {
         // Older files have no description. Look for corresponding track
-        // names in a bounded set of saved collection pages and verify their
-        // media below. New records do not trigger this compatibility scan.
-        collect_legacy_candidates(&catalog, &catalog_lease, &mut tracks);
+        // names in a bounded set of saved collection pages. Complete modern
+        // records have already been verified by stored_track_metadata.
+        let mut legacy = BTreeMap::new();
+        collect_legacy_candidates(&catalog, &catalog_lease, &mut legacy);
+        legacy.retain(|id, _| !tracks.contains_key(id));
+        let mut legacy = legacy.into_values();
+        loop {
+            let chunk = legacy.by_ref().take(PRESENCE_BATCH).collect::<Vec<_>>();
+            if chunk.is_empty() {
+                break;
+            }
+            let keys = chunk
+                .iter()
+                .map(|track| ResourceKey::track(&track.id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let presence = download_read(cache, lease, deadline, || cache.presence(lease, &keys))?;
+            tracks.extend(
+                chunk
+                    .into_iter()
+                    .zip(presence)
+                    .filter_map(|(track, presence)| {
+                        (presence == Presence::Stored).then(|| (track.id.clone(), track))
+                    }),
+            );
+        }
     }
-    let audio = (cache.clone(), lease.clone());
-    let mut tracks = local_tracks(tracks.into_values().collect(), Some(&audio));
-    tracks.retain(|track| track.stored);
+    let mut tracks = tracks
+        .into_values()
+        .map(|track| {
+            let key = ResourceKey::track(&track.id)?;
+            let offline = cache.offline_availability(lease, key)?;
+            Ok(LocalTrack {
+                track,
+                stored: true,
+                offline,
+            })
+        })
+        .collect::<Result<Vec<_>, CacheError>>()?;
     tracks.sort_by_cached_key(|track| (track.track.title.to_lowercase(), track.track.id.clone()));
-    cache.presence_current(lease).then_some(tracks)
+    cache
+        .presence_current(lease)
+        .then_some(tracks)
+        .ok_or(CacheError::Cancelled)
+}
+
+fn download_read<T>(
+    cache: &AudioCache,
+    lease: &Lease,
+    deadline: Instant,
+    mut read: impl FnMut() -> Result<T, CacheError>,
+) -> Result<T, CacheError> {
+    loop {
+        if !cache.presence_current(lease) {
+            return Err(CacheError::Cancelled);
+        }
+        match read() {
+            Err(CacheError::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
 }
 
 pub(super) fn collect_legacy_candidates(
