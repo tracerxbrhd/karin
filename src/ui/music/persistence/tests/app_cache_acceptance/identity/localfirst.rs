@@ -3,6 +3,7 @@
 //! Original CC0 MP3s and the published legacy offer/XML shape exercise bounded
 //! private HTTP freshness. These tests make no live-service acceptance claim.
 use super::*;
+use crate::audio_cache::{CacheError, ResourceKey};
 
 const CASES: [&str; 19] = [
     "localfirst-first",
@@ -140,6 +141,8 @@ pub(super) fn run_parent() {
     let mut saved_mode = Mode::default();
     let mut reports = Vec::new();
     for phase in CASES {
+        let restores_access = phase == "localfirst-restored";
+        let validates_http = revalidates(phase) || restores_access;
         if first(phase) {
             if phase == "localfirst-heuristic-first" {
                 directory = Directory::new();
@@ -168,6 +171,10 @@ pub(super) fn run_parent() {
             m.preview = false;
             m.protection = false;
             m.unavailable = false;
+            // The refreshed signature has a different validator scope. After
+            // refusal, prove that the same bytes are again authorized using
+            // the complete representation digest on the metadata-only HEAD.
+            m.digest = restores_access;
             match phase {
                 "localfirst-signed-replica" => {
                     m.host = true;
@@ -250,13 +257,17 @@ pub(super) fn run_parent() {
             if first(phase) {
                 2
             } else {
-                u64::from(refill(phase) || revalidates(phase) || refresh(phase))
+                u64::from(refill(phase) || validates_http || refresh(phase))
             }
         );
         assert_eq!(
             after.heads - before.heads,
-            u64::from(revalidates(phase) || refresh(phase))
+            u64::from(validates_http || refresh(phase))
         );
+        if restores_access {
+            assert_eq!(after.conditional_heads, before.conditional_heads);
+            assert_eq!(after.not_modified, before.not_modified);
+        }
         assert_eq!(
             after.media_bytes - before.media_bytes,
             if first(phase) {
@@ -313,7 +324,7 @@ pub(super) fn run_parent() {
         if first(phase) || refill(phase) || refresh(phase) {
             saved_mode = server.mode.lock().unwrap().clone();
         }
-        reports.push(json!({"phase":phase,"pid":result.pid,"passed":true,"first_source":result.first_source,"replay_source":result.replay_source,"before":before,"after":after,"before_files":before_files,"after_files":after_files,"expected_bytes":input.bytes,"expected_payload_sha256":expected_sha,"application_binding_changed":application_binding_changed,"validator_free_first_save":phase=="localfirst-first","fresh_local_hit":!first(phase)&&!refill(phase)&&!denied(phase)&&!revalidates(phase)&&!refresh(phase),"fresh_response_refresh":refresh(phase),"http_revalidation":revalidates(phase),"selected_variant_changed":refill(phase),"details":details}));
+        reports.push(json!({"phase":phase,"pid":result.pid,"passed":true,"first_source":result.first_source,"replay_source":result.replay_source,"before":before,"after":after,"before_files":before_files,"after_files":after_files,"expected_bytes":input.bytes,"expected_payload_sha256":expected_sha,"application_binding_changed":application_binding_changed,"validator_free_first_save":phase=="localfirst-first","fresh_local_hit":!first(phase)&&!refill(phase)&&!denied(phase)&&!validates_http&&!refresh(phase),"fresh_response_refresh":refresh(phase),"http_revalidation":validates_http,"selected_variant_changed":refill(phase),"details":details}));
     }
     assert_eq!(
         reports
@@ -344,6 +355,15 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         },
     );
     assert!(this.model.borrow().queue.current().is_none());
+    let (cache, lease) = this.audio_cache_binding().unwrap();
+    let restored_track =
+        (phase == "localfirst-restored").then(|| ResourceKey::track("42").unwrap());
+    if let Some(track) = restored_track {
+        assert!(matches!(
+            cache.get_offline(&lease, track),
+            Err(CacheError::Revoked)
+        ));
+    }
     pointer(&ui.window, &row);
     let source = if denied(phase) {
         "none"
@@ -426,8 +446,10 @@ pub(super) fn run_child(input: &Input, phase: &str) {
         cached_controls(this);
     }
     pump_until(|| this.cache_work_settled_for_test());
-    let (cache, _) = this.audio_cache_binding().unwrap();
     pump_until(|| cache.lookup_settled_for_test());
+    if let Some(track) = restored_track {
+        assert!(cache.offline_playable(&lease, track));
+    }
     let details = json!({"phase":phase,"pid":std::process::id(),"passed":true,"source":source,"startup_stored_without_player":existing,"sha256_checked_by_production_lookup":!denied(phase),"real_cached_gstreamer_source":source=="cached-file"||replay.is_some(),"mpris_pause_play_seek_volume_next_previous":controls,"queue_first_save":first(phase)});
     close_child(&ui, this);
     fs::write(
