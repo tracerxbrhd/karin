@@ -31,6 +31,19 @@ pub(super) struct CollectionSaved {
 }
 
 impl CollectionSaved {
+    pub(super) fn set_login_available(&self, available: bool) {
+        self.banner.set_title(if available {
+            "Сохранённая коллекция доступна. Подключитесь к Яндекс Музыке снова."
+        } else {
+            "Нет подключения. Доступна сохранённая коллекция."
+        });
+        self.banner.set_button_label(Some(if available {
+            "Войти"
+        } else {
+            "Проверить подключение"
+        }));
+    }
+
     pub(super) fn new() -> Self {
         let offline = gtk::Box::new(gtk::Orientation::Vertical, 10);
         offline.set_visible(false);
@@ -114,7 +127,7 @@ impl Controller {
         let weak = Rc::downgrade(self);
         saved.banner.connect_button_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
-                this.retry_offline_session();
+                this.retry_offline_session_manually();
             }
         });
         let weak = Rc::downgrade(self);
@@ -302,7 +315,7 @@ impl Controller {
         self.append_saved_track_rows(view, DOWNLOADS, &tracks[start..end], true);
     }
 
-    fn saved_catalog_binding(&self) -> Option<(CachedCatalog, CacheLease)> {
+    pub(super) fn saved_catalog_binding(&self) -> Option<(CachedCatalog, CacheLease)> {
         let catalog = self.cached_catalog()?;
         let lease = catalog.cache().lease()?;
         Some((catalog, lease))
@@ -493,6 +506,8 @@ impl Controller {
             }
             let status = if !item.track.available {
                 Some("Трек недоступен")
+            } else if downloads && item.offline {
+                Some("Доступен офлайн")
             } else if (offline || downloads) && item.stored && !item.offline {
                 Some("Для воспроизведения нужен интернет")
             } else if offline && !item.stored {
@@ -607,7 +622,7 @@ fn downloaded_tracks(
     cache.presence_current(lease).then_some(tracks)
 }
 
-fn collect_legacy_candidates(
+pub(super) fn collect_legacy_candidates(
     catalog: &CachedCatalog,
     lease: &CacheLease,
     tracks: &mut BTreeMap<String, Track>,

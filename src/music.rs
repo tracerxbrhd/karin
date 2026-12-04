@@ -82,6 +82,17 @@ pub enum MusicError {
     Http(u16),
 }
 impl MusicError {
+    pub(crate) fn confirms_access_refusal(self) -> bool {
+        matches!(
+            self,
+            Self::AccessDenied
+                | Self::Forbidden
+                | Self::MissingScopes
+                | Self::Restricted
+                | Self::Http(401 | 403 | 451)
+        )
+    }
+
     /// Fixed diagnostic vocabulary. Never include the endpoint, query, service
     /// message or personal response material in an operation report.
     pub fn category(self) -> &'static str {
@@ -584,7 +595,16 @@ impl MusicService {
             Ok((uid, name))
         })();
         let mut cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
-        if cache.epoch != epoch || token.is_expired() {
+        if cache.epoch != epoch || token.is_invalidated() {
+            return Err(MusicError::Unauthenticated);
+        }
+        // A crossed local expiry cancels successful validation, while an
+        // actual refusal received for this same attempt remains authoritative.
+        if token.is_expired()
+            && !outcome
+                .as_ref()
+                .is_err_and(|error| error.confirms_access_refusal())
+        {
             return Err(MusicError::Unauthenticated);
         }
         let (uid, name) = outcome?;

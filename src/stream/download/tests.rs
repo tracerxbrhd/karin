@@ -227,6 +227,35 @@ fn cancellation_during_request_rejects_the_response_before_body_processing() {
 }
 
 #[test]
+fn confirmed_media_refusals_survive_request_cancellation() {
+    for (status, header, reason) in [
+        (403, "", Reason::AccessDenied),
+        (451, "", Reason::ContentRestricted),
+        (200, "Cache-Control: no-store\r\n", Reason::NoStore),
+    ] {
+        let (listener, resolver, remote) = setup();
+        let cancellation = DeliveryCancellation::new();
+        let server_cancellation = cancellation.clone();
+        let server = thread::spawn(move || {
+            let mut stream = accepted(&listener);
+            assert_safe_request(&receive(&mut stream));
+            server_cancellation.cancel();
+            write!(stream, "HTTP/1.1 {status} Fixture\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        assert_eq!(
+            resolver
+                .download_response(&remote, &token(), &cancellation)
+                .unwrap_err(),
+            DownloadError {
+                reason,
+                status: Some(status)
+            }
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn disconnected_server_yields_safe_network_category_without_raw_transport_error() {
     let (listener, resolver, remote) = setup();
     drop(listener);

@@ -240,10 +240,16 @@ impl PreparedAudioOffer {
 /// request's namespace/group/file path. Its XML host/path are physical placement
 /// and may be rewritten by regional delivery. Keep the complete opaque path;
 /// neither a basename nor the legacy MD5 address checksum identifies bytes.
+#[cfg(test)]
 fn logical_descriptor_object(url: &Url) -> Option<[u8; 32]> {
+    logical_descriptor_object_at(url, None)
+}
+
+fn logical_descriptor_object_at(url: &Url, fixture_origin: Option<&Url>) -> Option<[u8; 32]> {
     let trusted = url.scheme() == "https"
         && url.host_str() == Some("storage.mds.yandex.net")
-        && url.port_or_known_default() == Some(443);
+        && url.port_or_known_default() == Some(443)
+        || fixture_origin.is_some_and(|origin| url.origin() == origin.origin());
     #[cfg(test)]
     let trusted = trusted
         || (url.scheme() == "http"
@@ -460,7 +466,10 @@ impl StreamResolver {
             return Err(report);
         }
         let offer = PreparedAudioOffer {
-            logical: logical_descriptor_object(&url),
+            logical: logical_descriptor_object_at(
+                &url,
+                self.transport.metadata_fixture_origin.as_ref(),
+            ),
             url,
             bitrate,
             variant: selected_variant(bitrate, gain),

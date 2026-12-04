@@ -6,10 +6,11 @@
 use gstreamer::{self as gst, prelude::*};
 use reqwest::Url;
 use serde_json::{Value, json};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,6 +20,10 @@ use std::{
 };
 
 const TOKEN: &str = "karin-original-local-acceptance";
+const ACCOUNT_ID: &str = "1234";
+const ACCOUNT_NAME: &str = "Original local fixture";
+const VALIDATED_FILE: &str = ".validated-original-fixture-account";
+const VALIDATED_CONTENT: &str = "Original fixture account validated by Karin\n";
 
 /// Can only be created with the listener owned by this explicit composition.
 #[derive(Clone)]
@@ -39,11 +44,12 @@ impl Origin {
 
 pub struct ApplicationFixture {
     pub(crate) origin: Origin,
+    credential_checkpoint: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     server: Option<thread::JoinHandle<()>>,
 }
 impl ApplicationFixture {
-    pub fn new() -> Result<Self, &'static str> {
+    pub fn new(offline_cache: bool) -> Result<Self, &'static str> {
         // This diagnostic never reads a desktop profile or protected login.
         for key in [
             "XDG_CONFIG_HOME",
@@ -67,7 +73,8 @@ impl ApplicationFixture {
             }
         }
         let config = std::env::var_os("XDG_CONFIG_HOME").unwrap();
-        let marker = std::path::Path::new(&config).join(".karin-original-fixture");
+        let config = Path::new(&config);
+        let marker = config.join(".karin-original-fixture");
         if marker.exists() {
             if std::fs::read_to_string(&marker).ok().as_deref()
                 != Some("original-local-fixture-v1\n")
@@ -122,7 +129,7 @@ impl ApplicationFixture {
                         let media = media.clone();
                         let origin = worker_origin.clone();
                         workers.push(thread::spawn(move || {
-                            let _ = serve(stream, &origin, &media);
+                            let _ = serve(stream, &origin, &media, offline_cache);
                         }));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -137,13 +144,30 @@ impl ApplicationFixture {
         });
         Ok(Self {
             origin,
+            credential_checkpoint: offline_cache.then(|| config.join(VALIDATED_FILE)),
             stop,
             server: Some(server),
         })
     }
     pub(crate) fn token(&self) -> crate::session::AccessToken {
-        crate::session::AccessToken::new(zeroize::Zeroizing::new(TOKEN.into()), None)
+        fixture_token()
     }
+
+    pub(crate) fn restores_fixture_account(&self) -> bool {
+        self.credential_checkpoint.is_some()
+    }
+
+    pub(crate) fn credential_store(&self) -> crate::credentials::CredentialStore {
+        use crate::credentials::CredentialStore;
+        self.credential_checkpoint.as_ref().map_or_else(
+            || CredentialStore::with_backend(NoCredentials),
+            |path| CredentialStore::with_backend(FixtureAccount(path.clone())),
+        )
+    }
+}
+
+fn fixture_token() -> crate::session::AccessToken {
+    crate::session::AccessToken::new(zeroize::Zeroizing::new(TOKEN.into()), None)
 }
 impl Drop for ApplicationFixture {
     fn drop(&mut self) {
@@ -208,7 +232,12 @@ fn reply(stream: &mut TcpStream, status: u16, content: &str, body: &[u8]) -> std
     )?;
     stream.write_all(body)
 }
-fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Result<()> {
+fn serve(
+    mut stream: TcpStream,
+    origin: &Origin,
+    media: &[u8],
+    offline_cache: bool,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut head = Vec::new();
@@ -264,8 +293,8 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
         "/account/status" => {
             json!({
                 "result": {"account": {
-                    "uid": 1234,
-                    "displayName": "Original local fixture"
+                    "uid": ACCOUNT_ID.parse::<u32>().unwrap(),
+                    "displayName": ACCOUNT_NAME
                 }}
             })
         }
@@ -548,10 +577,12 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
             json!({"result":{"track":{"id":parts[2]},"similarTracks":[]}})
         }
         _ if parts.len() == 4 && parts[1] == "tracks" && parts[3] == "download-info" => {
-            let descriptor = origin
-                .url()
-                .join(&format!("download-info/{}", parts[2]))
-                .unwrap();
+            let object = if offline_cache {
+                format!("download-info/music-original/{}", parts[2])
+            } else {
+                format!("download-info/{}", parts[2])
+            };
+            let descriptor = origin.url().join(&object).unwrap();
             json!({"result": [{
                 "codec": "mp3", "bitrateInKbps": 128,
                 "preview": false, "direct": false,
@@ -564,6 +595,16 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
         }
         _ if url.path().starts_with("/get-mp3/") => {
             eprintln!("Karin executable fixture: request=original-audio credential-free=true");
+            let policy = if offline_cache {
+                // Older than the one-hour heuristic even upon receipt, while
+                // still within the bounded disconnected-use window.
+                format!(
+                    "Cache-Control: private\r\nAge: 3601\r\nDate: {}\r\nETag: \"karin-original-cc0-v1\"\r\nLast-Modified: Tue, 14 Nov 2023 22:13:20 GMT\r\n",
+                    http_date()?
+                )
+            } else {
+                "Cache-Control: no-store\r\n".to_owned()
+            };
             if let Some(range) = header("Range")
                 .and_then(|s| s.strip_prefix("bytes="))
                 .and_then(|s| s.split_once('-'))
@@ -579,7 +620,7 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
                 }
                 write!(
                     stream,
-                    "HTTP/1.1 206 Fixture\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 206 Fixture\r\nContent-Type: audio/mpeg\r\n{policy}Accept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     media.len(),
                     end - start + 1
                 )?;
@@ -588,7 +629,15 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
                 }
                 return Ok(());
             }
-            return reply(&mut stream, 200, "audio/mpeg", media);
+            write!(
+                stream,
+                "HTTP/1.1 200 Fixture\r\nContent-Type: audio/mpeg\r\n{policy}Accept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                media.len()
+            )?;
+            if method != "HEAD" {
+                stream.write_all(media)?;
+            }
+            return Ok(());
         }
         _ => json!({"result":[]}),
     };
@@ -598,6 +647,23 @@ fn serve(mut stream: TcpStream, origin: &Origin, media: &[u8]) -> std::io::Resul
         "application/json",
         result.to_string().as_bytes(),
     )
+}
+
+fn http_date() -> std::io::Result<String> {
+    let date = gtk::glib::DateTime::now_utc().map_err(std::io::Error::other)?;
+    let weekday =
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][(date.day_of_week() - 1) as usize];
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][(date.month() - 1) as usize];
+    Ok(format!(
+        "{weekday}, {:02} {month} {:04} {:02}:{:02}:{:02} GMT",
+        date.day_of_month(),
+        date.year(),
+        date.hour(),
+        date.minute(),
+        date.second()
+    ))
 }
 
 /// This composition has no access to the desktop credential backend.
@@ -627,5 +693,98 @@ impl crate::credentials::CredentialBackend for NoCredentials {
         _: &crate::credentials::Cancellation,
     ) -> Result<(), crate::credentials::StorageError> {
         Ok(())
+    }
+}
+
+/// Stores a checkpoint for the one generated account, never the token itself.
+/// Only an ordinary successful online validation can confirm this fixture's
+/// initial synthetic account before the offline restart.
+struct FixtureAccount(PathBuf);
+
+impl FixtureAccount {
+    fn account() -> crate::credentials::SavedAccount {
+        crate::credentials::SavedAccount::new(
+            crate::cache::AccountScope::from_account_id(ACCOUNT_ID).unwrap(),
+            ACCOUNT_NAME,
+        )
+    }
+}
+
+impl crate::credentials::CredentialBackend for FixtureAccount {
+    fn probe(
+        &self,
+        cancel: &crate::credentials::Cancellation,
+    ) -> Result<crate::credentials::BackendKind, crate::credentials::StorageError> {
+        cancel.check()?;
+        Ok(crate::credentials::BackendKind::SecretService)
+    }
+
+    fn load(
+        &self,
+        cancel: &crate::credentials::Cancellation,
+    ) -> Result<Option<crate::session::AccessToken>, crate::credentials::StorageError> {
+        use crate::credentials::StorageError;
+        cancel.check()?;
+        let mut token = fixture_token();
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(&self.0)
+        {
+            Ok(file) => {
+                let metadata = file.metadata().map_err(|_| StorageError::Io)?;
+                if !metadata.is_file()
+                    || metadata.permissions().mode() & 0o077 != 0
+                    || metadata.len() != VALIDATED_CONTENT.len() as u64
+                {
+                    return Err(StorageError::Corrupt);
+                }
+                let mut value = String::new();
+                file.take(VALIDATED_CONTENT.len() as u64 + 1)
+                    .read_to_string(&mut value)
+                    .map_err(|_| StorageError::Io)?;
+                if value != VALIDATED_CONTENT {
+                    return Err(StorageError::Corrupt);
+                }
+                token.set_saved_account(Self::account());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(StorageError::Io),
+        }
+        Ok(Some(token))
+    }
+
+    fn save_validated(
+        &self,
+        token: &crate::session::AccessToken,
+        cancel: &crate::credentials::Cancellation,
+    ) -> Result<(), crate::credentials::StorageError> {
+        use crate::credentials::StorageError;
+        cancel.check()?;
+        if token.expose() != TOKEN || token.saved_account() != Some(&Self::account()) {
+            return Err(StorageError::Permission);
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&self.0)
+            .map_err(|_| StorageError::Io)?;
+        file.write_all(VALIDATED_CONTENT.as_bytes())
+            .map_err(|_| StorageError::Io)?;
+        file.sync_all().map_err(|_| StorageError::Io)
+    }
+
+    fn delete(
+        &self,
+        cancel: &crate::credentials::Cancellation,
+    ) -> Result<(), crate::credentials::StorageError> {
+        use crate::credentials::StorageError;
+        cancel.check()?;
+        match std::fs::remove_file(&self.0) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(StorageError::Io),
+        }
     }
 }

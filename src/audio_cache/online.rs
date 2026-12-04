@@ -31,6 +31,7 @@ struct RegisteredWrite {
     active: bool,
     explicit: bool,
     revoked: bool,
+    has_newer_attempt: bool,
 }
 
 fn same_grant(left: &StorageGrant, right: &StorageGrant) -> bool {
@@ -67,6 +68,10 @@ impl OnlineState {
         let deadline = now
             .checked_add(QUEUED_WRITE_LIMIT)
             .ok_or(CacheError::Limit)?;
+        self.mark_new_attempt(presented.identity, presented.revision);
+        let has_newer_attempt = self.writes.iter().any(|(revision, write)| {
+            *revision > presented.revision && write.presented.identity == presented.identity
+        });
         self.writes.insert(
             presented.revision,
             RegisteredWrite {
@@ -76,9 +81,18 @@ impl OnlineState {
                 active: false,
                 explicit,
                 revoked: false,
+                has_newer_attempt,
             },
         );
         Ok(())
+    }
+
+    fn mark_new_attempt(&mut self, identity: ResourceIdentity, revision: u64) {
+        for (_, write) in self.writes.range_mut(..revision) {
+            if write.presented.identity == identity {
+                write.has_newer_attempt = true;
+            }
+        }
     }
 }
 
@@ -175,7 +189,9 @@ impl StorageAuthority for OnlineStreamAuthority {
         state.current = None;
         state.pending = None;
         state.consumed_write = None;
-        state.sequence = state.next_revision()?;
+        let sequence = state.next_revision()?;
+        state.mark_new_attempt(identity, sequence);
+        state.sequence = sequence;
         state.pending = Some((identity, false));
         Ok(OnlineCheck {
             identity,
@@ -350,10 +366,11 @@ impl StorageAuthority for OnlineStreamAuthority {
 
     fn revoke_writes(&self, identity: &ResourceIdentity, sequence: u64) -> bool {
         if let Ok(mut state) = self.state.lock() {
-            // An explicit transfer may retire its own refused data. Do not
-            // treat it as a new foreground access check, including if newer
-            // playback of this exact resource has superseded the refusal.
-            let newer_playback = state.sequence > sequence
+            // An active transfer remains scoped to its selected resource even
+            // when an unrelated track is now playing. A newer attempt for the
+            // same resource supersedes retirement even once it has finished.
+            let foreground_revision = state.sequence;
+            let newer_playback = foreground_revision > sequence
                 && (state
                     .pending
                     .is_some_and(|(pending, _)| pending == *identity)
@@ -361,11 +378,20 @@ impl StorageAuthority for OnlineStreamAuthority {
                         .current
                         .is_some_and(|(current, _)| current.identity == *identity));
             if let Some(write) = state.writes.get_mut(&sequence)
-                && write.explicit
                 && write.presented.identity == *identity
+                && (write.explicit || (foreground_revision != sequence && write.active))
             {
+                if newer_playback || write.has_newer_attempt {
+                    if write.explicit {
+                        write.revoked = true;
+                    }
+                    return false;
+                }
                 write.revoked = true;
-                return !newer_playback;
+                state.writes.retain(|revision, registered| {
+                    *revision == sequence || registered.presented.identity != *identity
+                });
+                return true;
             }
             if state.sequence != sequence
                 || !(state
@@ -388,6 +414,26 @@ impl StorageAuthority for OnlineStreamAuthority {
             return true;
         }
         false
+    }
+
+    fn revoke_playback(&self, identity: &ResourceIdentity) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .writes
+                .retain(|_, registered| registered.presented.identity != *identity);
+            if state
+                .current
+                .is_some_and(|(current, _)| current.identity == *identity)
+            {
+                state.current = None;
+            }
+            if state
+                .pending
+                .is_some_and(|(pending, _)| pending == *identity)
+            {
+                state.pending = None;
+            }
+        }
     }
 }
 

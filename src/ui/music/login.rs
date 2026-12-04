@@ -18,7 +18,8 @@ use crate::{
 
 impl Controller {
     pub(super) fn open_login(self: &Rc<Self>) {
-        if self.model.borrow().closed || self.model.borrow().account_valid {
+        let offline = self.offline_login_available();
+        if self.model.borrow().closed || (self.model.borrow().account_valid && !offline) {
             return;
         }
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
@@ -29,7 +30,7 @@ impl Controller {
             }
             return;
         }
-        if !self.prepare_interactive_login() {
+        if self.persistence_blocks_login() || (!offline && !self.prepare_interactive_login()) {
             return;
         }
         let Some(window) = self.window.upgrade() else {
@@ -74,7 +75,7 @@ impl Controller {
             let mut model = self.model.borrow_mut();
             model.auth_busy = true;
             model.busy = true;
-            model.generation
+            self.login_generation.get()
         };
         self.render_controls();
         if self.login_host_ready(&window) {
@@ -96,7 +97,7 @@ impl Controller {
             let current = {
                 let model = this.model.borrow();
                 !model.closed
-                    && model.generation == generation
+                    && this.login_generation.get() == generation
                     && this
                         .login_dialog
                         .borrow()
@@ -129,8 +130,11 @@ impl Controller {
     }
 
     pub(super) fn dismiss_login(&self) {
+        self.cancel_offline_login_token();
         let dialog = self.login_dialog.borrow_mut().take();
         if let Some(dialog) = dialog {
+            self.login_generation
+                .set(self.login_generation.get().wrapping_add(1));
             self.retiring_logins
                 .borrow_mut()
                 .push(dialog.dialog.downgrade());
@@ -151,6 +155,12 @@ impl Controller {
 
     pub(super) fn cancel_login(&self) {
         if self.login_dialog.borrow().is_none() {
+            return;
+        }
+        if self.offline_session() {
+            self.reset_offline_login_attempt();
+            self.dismiss_login();
+            self.render_controls();
             return;
         }
         self.cancel_radio();
@@ -196,6 +206,7 @@ impl Controller {
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        self.cancel_offline_login_token();
         let generation = {
             let mut model = self.model.borrow_mut();
             if model.closed {
@@ -204,15 +215,19 @@ impl Controller {
             if let Some(attempt) = model.attempt.take() {
                 attempt.cancel();
             }
-            if let Some(token) = model.token.take() {
-                token.invalidate();
+            if !model.offline {
+                if let Some(token) = model.token.take() {
+                    token.invalidate();
+                }
+                model.generation += 1;
+                model.view_generation += 1;
+                model.account_valid = false;
             }
-            model.generation += 1;
-            model.view_generation += 1;
-            model.account_valid = false;
             model.auth_busy = true;
             model.busy = true;
-            model.generation
+            let generation = self.login_generation.get().wrapping_add(1);
+            self.login_generation.set(generation);
+            generation
         };
         if let Some(service) = &self.service {
             service.clear_session();
@@ -251,7 +266,9 @@ impl Controller {
 
     fn current_attempt(&self, generation: u64) -> bool {
         let model = self.model.borrow();
-        !model.closed && model.generation == generation && self.login_dialog.borrow().is_some()
+        !model.closed
+            && self.login_generation.get() == generation
+            && self.login_dialog.borrow().is_some()
     }
 
     fn present_attempt(self: &Rc<Self>, attempt: Arc<AuthAttempt>, generation: u64) {
@@ -469,6 +486,12 @@ impl Controller {
     }
 
     fn auth_failed(&self, error: AuthError) {
+        if self.offline_session() {
+            self.show_offline_login_failure(&error.to_string());
+            return;
+        }
+        self.login_generation
+            .set(self.login_generation.get().wrapping_add(1));
         self.clear_cache_presence();
         self.cancel_radio();
         self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::AccountChanged);
@@ -501,6 +524,10 @@ impl Controller {
             token.invalidate();
             return;
         }
+        if self.offline_session() && self.login_dialog.borrow().is_some() {
+            self.authenticate_offline(token);
+            return;
+        }
         self.retire_playback_restore();
         self.retire_playlist_management();
         self.clear_cache_presence();
@@ -526,6 +553,9 @@ impl Controller {
         if self.service.is_none() {
             self.session_validation_failed(MusicError::Configuration);
             self.auth_failed(AuthError::Configuration);
+            return;
+        }
+        if self.restore_offline_without_online_access() {
             return;
         }
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
@@ -563,7 +593,11 @@ impl Controller {
                     }
                 }
                 Err(error) => {
-                    if this.restore_offline_on_connection_failure(error) {
+                    if this.restore_offline_on_connection_failure(error)
+                        || (error == MusicError::Unauthenticated
+                            && this.online_credential_expired()
+                            && this.restore_offline_without_online_access())
+                    {
                         return;
                     }
                     this.session_validation_failed(error);
@@ -597,6 +631,100 @@ impl Controller {
                     }
                     this.render_controls();
                 }
+            },
+        );
+    }
+
+    fn cancel_offline_login_token(&self) {
+        if let Some(token) = self.offline_login_token.borrow_mut().take() {
+            token.invalidate();
+            if let Some(service) = &self.service {
+                service.clear_session();
+            }
+        }
+    }
+
+    fn reset_offline_login_attempt(&self) {
+        self.cancel_offline_login_token();
+        self.login_generation
+            .set(self.login_generation.get().wrapping_add(1));
+        let mut model = self.model.borrow_mut();
+        if let Some(attempt) = model.attempt.take() {
+            attempt.cancel();
+        }
+        model.auth_busy = false;
+        model.busy = false;
+    }
+
+    fn show_offline_login_failure(&self, message: &str) {
+        self.reset_offline_login_attempt();
+        if let Some(dialog) = self.login_dialog.borrow().as_ref() {
+            dialog.unavailable("Не удалось восстановить подключение", message);
+        }
+        self.render_controls();
+    }
+
+    fn authenticate_offline(self: &Rc<Self>, token: AccessToken) {
+        let Some(service) = self.service.clone() else {
+            self.show_offline_login_failure("Яндекс Музыка недоступна.");
+            return;
+        };
+        let generation = self.login_generation.get();
+        self.offline_login_token.replace(Some(token.clone()));
+        if let Some(dialog) = self.login_dialog.borrow().as_ref() {
+            dialog.loading("Проверка доступа к Яндекс Музыке…");
+        }
+        self.persistence_job(
+            move || {
+                let account = service.account(&token)?;
+                let scope = service.cache_scope(&token)?;
+                Ok::<_, MusicError>((account, scope))
+            },
+            move |this, result| {
+                if !this.current_attempt(generation) || !this.offline_session() {
+                    return;
+                }
+                let (account, scope) = match result {
+                    Ok(Ok((account, scope))) if this.offline_scope_matches(&scope) => (account, scope),
+                    Ok(Ok(_)) => {
+                        this.show_offline_login_failure("Войдите в аккаунт сохранённой коллекции. Для смены аккаунта сначала выйдите из текущего.");
+                        return;
+                    }
+                    Ok(Err(error)) => {
+                        this.show_offline_login_failure(music_error_message(error).1);
+                        return;
+                    }
+                    Err(()) => {
+                        this.show_offline_login_failure("Проверка входа не завершилась. Повторите попытку.");
+                        return;
+                    }
+                };
+                if !this.offline_login_available() {
+                    this.show_offline_login_failure("Подключение потеряно. Сохранённая коллекция остаётся доступной.");
+                    return;
+                }
+                if this.offline_login_token.borrow().as_ref().is_none_or(AccessToken::is_expired) {
+                    this.show_offline_login_failure("Срок нового входа истёк. Повторите попытку.");
+                    return;
+                }
+                let Some(token) = this.offline_login_token.borrow_mut().take() else { return };
+                this.cancel_pending_playback_restore();
+                {
+                    let mut model = this.model.borrow_mut();
+                    model.token = Some(token);
+                    model.offline = false;
+                    model.auth_busy = false;
+                    model.busy = false;
+                    if let Some(attempt) = model.attempt.take() {
+                        attempt.cancel();
+                    }
+                }
+                this.can_create_playlist.set(true);
+                this.widgets.account.set_text(&account.display_name);
+                this.session_validated(scope, &account.display_name);
+                this.dismiss_login();
+                this.offline_mode_changed();
+                this.render_controls();
             },
         );
     }

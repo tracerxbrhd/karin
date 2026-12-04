@@ -49,22 +49,10 @@ pub(super) fn revalidate(
         let (response, started) = send(request, remote, token, cancellation)?;
         let status = response.status().as_u16();
         if !matches!(status, 206 | 304) {
-            return Err(if status == 451 {
-                Reason::ContentRestricted
-            } else if matches!(status, 401 | 403) {
-                Reason::AccessDenied
-            } else {
-                Reason::RangeUnsupported
-            });
+            return Err(no_store(&response).unwrap_or(Reason::RangeUnsupported));
         }
         validate_response(response, started, stored, remote)?
     } else {
-        if status == 451 {
-            return Err(Reason::ContentRestricted);
-        }
-        if matches!(status, 401 | 403) {
-            return Err(Reason::AccessDenied);
-        }
         if !matches!(status, 200 | 304) {
             return Err(Reason::UnsupportedStatus);
         }
@@ -140,7 +128,16 @@ fn send(
     current(remote, token, cancellation)?;
     let started = Instant::now();
     let result = request.send();
-    current(remote, token, cancellation)?;
+    if let Some(reason) = result
+        .as_ref()
+        .ok()
+        .and_then(|response| refusal_status(response.status().as_u16()))
+    {
+        return Err(reason);
+    }
+    if let Err(state) = current(remote, token, cancellation) {
+        return Err(result.as_ref().ok().and_then(no_store).unwrap_or(state));
+    }
     result.map(|response| (response, started)).map_err(|error| {
         if error.is_timeout() {
             Reason::Timeout
@@ -148,6 +145,23 @@ fn send(
             Reason::Network
         }
     })
+}
+
+pub(super) fn refusal_status(status: u16) -> Option<Reason> {
+    match status {
+        401 | 403 => Some(Reason::AccessDenied),
+        451 => Some(Reason::ContentRestricted),
+        _ => None,
+    }
+}
+
+pub(super) fn no_store(response: &Response) -> Option<Reason> {
+    let headers = selected_headers(response).ok()?;
+    matches!(
+        ResponsePolicy::parse(response.status().as_u16(), headers),
+        Err(Reason::NoStore)
+    )
+    .then_some(Reason::NoStore)
 }
 
 fn validate_response(

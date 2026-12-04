@@ -514,9 +514,7 @@ impl Controller {
 
     pub(super) fn publish_mpris(&self) {
         let model = self.model.borrow();
-        let ready = model.account_valid
-            && !model.closed
-            && model.token.as_ref().is_some_and(|t| !t.is_expired());
+        let ready = model.account_valid && !model.closed && player::token_allows_playback(&model);
         let selected = if ready { model.queue.current() } else { None };
         let key = selected
             .and_then(|_| model.queue.current_occurrence_id())

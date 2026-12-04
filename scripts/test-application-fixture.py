@@ -4,8 +4,9 @@
 
 Uses native AT-SPI discovery and accessible Click events, plus actual XTest
 keyboard, typing and backdrop-pointer events. No controller or Gtk test API.
-The executable owns all synthetic HTTP/audio. No credentials or live account.
-Run inside dbus-run-session + Xvfb; at-spi2-registryd must be available.
+The executable owns all synthetic HTTP/audio. No live credentials or account.
+Use Xvfb and at-spi2-registryd. Offline cache mode starts a private session bus;
+the other modes expect an existing private session bus.
 """
 
 import argparse
@@ -14,6 +15,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import time
 from collections import deque
 from gi.repository import Gio, GLib
@@ -36,7 +39,38 @@ parser.add_argument("--registry", default="/usr/libexec/at-spi2-registryd")
 parser.add_argument(
     "--welcome-only", action="store_true", help="Drive signed-out startup and cancel login"
 )
+parser.add_argument(
+    "--offline-cache-acceptance",
+    action="store_true",
+    help="Seed the original MP3 online, then reopen in a separate network namespace",
+)
+parser.add_argument(
+    "--flatpak-ref",
+    help="Use an installed test Flatpak for offline acceptance, with the exact ELF as binary",
+)
 args = parser.parse_args()
+if args.offline_cache_acceptance and args.welcome_only:
+    parser.error("Select one fixture mode")
+if args.flatpak_ref and (not args.offline_cache_acceptance or not os.environ.get("FLATPAK_USER_DIR")):
+    parser.error("Flatpak acceptance requires --offline-cache-acceptance and an isolated FLATPAK_USER_DIR")
+if args.offline_cache_acceptance and not os.environ.get("KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS"):
+    # Keep portals and wallets from auto-activating against the live session.
+    # The driver starts its own accessibility registry on this test-only bus.
+    with tempfile.TemporaryDirectory(prefix="karin-offline-acceptance-bus-") as temporary:
+        bus_config = Path(temporary) / "session.conf"
+        bus_config.write_text('''<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type><listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth>
+  <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
+</busconfig>
+''')
+        result = subprocess.run(
+            ["dbus-run-session", "--config-file", str(bus_config), "--",
+             sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+            env={**os.environ, "KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS": "1"},
+            timeout=100,
+        )
+        raise SystemExit(result.returncode)
 driver_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 out = args.out.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -52,6 +86,10 @@ env.update(
     KARIN_LYRICS_DIAGNOSTICS="1",
     G_DEBUG="fatal-warnings",
 )
+if args.offline_cache_acceptance:
+    # A Flatpak must observe its own routing table, not a desktop portal's
+    # report about the host connection.
+    env.update(GIO_USE_NETWORK_MONITOR="netlink", KARIN_AUDIO_CACHE_DIAGNOSTICS="1")
 # Exercise the retired style value through the ordinary settings loader.
 # This is a migration fixture, never an available presentation.
 profile_marker = out / "config" / ".karin-original-fixture"
@@ -66,7 +104,7 @@ settings.write_text(
             "preferences": {
                 "ui_style": "liquid-glass",
                 "appearance": args.theme,
-                "remember_login": False,
+                "remember_login": args.offline_cache_acceptance,
                 "lyrics_external_auto": False,
             },
         }
@@ -75,7 +113,65 @@ settings.write_text(
 settings.chmod(0o600)
 application_log = out / "application.log"
 binary = args.binary.resolve()
-version = subprocess.check_output([str(binary), "--version"], text=True)
+if args.flatpak_ref:
+    deployed = Path(subprocess.check_output(
+        ["flatpak", "info", "--user", "--show-location", args.flatpak_ref], text=True,
+    ).strip()).resolve(strict=True)
+    installation = Path(os.environ["FLATPAK_USER_DIR"]).resolve(strict=True)
+    assert deployed.is_relative_to(installation), "Flatpak is outside the isolated installation"
+    installed_elf = deployed / "files" / "bin" / "karin"
+    assert hashlib.file_digest(installed_elf.open("rb"), "sha256").hexdigest() == hashlib.file_digest(
+        binary.open("rb"), "sha256"
+    ).hexdigest(), "the supplied ELF must match the installed Flatpak"
+parent_network = os.readlink("/proc/self/ns/net") if args.offline_cache_acceptance else None
+network_check = r'''
+parent_network=$1
+shift
+if test -n "$parent_network"; then
+    network=$(readlink /proc/self/ns/net)
+    interfaces=$(awk -F: 'NR > 2 { gsub(/[[:space:]]/, "", $1); print $1 }' /proc/net/dev)
+    test "$network" != "$parent_network"
+    test "$interfaces" = lo
+    test "$(awk 'NR > 1 { count++ } END { print count+0 }' /proc/net/route)" -eq 0
+    test -z "$(cat /proc/net/if_inet6)"
+    result=$(LC_ALL=C bash -c ': > /dev/tcp/127.0.0.1/9' 2>&1 || true)
+    case "$result" in
+        *'Network is unreachable'*) ;;
+        *) printf 'Offline loopback unexpectedly has a route\n' >&2; exit 1 ;;
+    esac
+    printf 'Karin offline acceptance: namespace=%s interfaces=lo ipv4_routes=0 ipv6_addresses=0 loopback=unreachable\n' "$network"
+fi
+if test -e /.flatpak-info; then
+    export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+fi
+exec "$@"
+'''
+
+
+def launch_command(arguments, *, offline=False):
+    if args.flatpak_ref:
+        profile_keys = [f"XDG_{kind.upper()}_HOME" for kind in ("config", "cache", "data", "state")]
+        fixture_keys = ["GTK_A11Y", "GIO_USE_NETWORK_MONITOR", "KARIN_AUDIO_CACHE_DIAGNOSTICS"]
+        command = [
+            "flatpak", "run", "--user", "--no-documents-portal", "--no-a11y-bus",
+            "--socket=session-bus", f"--filesystem={out}",
+        ]
+        command.extend(f"--env={key}={env[key]}" for key in profile_keys + fixture_keys)
+        if offline:
+            command.append("--unshare=network")
+        return command + [
+            "--command=sh", args.flatpak_ref, "-eu", "-c", network_check, "sh",
+            parent_network if offline else "", "/app/bin/karin", *arguments,
+        ]
+    if offline:
+        return [
+            "unshare", "--user", "--map-current-user", "--net", "--",
+            "sh", "-eu", "-c", network_check, "sh", parent_network, str(binary), *arguments,
+        ]
+    return [str(binary), *arguments]
+
+
+version = subprocess.check_output(launch_command(["--version"]), env=env, text=True)
 assert (
     "Source commit: " in version and "Profile: " in version and "Package: " in version
 )
@@ -666,6 +762,120 @@ def exercise_welcome(window_id):
 
 
 
+def offline_cache_acceptance():
+    global app, application_log, window
+    title = "^Karin — original local acceptance fixture$"
+    binary_args = ["--application-fixture", "--offline-cache-acceptance"]
+
+    def launch(filename, *, offline=False):
+        global app, application_log, window
+        application_log = out / filename
+        with application_log.open("w") as log:
+            app = subprocess.Popen(
+                launch_command(binary_args, offline=offline),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        window = wait(
+            lambda: subprocess.run(
+                ["xdotool", "search", "--onlyvisible", "--name", title],
+                text=True,
+                stdout=subprocess.PIPE,
+                timeout=4,
+            ).stdout.splitlines(),
+            "isolated fixture window",
+        )[0]
+        input_("windowfocus", "--sync", window)
+        return app.pid
+
+    def mpris(name):
+        try:
+            return media_property(name)
+        except GLib.Error:
+            return None
+
+    def confirmed_account():
+        checkpoint = out / "config" / ".validated-original-fixture-account"
+        if not checkpoint.is_file():
+            return False
+        preferences = json.loads(settings.read_text())["preferences"]
+        return preferences["remember_login"] and not preferences.get("forget_pending", False)
+
+    audio_root = out / "cache" / "io.github.tracerxbrhd.Karin" / "audio"
+    track = "Original river song"
+    online_pid = launch("fixture-online.log")
+    wait(confirmed_account, "account validated and remembered by ordinary session flow")
+    open_liked_collection()
+    click(track_row(track, "online saved favorites"))
+    wait(lambda: mpris("PlaybackStatus") == "Playing" and audio_requests() >= 1,
+         "online playback of original fixture recording")
+
+    def complete_record():
+        media_files = list(audio_root.rglob("media.bin"))
+        if len(media_files) == 1:
+            media = media_files[0]
+            if (media.parent / "http").is_file() and (media.parent / "header").is_file():
+                return media
+        return None
+
+    media = wait(complete_record, "ordinary whole MP3 cache publication")
+    checksum = hashlib.sha256(media.read_bytes()).hexdigest()
+    assert media.stat().st_size > 10000 and audio_requests() >= 2
+    saved_position = wait(
+        lambda: (position if (position := mpris("Position")) and position >= 1_500_000 else None),
+        "online playback established a nonzero continuation",
+    )
+    key("ctrl+q")
+    assert app.wait(timeout=12) == 0, "online process did not close normally"
+
+    offline_pid = launch("fixture-offline.log", offline=True)
+    assert offline_pid != online_pid, "offline run must start a new process"
+    namespace_line = next(line for line in application_log.read_text().splitlines()
+                          if line.startswith("Karin offline acceptance: namespace="))
+    widget("Нет подключения. Доступна сохранённая коллекция.")
+    wait(lambda: mpris("PlaybackStatus") == "Playing" and
+         (mpris("Metadata") or {}).get("xesam:title") == track, "cold last track resumed automatically")
+    resumed_position = wait(
+        lambda: (position if (position := mpris("Position")) and position >= saved_position - 350_000 else None),
+        "cold playback restored the last position",
+    )
+    wait(lambda: (mpris("Position") or 0) > resumed_position + 100_000,
+         "automatically resumed offline position advanced")
+    wait(lambda: log_contains("representation-validated"), "cache source confirms restored playback")
+    capture("offline-cache-resumed")
+    playerctl("stop")
+    wait(lambda: mpris("PlaybackStatus") == "Stopped", "restored playback stopped before manual test")
+    widget("Мне нравится", "button")
+    widget("Мои плейлисты", "button")
+    click(widget("Скачанное", "button"))
+    widget("Доступен офлайн", "label")
+    click(track_row(track, "offline downloads"))
+    wait(lambda: mpris("PlaybackStatus") == "Playing", "offline GStreamer playback")
+    position = mpris("Position")
+    wait(lambda: (mpris("Position") or 0) > (position or 0) + 100_000,
+         "offline decoded position advanced")
+    wait(lambda: log_contains("representation-validated"), "native cache source confirms playback")
+    assert audio_requests() == 0, "offline process reached its loopback provider"
+    assert hashlib.sha256(media.read_bytes()).hexdigest() == checksum, "offline cache bytes changed"
+    capture("offline-cache-playing")
+    key("ctrl+q")
+    assert app.wait(timeout=12) == 0, "offline process did not close normally"
+    result = dict(
+        result="PASS", fixture="offline-cache-acceptance", real_account=False,
+        package="flatpak" if args.flatpak_ref else "native",
+        version=version, driver_sha256=driver_sha256,
+        binary_sha256=hashlib.sha256((args.binary_artifact or binary).read_bytes()).hexdigest(),
+        online_pid=online_pid, offline_pid=offline_pid,
+        network=namespace_line, media_sha256=checksum, offline_media_requests=0,
+        current_account_restored=True, downloads_available=True,
+        automatic_resume=True, saved_position_us=saved_position, resumed_position_us=resumed_position,
+        playback_source="cached-file", decoded_position_advanced=True,
+    )
+    (out / "receipt.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(result, ensure_ascii=False))
+
+
 record = []
 try:
     if registry is not None:
@@ -673,6 +883,9 @@ try:
             ["gdbus", "wait", "--session", "--timeout=5", "org.a11y.atspi.Registry"],
             check=True,
         )
+    if args.offline_cache_acceptance:
+        offline_cache_acceptance()
+        raise SystemExit(0)
     startup = ["--ui-fixture"] if args.welcome_only else [
         "--application-fixture", "--open-link", "https://music.yandex.ru/track/46",
     ]

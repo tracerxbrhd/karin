@@ -8,7 +8,9 @@ fn disconnected(monitor: &gio::NetworkMonitor) -> bool {
     !monitor.is_network_available()
         || matches!(
             monitor.connectivity(),
-            gio::NetworkConnectivity::Local | gio::NetworkConnectivity::Portal
+            gio::NetworkConnectivity::Local
+                | gio::NetworkConnectivity::Limited
+                | gio::NetworkConnectivity::Portal
         )
 }
 
@@ -50,6 +52,41 @@ impl Controller {
         may_restore_offline(error, self.network_disconnected()) && self.enter_offline(true)
     }
 
+    pub(in crate::ui::music) fn restore_offline_without_online_access(self: &Rc<Self>) -> bool {
+        (self.network_disconnected() || self.online_credential_expired())
+            && self.enter_offline(true)
+    }
+
+    pub(in crate::ui::music) fn enter_offline_after_delivery_loss(self: &Rc<Self>) -> bool {
+        self.network_disconnected() && self.enter_offline(false)
+    }
+
+    pub(in crate::ui::music) fn online_credential_expired(&self) -> bool {
+        self.model.borrow().token.as_ref().is_some_and(|token| {
+            !token.is_invalidated() && token.is_expired() && token.saved_account().is_some()
+        })
+    }
+
+    pub(in crate::ui::music) fn retain_expired_local_account(self: &Rc<Self>) -> bool {
+        self.online_credential_expired() && (self.offline_session() || self.enter_offline(false))
+    }
+
+    pub(in crate::ui::music) fn offline_login_available(&self) -> bool {
+        self.offline_session() && self.online_credential_expired() && !self.network_disconnected()
+    }
+
+    pub(in crate::ui::music) fn offline_scope_matches(&self, scope: &AccountScope) -> bool {
+        self.persistence.borrow().scope.as_ref() == Some(scope)
+    }
+
+    pub(in crate::ui::music) fn retry_offline_session_manually(self: &Rc<Self>) {
+        if self.offline_login_available() {
+            self.open_login();
+        } else {
+            self.retry_offline_session();
+        }
+    }
+
     fn network_disconnected(&self) -> bool {
         let p = self.persistence.borrow();
         #[cfg(test)]
@@ -62,6 +99,7 @@ impl Controller {
     }
 
     pub(super) fn enter_offline(self: &Rc<Self>, restoring: bool) -> bool {
+        let expired = self.online_credential_expired();
         let account = {
             let model = self.model.borrow();
             if model.closed || model.offline || (!restoring && !model.account_valid) {
@@ -70,7 +108,7 @@ impl Controller {
             model
                 .token
                 .as_ref()
-                .filter(|token| !token.is_expired())
+                .filter(|token| !token.is_invalidated())
                 .and_then(AccessToken::saved_account)
                 .cloned()
         };
@@ -106,8 +144,18 @@ impl Controller {
             p.scope = Some(account.scope.clone());
             p.phase = Phase::Idle;
             p.retry = Retry::Restore;
-            p.status = "Нет подключения. Доступна сохранённая коллекция на этом устройстве.".into();
-            if let Some(cache) = &p.cache {
+            p.status = if expired {
+                "Срок входа в Яндекс Музыку истёк. Сохранённая коллекция доступна."
+            } else {
+                "Нет подключения. Доступна сохранённая коллекция на этом устройстве."
+            }
+            .into();
+            if let Some(cache) = &p.cache
+                && (restoring
+                    || !cache
+                        .lease()
+                        .is_some_and(|lease| lease.matches_scope(&account.scope)))
+            {
                 cache.bind(Some(account.scope.clone()));
             }
         }
@@ -125,14 +173,15 @@ impl Controller {
         self.clear_pending_catalog_link();
         self.clear_cache_presence();
         self.cancel_radio();
-        if self.is_wave_queue() {
+        let interrupted = if self.is_wave_queue() {
             self.stop_music_engine();
             self.model.borrow_mut().queue.clear();
             self.render_queue();
             self.render_music_player();
+            None
         } else {
-            self.retire_online_playback_requests();
-        }
+            self.retire_online_playback_requests()
+        };
         self.cancel_playlist_cache();
         self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::AccountChanged);
         self.cancel_delivery();
@@ -143,7 +192,7 @@ impl Controller {
         }
         let settings = self.persistence.borrow().settings.clone();
         self.bind_home_account(account.scope.clone(), settings);
-        self.bind_playback_account(account.scope);
+        self.bind_playback_account(account.scope.clone());
         self.apply_persistence_policy();
         self.widgets.account.set_text(&account.display_name);
         self.reset_status();
@@ -151,11 +200,27 @@ impl Controller {
         self.offline_mode_changed();
         self.render_controls();
         self.render_persistence();
+        if restoring {
+            self.start_playback_restore(account.scope);
+        } else if let Some((autoplay, position)) = interrupted {
+            self.request_music(autoplay, position);
+        }
         true
     }
 
     pub(in crate::ui::music) fn retry_offline_session(self: &Rc<Self>) {
-        if !self.offline_session() || self.requests.borrow().occupied(Operation::Account) {
+        if !self.offline_session()
+            || self.login_dialog.borrow().is_some()
+            || self.requests.borrow().occupied(Operation::Account)
+        {
+            return;
+        }
+        if self.online_credential_expired() {
+            self.persistence.borrow_mut().status =
+                "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова."
+                    .into();
+            self.render_controls();
+            self.render_persistence();
             return;
         }
         self.run(
@@ -166,6 +231,14 @@ impl Controller {
                 Ok(SavedAccount::new(scope, &account.display_name))
             },
             |this, result| {
+                if this.online_credential_expired() && result == Err(MusicError::Unauthenticated) {
+                    // A wall-clock expiry during the attempt is not a service refusal.
+                    this.persistence.borrow_mut().status =
+                        "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.".into();
+                    this.render_controls();
+                    this.render_persistence();
+                    return;
+                }
                 let account = match result {
                     Ok(account) if this.persistence.borrow().scope.as_ref() == Some(&account.scope) => account,
                     Ok(_) | Err(
@@ -215,7 +288,7 @@ impl Controller {
                 this.render_controls();
                 this.render_persistence();
                 if resume_startup {
-                    this.start_playback_restore(account.scope);
+                    this.resume_online_playback_restore(account.scope);
                 }
             },
         );

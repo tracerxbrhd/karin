@@ -160,11 +160,13 @@ impl State {
     pub(super) fn disabled() -> Self {
         Self::new(false)
     }
-    pub(super) fn application_fixture() -> Self {
+    pub(super) fn application_fixture(
+        fixture: &crate::application_fixture::ApplicationFixture,
+    ) -> Self {
         let mut state = Self::new(true);
         state.injected = Some((
             SettingsStore::for_application().expect("private fixture settings location"),
-            CredentialStore::with_backend(crate::application_fixture::NoCredentials),
+            fixture.credential_store(),
         ));
         state
     }
@@ -814,10 +816,7 @@ impl Controller {
     }
     pub(super) fn session_validation_failed(self: &Rc<Self>, error: MusicError) {
         self.retire_playback_restore();
-        let revoked = matches!(
-            error,
-            MusicError::Unauthenticated | MusicError::AccessDenied | MusicError::Http(401)
-        );
+        let revoked = error == MusicError::Unauthenticated || error.confirms_access_refusal();
         let restored = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled {
@@ -1233,7 +1232,7 @@ impl Controller {
     }
     fn retry_persistence(self: &Rc<Self>) {
         if self.offline_session() {
-            self.retry_offline_session();
+            self.retry_offline_session_manually();
             return;
         }
         let action = {
@@ -1286,13 +1285,16 @@ impl Controller {
         p.audio_cache = Some(cache);
     }
     pub(super) fn audio_cache_binding(&self) -> Option<(AudioCache, AudioLease)> {
+        if !self.persistence.borrow().values.cache_enabled {
+            return None;
+        }
+        self.audio_cache_scope_binding()
+    }
+
+    /// Keep confirmed-denial retirement scoped even while cache reuse is disabled.
+    pub(super) fn audio_cache_scope_binding(&self) -> Option<(AudioCache, AudioLease)> {
         let p = self.persistence.borrow();
-        if p.closed
-            || !p.ready
-            || !p.values.cache_enabled
-            || p.values.forget_pending
-            || p.audio_purge_pending
-        {
+        if p.closed || !p.ready || p.values.forget_pending || p.audio_purge_pending {
             return None;
         }
         let cache = p.audio_cache.clone()?;
@@ -1321,7 +1323,7 @@ impl Controller {
                 // request_audio_purge owns this fence. Reapplying appearance
                 // or other preferences must not refence a completed worker
                 // before GTK receives its successful cleanup result.
-            } else if !p.ready || !p.values.cache_enabled || p.values.forget_pending {
+            } else if !p.ready || p.values.forget_pending {
                 let _ = cache.bind(None);
             } else {
                 let current = match (cache.lease(), p.scope.as_ref()) {
@@ -1517,11 +1519,10 @@ impl Controller {
                 if !p.audio_purge_pending
                     && let Some(audio) = &p.audio_cache
                 {
-                    let _ = audio.bind(
-                        p.cache_admission_enabled()
-                            .then(|| p.scope.clone())
-                            .flatten(),
-                    );
+                    let scope = (!p.values.forget_pending)
+                        .then(|| p.scope.clone())
+                        .flatten();
+                    let _ = audio.bind(scope);
                 }
             }
             (

@@ -163,10 +163,33 @@ the selected quality and the same MP3 admission and quota. It reports the
 records still present after the operation. Storage errors leave admitted
 online playback usable.
 
-Audio reuse requires current Music access, a matching offer, complete MP3
-integrity and a fresh HTTP lease or positive revalidation. Validators apply to
-the exact compatible media URI. `no-store` retires retained data,
-`no-cache` requires validation and an inconclusive comparison plays online.
+A track has three separate cache states. **Presence** describes complete,
+integrity-checked local bytes. **Online reuse** compares the current Music
+offer with the cached variant and uses compatible HTTP freshness or positive
+revalidation. **Offline reuse** is a local decision from a previously verified
+account, the exact recorded representation and the admission rules below. A
+fresh online offer can avoid contacting the CDN on a cache hit. Offline
+resolution opens the verified local file directly through the same GStreamer
+player.
+
+HTTP offline admission requires the saved full, unprotected MP3 response,
+its authenticated application binding and a reliable recorded age. Fresh
+responses use the private HTTP freshness calculation. While disconnected,
+otherwise eligible stale responses can play up to 30 days of corrected age.
+That limit is Karin's local policy. Responses requiring validation through
+`no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
+retires local data. An explicit provider refusal fences local playback,
+including across process restarts. A connection failure preserves an eligible
+record and triggers offline resolution when network loss is confirmed.
+Independently licensed exact bytes can use their own offline grant.
+
+The private HTTP path uses the response policy and authenticated representation
+saved by the existing cache format. A prior Yandex CDN response with a strong
+ETag and Last-Modified can qualify even without an explicit freshness lifetime.
+Protected streams and previews are excluded by the existing resolver. The
+provider's official download feature remains a separate capability.
+[RFC 9111, disconnected reuse](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2.4) ·
+[Yandex Music help](https://yandex.ru/support/music/ru/listening-and-settings/app-settings)
 A completed audio record can include bounded normalized Track metadata in an
 optional header attribute, published atomically with the media and counted by
 the same budget. Downloads in My Collection lists verified records for the
@@ -175,14 +198,16 @@ record has no description. My Dislikes
 reads the account-bound reaction library through the existing membership and
 track metadata requests.
 
-A remembered credential in protected storage can carry the account scope
-and display name established during a successful online account validation.
-Offline entry requires that protected identity and a connectivity failure.
-Browsing is restricted to account-scoped saved collection metadata and cached
-artwork. Local audio requires an independent offline grant for the exact
-verified bytes. The current Yandex private HTTP admission permits only online
-reuse. Reconnect revalidates the account before enabling online actions, and
-an access denial retires the saved session. See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
+A remembered credential in protected storage carries the account scope and
+display name established during successful online account validation. A cold
+start with confirmed disconnection opens account-scoped collection metadata,
+cached artwork and the eligible occurrences of the saved queue. The original
+position is restored for the same occurrence. If that entry is unavailable,
+the next available local selection stays paused. A lapsed online token can
+still carry the previously verified local identity. Reconnect revalidates
+the account before enabling online actions and preserves current local
+playback. An explicit account denial or logout retires the saved session.
+See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 
 ## Presentation and desktop

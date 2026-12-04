@@ -557,6 +557,30 @@ fn delayed_validation_cannot_restore_account_after_logout() {
 }
 
 #[test]
+fn account_refusal_survives_expiry_during_the_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = MusicService::for_test(&format!("http://{}/", listener.local_addr().unwrap()));
+    let expires_at = Instant::now() + Duration::from_secs(1);
+    let account_token = AccessToken::new(Zeroizing::new(TOKEN.to_owned()), Some(expires_at));
+    let server = thread::spawn(move || {
+        let mut stream = accept(&listener);
+        assert!(read_request(&mut stream).starts_with("GET /account/status HTTP/1.1"));
+        thread::sleep(expires_at.saturating_duration_since(Instant::now()));
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+
+    assert_eq!(service.account(&account_token), Err(MusicError::Forbidden));
+    server.join().unwrap();
+    assert!(account_token.is_expired());
+    assert_eq!(
+        service.validate_session(&account_token),
+        Err(MusicError::Unauthenticated)
+    );
+}
+
+#[test]
 fn older_validation_cannot_overwrite_a_newer_token_account() {
     use std::sync::mpsc;
     const OTHER_ACCOUNT: &str =

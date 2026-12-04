@@ -32,8 +32,11 @@ impl AccessToken {
     /// Unknown provider expiry is not an invented successful refresh lifecycle.
     /// The API still rejects expired/revoked credentials independently.
     pub fn is_expired(&self) -> bool {
+        self.is_invalidated() || self.expires_at.is_some_and(|end| Instant::now() >= end)
+    }
+
+    pub(crate) fn is_invalidated(&self) -> bool {
         self.invalidated.load(Ordering::Acquire)
-            || self.expires_at.is_some_and(|end| Instant::now() >= end)
     }
 
     pub(crate) fn remaining_lifetime(&self) -> Option<std::time::Duration> {

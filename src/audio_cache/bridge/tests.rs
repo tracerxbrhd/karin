@@ -477,6 +477,62 @@ fn a_fresh_cached_offer_keeps_its_selected_bitrate_in_the_player() {
 }
 
 #[test]
+fn refused_fresh_record_needs_positive_cdn_validation_before_local_access_returns() {
+    let directory = Directory::new();
+    let http = Http::with_delivery_profile(
+        media(),
+        200,
+        "Cache-Control: private, max-age=3600\r\nETag: \"same-original-audio\"\r\n",
+        1234,
+        true,
+    );
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            crate::audio_cache::PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    let lease = cache.bind(Some(scope())).unwrap().unwrap();
+    cache_from_playback(http.select(&cache, &lease)).unwrap();
+    let initial = http.requested();
+    assert!(cache.offline_playable(&lease, key()));
+    assert_eq!(
+        http.requested(),
+        initial,
+        "local admission never uses the transport"
+    );
+
+    let refusal = cache.begin_online_check(&lease, key()).unwrap();
+    cache
+        .retire_http_refusal(&lease, refusal.identity, refusal.sequence)
+        .unwrap();
+    assert_eq!(
+        cache.get_offline(&lease, key()).unwrap_err(),
+        CacheError::Revoked
+    );
+    let recovered = http.select_ready(&cache, &lease);
+    assert!(recovered.source.is_cached());
+    drop(recovered);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !cache.lookup_settled_for_test() {
+        assert!(
+            Instant::now() < deadline,
+            "validated policy publication must finish"
+        );
+        thread::yield_now();
+    }
+    assert!(cache.offline_playable(&lease, key()));
+    assert_eq!(
+        http.requested(),
+        initial + 1,
+        "the prior refusal forces a fresh CDN check"
+    );
+    assert_eq!(http.media_get_requests.load(Ordering::Acquire), 2);
+}
+
+#[test]
 fn disabled_automatic_fill_preserves_network_playback_and_existing_hits() {
     let directory = Directory::new();
     let http = Http::new(media(), 200, "");
@@ -492,7 +548,7 @@ fn disabled_automatic_fill_preserves_network_playback_and_existing_hits() {
             "123",
             &DeliveryCancellation::new(),
             Some((cache.clone(), lease.clone())),
-            allow_fill,
+            OnlineCachePolicy::Reuse { fill: allow_fill },
         )
         .unwrap()
     };
@@ -1125,7 +1181,10 @@ fn speculative_lookup_contention_retains_complete_records_without_another_media_
             .fill
             .expect("speculative worker must distinguish miss from a retained record");
         assert!(fill.mode == FillMode::Speculative);
-        assert_eq!(fill.download(&mut None).unwrap(), !already_stored);
+        assert_eq!(
+            fill.download(&mut None, &mut None).unwrap(),
+            !already_stored
+        );
         assert_eq!(http.requested(), before + usize::from(!already_stored));
         assert_eq!(cache.stats().unwrap().entries, 1);
     }

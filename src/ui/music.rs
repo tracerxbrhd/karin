@@ -221,6 +221,8 @@ struct Controller {
     launch_browser: fn(&str) -> Result<(), AuthError>,
     window: glib::WeakRef<adw::ApplicationWindow>,
     login_dialog: RefCell<Option<LoginDialog>>,
+    login_generation: Cell<u64>,
+    offline_login_token: RefCell<Option<AccessToken>>,
     retiring_logins: RefCell<Vec<glib::WeakRef<adw::Dialog>>>,
     logout_confirmation: RefCell<Option<account::LogoutConfirmation>>,
     delivery_dialog: RefCell<Option<adw::Dialog>>,
@@ -322,15 +324,17 @@ impl MusicPane {
             Some(MusicService::for_application_fixture(&fixture.origin)),
             Arc::new(OfflineProvider),
             launch_system_browser,
-            persistence::State::application_fixture(),
+            persistence::State::application_fixture(fixture),
         );
         pane.controller.set_fixture_resolver(
             crate::stream::StreamResolver::for_application_fixture(&fixture.origin),
         );
         // Use the normal account-validation and library-loading worker path.
-        let controller = pane.controller.clone();
-        let token = fixture.token();
-        glib::idle_add_local_once(move || controller.authenticate(token));
+        if !fixture.restores_fixture_account() {
+            let controller = pane.controller.clone();
+            let token = fixture.token();
+            glib::idle_add_local_once(move || controller.authenticate(token));
+        }
         pane
     }
 
@@ -790,6 +794,8 @@ impl MusicPane {
             provider,
             launch_browser,
             login_dialog: RefCell::new(None),
+            login_generation: Cell::new(0),
+            offline_login_token: RefCell::new(None),
             retiring_logins: RefCell::new(Vec::new()),
             logout_confirmation: RefCell::new(None),
             delivery_dialog: RefCell::new(None),
@@ -1354,6 +1360,9 @@ impl Controller {
         self.widgets.account_menu.set_visible(ready);
         self.widgets.account_menu.set_sensitive(ready);
         self.collection_overview.set_offline(offline);
+        self.collection_overview
+            .saved
+            .set_login_available(offline && self.offline_login_available());
         self.widgets.nav_wave.set_visible(!offline);
         self.widgets.nav_playlists.set_visible(!offline);
         self.widgets.nav_discovery.set_visible(!offline);
@@ -1635,7 +1644,21 @@ impl Controller {
             self.finish_job(operation, serial);
             return;
         };
-        if token.is_expired() {
+        if token.is_invalidated()
+            || (token.is_expired()
+                && !(self.offline_session() && operation == Operation::SavedCollection))
+        {
+            if !token.is_invalidated()
+                && (self.retain_expired_local_account()
+                    || (operation == Operation::Account
+                        && self.restore_offline_without_online_access()))
+            {
+                if self.requests.borrow().current(operation, serial) {
+                    done(self, Err(MusicError::Unauthenticated));
+                }
+                self.finish_job(operation, serial);
+                return;
+            }
             self.logout();
             self.widgets
                 .status

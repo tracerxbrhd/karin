@@ -2,10 +2,13 @@
 //! Account-bound continuation of the ordinary queue. This never prepares audio.
 use super::*;
 use crate::{
-    cache::AccountScope,
+    audio_cache::{AudioCache, Lease as AudioLease, ResourceKey},
+    cache::{AccountScope, CacheLease},
+    catalog_cache::CachedCatalog,
     playback_session::{LoadStatus, PlaybackSessionStore, PlaybackSnapshot, SaveTicket},
 };
 use std::{
+    collections::BTreeMap,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -17,6 +20,7 @@ pub(super) struct State {
     scope: Option<AccountScope>,
     generation: u64,
     loading: bool,
+    cancellation: Option<gio::Cancellable>,
     restore_disallowed: bool,
     writes: usize,
     closing: bool,
@@ -37,6 +41,7 @@ impl Default for State {
             scope: None,
             generation: 0,
             loading: false,
+            cancellation: None,
             restore_disallowed: false,
             writes: 0,
             closing: false,
@@ -63,6 +68,14 @@ impl State {
     pub(super) fn loading(&self) -> bool {
         self.loading
     }
+
+    fn cancel_load(&mut self) {
+        if let Some(cancellation) = self.cancellation.take() {
+            cancellation.cancel();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.loading = false;
+    }
 }
 
 pub(super) enum Deletion {
@@ -88,6 +101,59 @@ impl Deletion {
     }
 }
 
+fn offline_tracks(
+    snapshot: &PlaybackSnapshot,
+    audio: Option<&(AudioCache, AudioLease)>,
+    catalog: Option<(CachedCatalog, CacheLease)>,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Track>, ()> {
+    let Some((cache, lease)) = audio else {
+        return Ok(Vec::new());
+    };
+    let mut tracks = Vec::new();
+    let mut legacy = None;
+    for id in snapshot.ids() {
+        if cancelled() || !cache.presence_current(lease) {
+            return Err(());
+        }
+        let resource = ResourceKey::track(&id).map_err(|_| ())?;
+        if !cache.offline_playable(lease, resource) {
+            continue;
+        }
+        let description = cache
+            .stored_track_description(lease, resource)
+            .map_err(|_| ())?;
+        let description = description.or_else(|| {
+            let (catalog, lease) = catalog.as_ref()?;
+            let legacy = legacy.get_or_insert_with(|| {
+                let mut tracks = BTreeMap::new();
+                super::collection_saved::collect_legacy_candidates(catalog, lease, &mut tracks);
+                tracks
+            });
+            legacy.get(&id).cloned()
+        });
+        let mut track = description.unwrap_or_else(|| Track {
+            id: id.clone(),
+            title: "Сохранённый трек".into(),
+            artists: Vec::new(),
+            artist_links: Vec::new(),
+            album_id: None,
+            album_title: None,
+            duration_ms: None,
+            cover: None,
+            explicit: false,
+            available: true,
+        });
+        // The metadata can be stored under a canonical alias of this resource.
+        // Keep the original validated selector for every saved occurrence.
+        track.id = id;
+        tracks.push(track);
+    }
+    (!cancelled() && cache.presence_current(lease))
+        .then_some(tracks)
+        .ok_or(())
+}
+
 impl Controller {
     pub(super) fn bind_playback_account(&self, scope: AccountScope) {
         let mut p = self.persistence.borrow_mut();
@@ -99,26 +165,43 @@ impl Controller {
     pub(super) fn retire_playback_restore(&self) {
         let mut p = self.persistence.borrow_mut();
         let state = &mut p.playback;
-        state.generation = state.generation.wrapping_add(1);
-        state.loading = false;
+        state.cancel_load();
         state.restore_disallowed = false;
         state.last = None;
         state.message = None;
         state.retry = false;
         state.delete_retry = false;
         state.suppressed = true;
-        if let Some(store) = &state.store {
+        // A newly opened window can share the previous window's closing
+        // writer before it has admitted its own account. Do not retire it.
+        if state.scope.is_some()
+            && let Some(store) = &state.store
+        {
             let _ = store.invalidate();
         }
     }
 
     pub(super) fn start_playback_restore(self: &Rc<Self>, scope: AccountScope) {
-        {
-            let model = self.model.borrow();
-            if !model.account_valid || model.offline || !model.queue.items().is_empty() {
-                return;
-            }
+        let (offline, token, session) =
+            {
+                let model = self.model.borrow();
+                if !model.account_valid || !model.queue.items().is_empty() {
+                    return;
+                }
+                let Some(token) = model.token.clone().filter(|token| {
+                    !token.is_invalidated() && (model.offline || !token.is_expired())
+                }) else {
+                    return;
+                };
+                (model.offline, token, model.generation)
+            };
+        let service = self.service.clone();
+        if !offline && service.is_none() {
+            return;
         }
+        let audio = offline.then(|| self.audio_cache_binding()).flatten();
+        let catalog = offline.then(|| self.saved_catalog_binding()).flatten();
+        let cancellation = gio::Cancellable::new();
         let (store, generation, serial) = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled
@@ -154,35 +237,28 @@ impl Controller {
             p.playback.scope = Some(scope.clone());
             p.playback.generation = p.playback.generation.wrapping_add(1);
             p.playback.loading = true;
+            p.playback.cancellation = Some(cancellation.clone());
             p.playback.suppressed = false;
             p.playback.retry = false;
             p.playback.message = Some("Проверяем сохранённую очередь…");
             (store, p.playback.generation, self.music_serial())
         };
-        let (token, service, session) = {
-            let model = self.model.borrow();
-            let Some(token) = model.token.clone().filter(|token| !token.is_expired()) else {
-                let mut p = self.persistence.borrow_mut();
-                p.playback.loading = false;
-                p.playback.message = None;
-                return;
-            };
-            let Some(service) = self.service.clone() else {
-                let mut p = self.persistence.borrow_mut();
-                p.playback.loading = false;
-                p.playback.message = None;
-                return;
-            };
-            (token, service, model.generation)
-        };
         self.render_persistence();
         let expected_scope = scope.clone();
+        let check_audio = audio.clone();
         self.persistence_job(
             move || {
                 let loaded = store.load(&scope).map_err(|_| ())?;
                 let status = loaded.status;
                 let Some(snapshot) = loaded.snapshot else { return Ok::<_, ()>((status, None)); };
-                let tracks = service.restore_tracks(&token, &snapshot.ids()).map_err(|_| ())?;
+                let cancelled = || cancellation.is_cancelled() || token.is_invalidated()
+                    || (!offline && token.is_expired());
+                if cancelled() { return Err(()); }
+                let tracks = if offline {
+                    offline_tracks(&snapshot, audio.as_ref(), catalog, cancelled)?
+                } else {
+                    service.ok_or(())?.restore_tracks(&token, &snapshot.ids()).map_err(|_| ())?
+                };
                 let restored = snapshot.restore(&tracks).map_err(|_| ())?;
                 Ok::<_, ()>((status, Some((snapshot, restored))))
             },
@@ -193,15 +269,20 @@ impl Controller {
                         return;
                     }
                     p.playback.loading = false;
+                    p.playback.cancellation = None;
                     p.playback.message = None;
                 }
                 // An explicit user selection wins over a slow restore, including
                 // a new selection of the same service ID at another occurrence.
                 let admissible = {
                     let model = this.model.borrow();
-                    model.generation == session && model.account_valid && model.queue.items().is_empty()
+                    model.generation == session && model.account_valid && model.offline == offline
+                        && model.token.as_ref().is_some_and(|token| !token.is_invalidated()
+                            && (offline || !token.is_expired()))
+                        && model.queue.items().is_empty()
                         && this.music_serial() == serial
                         && this.persistence.borrow().scope.as_ref() == Some(&expected_scope)
+                        && check_audio.as_ref().is_none_or(|(cache, lease)| cache.presence_current(lease))
                 };
                 if !admissible { this.render_persistence(); return; }
                 match result {
@@ -220,7 +301,13 @@ impl Controller {
                             let omitted = restored.omitted;
                             let resume_playing = restored.resume_playing;
                             let empty = restored.queue.items().is_empty();
-                            p.playback.message = Some(if empty {
+                            p.playback.message = Some(if offline && empty {
+                                "Для сохранённой очереди нет доступных офлайн-треков. Она сохранена до подключения."
+                            } else if offline && restored.current_changed {
+                                "Прежний трек недоступен офлайн. Выбран другой сохранённый трек."
+                            } else if offline && omitted != 0 {
+                                "Восстановлены доступные офлайн-треки из сохранённой очереди."
+                            } else if empty {
                                 "Сохранённые треки больше недоступны. Выберите музыку заново."
                             } else if restored.current_changed {
                                 "Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком."
@@ -234,6 +321,10 @@ impl Controller {
                                 "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить."
                             });
                             drop(p);
+                            if offline && empty {
+                                this.render_persistence();
+                                return;
+                            }
                             this.model.borrow_mut().queue = restored.queue;
                             this.present_restored_playback(position);
                             this.follow_current_occurrence();
@@ -257,6 +348,19 @@ impl Controller {
                 this.render_persistence();
             },
         );
+    }
+
+    pub(super) fn resume_online_playback_restore(self: &Rc<Self>, scope: AccountScope) {
+        self.cancel_pending_playback_restore();
+        self.start_playback_restore(scope);
+    }
+
+    pub(super) fn cancel_pending_playback_restore(&self) {
+        let mut p = self.persistence.borrow_mut();
+        if p.playback.loading {
+            p.playback.cancel_load();
+            p.playback.message = None;
+        }
     }
 
     pub(super) fn retry_playback_restore(self: &Rc<Self>) {
@@ -319,8 +423,7 @@ impl Controller {
         let cancelled = p.playback.loading || (p.playback.retry && !p.playback.delete_retry);
         p.playback.restore_disallowed = true;
         if cancelled {
-            p.playback.generation = p.playback.generation.wrapping_add(1);
-            p.playback.loading = false;
+            p.playback.cancel_load();
             p.playback.retry = false;
             p.playback.message = None;
         }
@@ -511,14 +614,15 @@ impl Controller {
         let task = {
             let mut p = self.persistence.borrow_mut();
             p.playback.closing = true;
-            p.playback.generation = p.playback.generation.wrapping_add(1);
+            let loading = p.playback.loading;
+            p.playback.cancel_load();
             if !self.model.borrow().account_valid
                 || !p.enabled
                 || !p.ready
                 || (p.values.forget_pending && confirmation.is_none())
                 || !p.values.remember_login
                 || p.playback.suppressed
-                || p.playback.loading
+                || loading
                 || p.playback.retry
             {
                 return;

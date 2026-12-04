@@ -81,6 +81,8 @@ pub(crate) struct PreparedSelection {
     file: Option<Arc<File>>,
     http: Option<http_policy::Metadata>,
     http_verified: bool,
+    prior_refusal: bool,
+    clear_refusal: bool,
     admission_deadline: Option<Instant>,
     rebase: Option<http_policy::Metadata>,
     touch: Option<Sender<Used>>,
@@ -95,6 +97,7 @@ pub(crate) enum Revalidation {
 struct Used {
     permit: StorageGrant,
     rebase: Option<http_policy::Metadata>,
+    clear_refusal: bool,
 }
 struct Slot(Arc<AtomicBool>);
 impl Drop for Slot {
@@ -139,7 +142,7 @@ impl AudioCache {
                         return Err(CacheError::Cancelled);
                     }
                     cache.0.authority.check_storage_prepared(&prepared)?;
-                    let (file, http) = {
+                    let (file, http, prior_refusal) = {
                         let _io = cache.io()?;
                         cache.lease_current(&lease)?;
                         let file = read_record(
@@ -153,12 +156,17 @@ impl AudioCache {
                         } else {
                             None
                         };
+                        let prior_refusal = http.is_some()
+                            && cache.http_refusal_pending_or_logged(
+                                identity.key(),
+                                &cache.path(identity.key()),
+                            )?;
                         let file = if cache.0.authority.private_http() && http.is_none() {
                             None
                         } else {
                             file
                         };
-                        (file, http)
+                        (file, http, prior_refusal)
                     };
                     cache.lease_current(&lease)?;
                     if worker_abandoned.load(Ordering::Acquire) {
@@ -173,6 +181,8 @@ impl AudioCache {
                             file: file.map(Arc::new),
                             http,
                             http_verified: false,
+                            prior_refusal,
+                            clear_refusal: false,
                             admission_deadline: None,
                             rebase: None,
                             touch: Some(touch),
@@ -204,23 +214,34 @@ impl AudioCache {
                             && let Ok(used) = used.recv_timeout(Duration::from_secs(35))
                             && cache.lease_current(&lease).is_ok()
                         {
-                            if let (Some(current), Some((media, stamp, previous))) =
-                                (used.rebase, original)
-                                && cache.rebase_http_record(
-                                    &lease,
-                                    HttpRebase {
-                                        permit: used.permit,
-                                        media,
-                                        stamp,
-                                        previous,
-                                        current,
-                                    },
-                                ) == Ok(true)
-                            {
-                                diagnostic::report(
-                                    diagnostic::Event::Checking,
-                                    diagnostic::Cause::BindingRebased,
-                                );
+                            if let Some((media, stamp, previous)) = original {
+                                let policy_current = used.rebase.is_none_or(|current| {
+                                    let rebased = cache.rebase_http_record(
+                                        &lease,
+                                        HttpRebase {
+                                            permit: used.permit,
+                                            media: media.clone(),
+                                            stamp: stamp.clone(),
+                                            previous,
+                                            current,
+                                        },
+                                    ) == Ok(true);
+                                    if rebased {
+                                        diagnostic::report(
+                                            diagnostic::Event::Checking,
+                                            diagnostic::Cause::BindingRebased,
+                                        );
+                                    }
+                                    rebased
+                                });
+                                if policy_current && used.clear_refusal {
+                                    let _ = cache.clear_http_refusal(
+                                        &lease,
+                                        used.permit,
+                                        &media,
+                                        &stamp,
+                                    );
+                                }
                             }
                             // Bookkeeping follows admission on this existing worker.
                             // Even a stalled filesystem cannot delay the audio path.
@@ -271,6 +292,9 @@ impl PreparedSelection {
         if !self.cache.0.authority.private_http() || self.file.is_none() {
             return Err(http_policy::Reason::ApplicationUnverified);
         }
+        if self.prior_refusal {
+            return Err(http_policy::Reason::PriorRefusal);
+        }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| http_policy::Reason::ClockUncertain)?;
@@ -319,6 +343,27 @@ impl PreparedSelection {
         Ok(match validated {
             http_policy::Validation::Same(fresh) => {
                 self.http_verified = true;
+                let shorter_offline_window = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .is_some_and(|time| {
+                        let now = time.as_secs();
+                        metadata.offline_window(now).is_ok_and(|before| {
+                            !fresh
+                                .offline_window(now)
+                                .is_ok_and(|after| after.expires_unix >= before.expires_unix)
+                        })
+                    });
+                if shorter_offline_window && !self.prior_refusal {
+                    // This policy must take effect even if the deferred
+                    // metadata exchange subsequently loses its disk slot.
+                    let _ = self.cache.retire_http_refusal(
+                        &self.lease,
+                        self.prepared.permission.identity,
+                        self.prepared.check.sequence,
+                    );
+                }
+                self.clear_refusal = self.prior_refusal || shorter_offline_window;
                 // Rebase current validators together with their URI. Never
                 // attach a new locator to the old replica's opaque ETag.
                 if metadata.uri_hash != fresh.uri_hash
@@ -344,6 +389,7 @@ impl PreparedSelection {
         self.file = None;
         self.http = None;
         self.http_verified = false;
+        self.clear_refusal = false;
         self.admission_deadline = None;
         self.rebase = None;
     }
@@ -355,11 +401,11 @@ impl PreparedSelection {
             .authority
             .check_storage_prepared(&self.prepared)?;
         // Fence refused-resource writes before any contended disk work.
-        self.cache.revoke_resource_writes(
+        self.cache.retire_http_refusal(
             &self.lease,
             self.prepared.permission.identity,
             self.prepared.check.sequence,
-        );
+        )?;
         let _io = self.cache.io()?;
         self.cache.lease_current(&self.lease)?;
         self.cache
@@ -383,6 +429,8 @@ impl PreparedSelection {
             touch,
             http: _,
             http_verified,
+            prior_refusal: _,
+            clear_refusal,
             admission_deadline,
             rebase,
         } = self;
@@ -406,15 +454,18 @@ impl PreparedSelection {
         let hit = file.map(|file| Hit {
             owner: Arc::downgrade(&cache.0),
             lease,
-            permit,
+            admission: ReadAdmission::Online(permit),
             file,
             admission_deadline,
-            offline: false,
         });
         if hit.is_some()
             && let Some(touch) = touch
         {
-            let _ = touch.send(Used { permit, rebase });
+            let _ = touch.send(Used {
+                permit,
+                rebase,
+                clear_refusal,
+            });
         }
         Ok(hit)
     }

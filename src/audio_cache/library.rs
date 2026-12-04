@@ -52,7 +52,46 @@ pub(crate) fn size(header: &Path) -> u64 {
     open_private(header).map_or(0, |file| attribute_size(&file) as u64)
 }
 
+fn owned_header(path: &Path, key: Key, account: Key) -> Option<File> {
+    private_dir(path).ok()?;
+    let mut file = open_private(&path.join("header")).ok()?;
+    let mut header = [0; 72];
+    file.read_exact(&mut header).ok()?;
+    (&header[..8] == MAGIC && header[8..40] == key && header[40..72] == account).then_some(file)
+}
+
+fn description(file: &File) -> Option<Track> {
+    let size = attribute_size(file);
+    if size == 0 || size as u64 > MAX_TRACK_METADATA {
+        return None;
+    }
+    let mut bytes = vec![0; size];
+    if rustix::fs::fgetxattr(file, ATTRIBUTE, bytes.as_mut_slice()).ok() != Some(size) {
+        return None;
+    }
+    let MetadataRecord::Track(track) = cache_codec::decode(EntryKind::Track, &bytes).ok()? else {
+        return None;
+    };
+    Some(track)
+}
+
 impl AudioCache {
+    /// Worker-only, keyed metadata lookup. Callers independently admit the
+    /// exact audio through the normal cache policy before using it for playback.
+    pub(crate) fn stored_track_description(
+        &self,
+        lease: &Lease,
+        resource: ResourceKey,
+    ) -> Result<Option<Track>> {
+        self.lease_current(lease)?;
+        let key = self.identity(lease, resource)?.key();
+        let track = owned_header(&self.path(key), key, lease.account)
+            .and_then(|file| description(&file))
+            .filter(|track| ResourceKey::track(&track.id) == Ok(resource));
+        self.lease_current(lease)?;
+        Ok(track)
+    }
+
     /// Worker-only. Bind each description back to the exact account/resource
     /// derived from the filename and require complete, verified local bytes.
     /// This reports presence without granting playback access or touching LRU.
@@ -75,33 +114,11 @@ impl AudioCache {
                 continue;
             };
             let path = entry.path();
-            if private_dir(&path).is_err() {
-                continue;
-            }
             let key = decode_key(name)?;
-            let Ok(mut file) = open_private(&path.join("header")) else {
+            let Some(file) = owned_header(&path, key, lease.account) else {
                 continue;
             };
-            let mut header = [0; 72];
-            if file.read_exact(&mut header).is_err()
-                || &header[..8] != MAGIC
-                || header[8..40] != key
-                || header[40..72] != lease.account
-            {
-                continue;
-            }
-            let size = attribute_size(&file);
-            if size == 0 || size as u64 > MAX_TRACK_METADATA {
-                has_legacy = true;
-                continue;
-            }
-            let mut bytes = vec![0; size];
-            if rustix::fs::fgetxattr(&file, ATTRIBUTE, bytes.as_mut_slice()).ok() != Some(size) {
-                has_legacy = true;
-                continue;
-            }
-            let Ok(MetadataRecord::Track(track)) = cache_codec::decode(EntryKind::Track, &bytes)
-            else {
+            let Some(track) = description(&file) else {
                 has_legacy = true;
                 continue;
             };

@@ -567,6 +567,37 @@ fn late_refusal_cannot_revoke_a_newer_same_resource_write() {
 }
 
 #[test]
+fn an_unrelated_selection_preserves_only_the_latest_resource_refusal() {
+    for intervening in [None, Some(false), Some(true)] {
+        let f = Fixture::new();
+        f.observe(101);
+        let old = current_grant(&f, 101);
+        f.authority.retain_write(&old).unwrap();
+        f.authority.activate_write(&old).unwrap();
+        match intervening {
+            Some(false) => f.observe(101),
+            Some(true) => {
+                let explicit = f.authority.register_explicit_write(&old.identity).unwrap();
+                f.authority.release_write(&explicit);
+            }
+            None => {}
+        }
+        f.observe(102);
+        let current = current_grant(&f, 102);
+        assert_eq!(
+            f.authority.revoke_writes(&old.identity, old.revision),
+            intervening.is_none()
+        );
+        if intervening.is_none() {
+            assert_eq!(f.authority.check_write(&old), Err(CacheError::Revoked));
+        } else {
+            f.authority.check_write(&old).unwrap();
+        }
+        f.authority.check(&current).unwrap();
+    }
+}
+
+#[test]
 fn current_refusal_cleanup_failure_fences_admission_without_filesystem_work() {
     let f = Fixture::new();
     f.observe(101);

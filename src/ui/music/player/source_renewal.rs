@@ -39,6 +39,20 @@ impl Renewal {
 }
 
 impl Controller {
+    pub(super) fn interrupted_source_renewal(&self) -> Option<(bool, Option<Duration>)> {
+        self.player
+            .borrow()
+            .renewal
+            .as_ref()
+            .filter(|renewal| renewal.active())
+            .map(|renewal| {
+                (
+                    renewal.autoplay,
+                    renewal.position.or(renewal.confirmed_position),
+                )
+            })
+    }
+
     pub(in crate::ui::music) fn source_renewal_active(&self) -> bool {
         self.player
             .borrow()
@@ -138,6 +152,7 @@ impl Controller {
     }
 
     pub(super) fn resume_current_source(self: &Rc<Self>) {
+        self.retain_expired_local_account();
         if self.play_pending_source_renewal() {
             return;
         }
@@ -150,6 +165,22 @@ impl Controller {
         else {
             return;
         };
+        if self.offline_session() {
+            let locally_prepared = snapshot.source_kind == PlaybackSourceKind::LocalFile
+                || (snapshot.source_kind == PlaybackSourceKind::CachedFile
+                    && self.player.borrow().source_requested_offline);
+            if locally_prepared && !snapshot.source_expired {
+                self.note_playback_intent();
+                self.player.borrow_mut().play_intent = true;
+                self.music_command(PlaybackController::resume);
+            } else {
+                self.request_music(
+                    true,
+                    snapshot.position.or_else(|| self.continuation_position()),
+                );
+            }
+            return;
+        }
         if snapshot.source_kind == PlaybackSourceKind::LocalFile && !snapshot.source_expired {
             self.music_command(PlaybackController::resume);
             return;
@@ -201,7 +232,15 @@ impl Controller {
 
     fn queue_source_renewal(self: &Rc<Self>, force_online: bool) {
         if self.offline_session() {
-            self.music_failure(Failure::Offline);
+            let continuation = self.player.borrow().renewal.as_ref().map(|renewal| {
+                (
+                    renewal.autoplay,
+                    renewal.position.or(renewal.confirmed_position),
+                )
+            });
+            if let Some((autoplay, position)) = continuation {
+                self.request_music(autoplay, position);
+            }
             return;
         }
         let position_unavailable = {
@@ -323,16 +362,11 @@ impl Controller {
             player.renewal = None;
             return;
         };
-        let binding = if force_online {
-            None
-        } else {
-            self.audio_cache_binding()
-        };
+        let (binding, cache_policy) = self.online_cache_resolution(force_online);
         let (fixture, quality) = {
             let player = self.player.borrow();
             (player.fixture_resolver.clone(), player.source_quality)
         };
-        let allow_cache_fill = self.automatic_audio_cache_allowed();
         let weak = Rc::downgrade(self);
         let hold = app.hold();
         glib::spawn_future_local(async move {
@@ -349,7 +383,7 @@ impl Controller {
                     &track,
                     &cancellation,
                     binding,
-                    allow_cache_fill,
+                    cache_policy,
                 )
                 .map_err(Failure::Delivery)
             })
@@ -412,6 +446,9 @@ impl Controller {
                                 this.music_command_result(Some(result));
                             }
                         }
+                    }
+                    Err(Failure::Delivery(report)) if this.delivery_lost_connectivity(report) => {
+                        return;
                     }
                     Err(error) => {
                         let mut player = this.player.borrow_mut();

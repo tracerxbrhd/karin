@@ -162,9 +162,8 @@ impl fmt::Debug for StorageGrant {
 pub trait StorageAuthority: Send + Sync {
     fn authorize(&self, identity: &ResourceIdentity) -> Result<StorageGrant>;
     fn check(&self, grant: &StorageGrant) -> Result<()>;
-    /// A local read needs permission expressly applicable without an online
-    /// check. An HTTP caching policy or a previously streamed track cannot
-    /// supply this permission.
+    /// An independent local license needs permission expressly applicable
+    /// without an online check. Private HTTP uses its separate disk policy.
     #[doc(hidden)]
     fn authorize_offline(&self, _: &ResourceIdentity) -> Result<StorageGrant> {
         Err(CacheError::NeedsOnline)
@@ -200,6 +199,8 @@ pub trait StorageAuthority: Send + Sync {
     fn revoke_writes(&self, _: &ResourceIdentity, _: u64) -> bool {
         false
     }
+    #[doc(hidden)]
+    fn revoke_playback(&self, _: &ResourceIdentity) {}
     /// Whether callers must validate actual HTTP response/reuse policy. This
     /// flag does not grant a provider content license or permission to play.
     fn private_http(&self) -> bool {
@@ -272,6 +273,7 @@ pub use http_admission::PrivateHttpCachePolicy;
 pub(crate) use library::{MAX_TRACK_METADATA, size as audio_description_size};
 mod online;
 pub use online::OnlineStreamAuthority;
+mod offline;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CachePolicy {
@@ -357,6 +359,9 @@ struct State {
     sequence: u64,
     active_stage: Option<PathBuf>,
     retirement: diagnostic::Cause,
+    offline_revision: u64,
+    offline_retiring: BTreeMap<Key, u64>,
+    offline_readers: BTreeMap<Key, Weak<()>>,
 }
 struct Inner {
     sandbox: Arc<Sandbox>,
@@ -401,6 +406,12 @@ pub struct Lease {
     account: Key,
     generation: u64,
     budget_generation: u64,
+}
+/// A checked exact-resource refusal, fenced before its worker persists it.
+pub(crate) struct HttpRefusal {
+    owner: Weak<Inner>,
+    key: Key,
+    revision: u64,
 }
 impl Lease {
     pub fn matches_scope(&self, scope: &crate::cache::AccountScope) -> bool {
@@ -497,12 +508,17 @@ impl Drop for Request {
 pub struct Hit {
     owner: Weak<Inner>,
     lease: Lease,
-    permit: StorageGrant,
+    admission: ReadAdmission,
     file: Arc<File>,
     // Limits handoff of a fresh local representation; already opened playback
     // is independent and may continue through expiry/Clear on its pinned FD.
     admission_deadline: Option<Instant>,
-    offline: bool,
+}
+#[derive(Clone)]
+enum ReadAdmission {
+    Online(StorageGrant),
+    LicensedLocal(StorageGrant),
+    PrivateHttp(offline::HttpRead),
 }
 impl Hit {
     /// Memory-only admission age for explicit same-track resume. Already
@@ -523,7 +539,7 @@ impl Hit {
             return Err(CacheError::Expired);
         }
         let cache = AudioCache(self.owner.upgrade().ok_or(CacheError::Cancelled)?);
-        cache.check_read(&self.lease, self.permit, self.offline)?;
+        cache.check_read(&self.lease, &self.admission)?;
         Ok(self.file.clone())
     }
     #[cfg(test)]
@@ -843,6 +859,9 @@ impl AudioCache {
                 sequence: 0,
                 active_stage: None,
                 retirement: diagnostic::Cause::PolicyChanged,
+                offline_revision: 0,
+                offline_retiring: BTreeMap::new(),
+                offline_readers: BTreeMap::new(),
             }),
             io: Mutex::new(()),
             writer: Mutex::new(()),
@@ -916,6 +935,22 @@ impl AudioCache {
         let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         self.lease_current_locked(lease, &state)?;
         self.0.authority.begin_online(self.identity(lease, track)?)
+    }
+
+    /// Network-only playback can record a refusal while the user has cache
+    /// reads and writes disabled. The resulting ticket cannot admit playback.
+    fn begin_online_refusal_check(
+        &self,
+        lease: &Lease,
+        track: ResourceKey,
+    ) -> Result<(ResourceIdentity, u64)> {
+        let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+        self.lease_scope_current_locked(lease, &state)?;
+        let check = self
+            .0
+            .authority
+            .begin_online(self.identity(lease, track)?)?;
+        Ok((check.identity, check.sequence))
     }
     /// A just-resolved current source can register a private HTTP write even if
     /// speculative disk lookup has not finished. This memory-only path never
@@ -1008,10 +1043,24 @@ impl AudioCache {
         self.lease_current_locked(lease, &state)
     }
     fn lease_current_locked(&self, lease: &Lease, state: &State) -> Result<()> {
+        self.lease_scope_current_locked(lease, state)?;
+        if self
+            .0
+            .shared
+            .as_ref()
+            .is_some_and(|budget| !budget.enabled())
+        {
+            return Err(CacheError::Cancelled);
+        }
+        Ok(())
+    }
+    fn lease_scope_current_locked(&self, lease: &Lease, state: &State) -> Result<()> {
         if self.0.owner_pid != std::process::id()
-            || self.0.shared.as_ref().is_some_and(|budget| {
-                !budget.enabled() || budget.generation() != lease.budget_generation
-            })
+            || self
+                .0
+                .shared
+                .as_ref()
+                .is_some_and(|budget| budget.generation() != lease.budget_generation)
             || !lease.owner.ptr_eq(&Arc::downgrade(&self.0))
             || state.clearing
             || state.generation != lease.generation
@@ -1028,10 +1077,12 @@ impl AudioCache {
         }
         self.0.authority.check(&permit)
     }
-    fn check_read(&self, lease: &Lease, permit: StorageGrant, offline: bool) -> Result<()> {
-        if !offline {
-            return self.check(lease, permit);
-        }
+    fn check_read(&self, lease: &Lease, admission: &ReadAdmission) -> Result<()> {
+        let permit = match admission {
+            ReadAdmission::Online(permit) => return self.check(lease, *permit),
+            ReadAdmission::LicensedLocal(permit) => *permit,
+            ReadAdmission::PrivateHttp(admission) => return self.check_http_read(lease, admission),
+        };
         self.lease_current(lease)?;
         if permit.basis != AdmissionBasis::IndependentLicense || permit.content.is_none() {
             return Err(CacheError::NeedsOnline);
@@ -1178,6 +1229,17 @@ impl AudioCache {
         };
         if !(write.current)() {
             return Err(CacheError::Cancelled);
+        }
+        if self.0.authority.private_http()
+            && self
+                .0
+                .state
+                .lock()
+                .map_err(|_| CacheError::Unavailable)?
+                .offline_retiring
+                .contains_key(&permit.identity.key())
+        {
+            return Err(CacheError::Revoked);
         }
         self.0.authority.check_write(&permit)
     }
@@ -1546,7 +1608,16 @@ impl AudioCache {
                 reservation.validate(record_bytes).map_err(budget_error)?;
             }
             self.touch(&path)?;
-            self.request_current(request)
+            self.request_current(request)?;
+            if replacing && self.0.authority.private_http() {
+                self.0
+                    .state
+                    .lock()
+                    .map_err(|_| CacheError::Unavailable)?
+                    .offline_readers
+                    .remove(&key);
+            }
+            Ok(())
         })();
         if let Err(error) = published {
             let restored = if replacing {
@@ -1592,12 +1663,20 @@ impl AudioCache {
     }
 
     pub(crate) fn get_offline(&self, lease: &Lease, track: ResourceKey) -> Result<Option<Hit>> {
-        self.read_cached(lease, track, true, true)
+        self.read_offline(lease, track, true)
     }
 
     pub(crate) fn offline_playable(&self, lease: &Lease, track: ResourceKey) -> bool {
-        self.read_cached(lease, track, true, false)
+        self.read_offline(lease, track, false)
             .is_ok_and(|hit| hit.is_some())
+    }
+
+    fn read_offline(&self, lease: &Lease, track: ResourceKey, touch: bool) -> Result<Option<Hit>> {
+        if self.0.authority.private_http() {
+            self.read_private_http(lease, track, touch)
+        } else {
+            self.read_cached(lease, track, true, touch)
+        }
     }
 
     fn read_cached(
@@ -1635,7 +1714,12 @@ impl AudioCache {
         if permit.basis == AdmissionBasis::PrivateHttpCandidate || self.0.authority.private_http() {
             return Err(CacheError::NeedsOnline);
         }
-        self.check_read(lease, permit, offline)?;
+        let admission = if offline {
+            ReadAdmission::LicensedLocal(permit)
+        } else {
+            ReadAdmission::Online(permit)
+        };
+        self.check_read(lease, &admission)?;
         let _io = self.io()?;
         self.lease_current(lease)?;
         let path = self.path(identity.key());
@@ -1648,7 +1732,7 @@ impl AudioCache {
         else {
             return Ok(None);
         };
-        self.check_read(lease, permit, offline)?;
+        self.check_read(lease, &admission)?;
         // A verified, still-admitted inode must not become an online refetch
         // merely because LRU bookkeeping is busy or unavailable. In particular,
         // do not wait behind a global metadata/artwork scan on this hot path.
@@ -1662,10 +1746,9 @@ impl AudioCache {
         Ok(Some(Hit {
             owner: Arc::downgrade(&self.0),
             lease: lease.clone(),
-            permit,
+            admission,
             file: Arc::new(file),
             admission_deadline: None,
-            offline,
         }))
     }
     /// Invalidates immediately; Busy/failure leaves reads fenced until an
@@ -1730,6 +1813,8 @@ impl AudioCache {
         let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         if state.generation == generation {
             state.clearing = false;
+            state.offline_retiring.clear();
+            state.offline_readers.clear();
         }
         Ok(Stats::default())
     }

@@ -11,7 +11,7 @@ use crate::{
     music::MusicService,
     playback::{PlaybackSource, RemotePlaybackSource},
     session::AccessToken,
-    stream::{DeliveryCancellation, DeliveryReport, StreamResolver},
+    stream::{DeliveryCancellation, DeliveryCategory, DeliveryReport, StreamResolver},
 };
 
 use super::http_policy::Reason;
@@ -26,6 +26,12 @@ pub(crate) struct Selection {
     pub fill: Option<Fill>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OnlineCachePolicy {
+    Reuse { fill: bool },
+    NetworkOnly,
+}
+
 /// Admit the current Music offer before considering a local hit, resolving its
 /// temporary CDN source only on a miss or when HTTP revalidation is required.
 /// Call on the existing bounded resolution worker, never on GTK.
@@ -38,7 +44,15 @@ pub(crate) fn resolve(
     cancellation: &DeliveryCancellation,
     binding: Option<(AudioCache, Lease)>,
 ) -> Result<Selection, DeliveryReport> {
-    resolve_with_policy(resolver, service, token, track, cancellation, binding, true)
+    resolve_with_policy(
+        resolver,
+        service,
+        token,
+        track,
+        cancellation,
+        binding,
+        OnlineCachePolicy::Reuse { fill: true },
+    )
 }
 
 pub(crate) fn resolve_with_policy(
@@ -48,8 +62,10 @@ pub(crate) fn resolve_with_policy(
     track: &str,
     cancellation: &DeliveryCancellation,
     binding: Option<(AudioCache, Lease)>,
-    allow_fill: bool,
+    policy: OnlineCachePolicy,
 ) -> Result<Selection, DeliveryReport> {
+    let reuse = matches!(policy, OnlineCachePolicy::Reuse { .. });
+    let allow_fill = matches!(policy, OnlineCachePolicy::Reuse { fill: true });
     // A positively different account must not retire that account's admission.
     // An expired/cleared session must retire the caller's still-current lease,
     // however, rather than leaving its previous successful admission usable.
@@ -61,18 +77,17 @@ pub(crate) fn resolve_with_policy(
         Err(_) => (binding, false),
     };
     // Permission/integrity work overlaps the lightweight authenticated offer.
-    let check = start_check(&binding, track);
+    let (check, refusal) = start_check(&binding, track, reuse);
     #[cfg(test)]
     let lookup_requested = check.is_some();
     // This projection can only retire the same still-current attempt. It
     // cannot authorize/commit a replay of the one-use online ticket.
-    let refusal = check.as_ref().map(|check| (check.identity, check.sequence));
     let lookup = check.and_then(|check| {
         let (cache, lease) = binding.as_ref()?;
         cache.lookup(lease.clone(), check)
     });
     #[cfg(test)]
-    if binding.is_some() && lookup.is_none() {
+    if reuse && binding.is_some() && lookup.is_none() {
         diagnostic::selection(
             if lookup_requested {
                 "lookup-unavailable"
@@ -84,10 +99,11 @@ pub(crate) fn resolve_with_policy(
         );
     }
     let refused = |report: &DeliveryReport| {
-        if matches!(report.http_status, Some(401 | 403 | 451))
+        if authenticated
+            && confirms_refusal(report)
             && let (Some((cache, lease)), Some((identity, sequence))) = (&binding, refusal)
         {
-            cache.revoke_resource_writes(lease, identity, sequence);
+            let _ = cache.retire_http_refusal(lease, identity, sequence);
         }
         let reason = match report.http_status {
             Some(401 | 403) => Cause::Policy(super::http_policy::Reason::AccessDenied),
@@ -304,11 +320,38 @@ pub(crate) fn resolve_with_policy(
     }
 }
 
-fn start_check(binding: &Option<(AudioCache, Lease)>, track: &str) -> Option<OnlineCheck> {
-    let (cache, lease) = binding.as_ref()?;
-    cache
-        .begin_online_check(lease, ResourceKey::track(track).ok()?)
-        .ok()
+fn confirms_refusal(report: &DeliveryReport) -> bool {
+    matches!(report.http_status, Some(401 | 403 | 451))
+        || matches!(report.metadata_http_status, Some(401 | 403 | 451))
+        || matches!(
+            report.category,
+            DeliveryCategory::AccessDenied
+                | DeliveryCategory::Forbidden
+                | DeliveryCategory::MissingScopes
+                | DeliveryCategory::Restricted
+                | DeliveryCategory::ProtectionRequired
+                | DeliveryCategory::PreviewOnly
+        )
+}
+
+fn start_check(
+    binding: &Option<(AudioCache, Lease)>,
+    track: &str,
+    reuse: bool,
+) -> (Option<OnlineCheck>, Option<(super::ResourceIdentity, u64)>) {
+    let Some((cache, lease)) = binding.as_ref() else {
+        return (None, None);
+    };
+    let Ok(key) = ResourceKey::track(track) else {
+        return (None, None);
+    };
+    if reuse {
+        let check = cache.begin_online_check(lease, key).ok();
+        let refusal = check.as_ref().map(|check| (check.identity, check.sequence));
+        (check, refusal)
+    } else {
+        (None, cache.begin_online_refusal_check(lease, key).ok())
+    }
 }
 
 /// A separate user request to save a track must never own a playable hit.
@@ -484,7 +527,21 @@ impl Fill {
 
     pub(crate) fn run(self) -> Result<(), CacheError> {
         let mut rejection = None;
-        let result = self.download(&mut rejection);
+        let mut earlier_refusal = None;
+        let result = self.download(&mut rejection, &mut earlier_refusal);
+        if !matches!(&result, Ok(true))
+            && let Some(reason) = rejection
+                .filter(|reason| {
+                    matches!(
+                        reason,
+                        Reason::NoStore | Reason::AccessDenied | Reason::ContentRestricted
+                    )
+                })
+                .or(earlier_refusal)
+        {
+            self.retire_refused_record();
+            rejection = Some(reason);
+        }
         match &result {
             Ok(true) => diagnostic::report(Event::WriteConfirmed, Cause::Complete),
             Ok(false) => diagnostic::report(Event::Stale, Cause::RecordRetained),
@@ -588,21 +645,19 @@ impl Fill {
         Ok(metadata.is_some_and(|metadata| !metadata.needs_initial_refresh()))
     }
 
-    fn download(&self, rejection: &mut Option<Reason>) -> Result<bool, CacheError> {
+    fn download(
+        &self,
+        rejection: &mut Option<Reason>,
+        earlier_refusal: &mut Option<Reason>,
+    ) -> Result<bool, CacheError> {
         if self.retain_speculative_record()? {
             return Ok(false);
         }
         self.cache.start_write(&self.request)?;
         diagnostic::report(Event::Downloading, Cause::FullResponse);
-        let (response, policy, remote) = match self.fetch() {
+        let (response, policy, remote) = match self.fetch(earlier_refusal) {
             Ok(fetched) => fetched,
             Err(reason) => {
-                if matches!(
-                    reason,
-                    Reason::NoStore | Reason::AccessDenied | Reason::ContentRestricted
-                ) {
-                    self.retire_refused_record();
-                }
                 *rejection = Some(reason);
                 return Err(CacheError::HttpPolicyRequired);
             }
@@ -651,6 +706,11 @@ impl Fill {
     /// failed cleanup fences cache admission instead of silently retaining it.
     fn retire_refused_record(&self) {
         let identity = self.request.permit.identity;
+        let _ = self.cache.retire_http_refusal(
+            &self.request.lease,
+            identity,
+            self.request.permit.revision,
+        );
         if !self.cache.revoke_resource_writes(
             &self.request.lease,
             identity,
@@ -681,6 +741,7 @@ impl Fill {
 
     fn fetch(
         &self,
+        earlier_refusal: &mut Option<Reason>,
     ) -> Result<
         (
             reqwest::blocking::Response,
@@ -707,6 +768,9 @@ impl Fill {
                     return Ok((response, policy, remote));
                 }
                 Err(error) if !refreshed && matches!(error.status, Some(403 | 410)) => {
+                    if error.status == Some(403) {
+                        *earlier_refusal = Some(Reason::AccessDenied);
+                    }
                     let renewed = self.refresh()?;
                     if renewed.http_cache_uri_hash() == remote.http_cache_uri_hash() {
                         return Err(error.reason);
@@ -736,28 +800,29 @@ impl Fill {
         let scope = self
             .service
             .cache_scope(&self.token)
-            .map_err(|_| Reason::AccessDenied)?;
+            .map_err(|_| Reason::Cancelled)?;
         if !self.request.lease.matches_scope(&scope) {
-            return Err(Reason::AccessDenied);
+            return Err(Reason::Cancelled);
         }
         Ok(())
     }
 }
 fn delivery_reason(report: DeliveryReport) -> Reason {
-    use crate::stream::DeliveryCategory;
-    match report.http_status {
-        Some(401 | 403) => Reason::AccessDenied,
-        Some(451) => Reason::ContentRestricted,
-        _ => match report.category {
-            DeliveryCategory::Cancelled => Reason::Cancelled,
-            DeliveryCategory::Timeout => Reason::Timeout,
-            DeliveryCategory::SourceExpired => Reason::SourceExpired,
-            DeliveryCategory::SessionRequired | DeliveryCategory::AccessDenied => {
-                Reason::AccessDenied
-            }
-            DeliveryCategory::Network => Reason::Network,
-            _ => Reason::UnsupportedStatus,
-        },
+    if report.http_status == Some(451)
+        || report.metadata_http_status == Some(451)
+        || report.category == DeliveryCategory::Restricted
+    {
+        return Reason::ContentRestricted;
+    }
+    if confirms_refusal(&report) {
+        return Reason::AccessDenied;
+    }
+    match report.category {
+        DeliveryCategory::Cancelled | DeliveryCategory::SessionRequired => Reason::Cancelled,
+        DeliveryCategory::Timeout => Reason::Timeout,
+        DeliveryCategory::SourceExpired => Reason::SourceExpired,
+        DeliveryCategory::Network => Reason::Network,
+        _ => Reason::UnsupportedStatus,
     }
 }
 struct WholeResponse<'a> {

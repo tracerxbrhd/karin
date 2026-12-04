@@ -61,6 +61,7 @@ struct Backend {
     loads: AtomicUsize,
     fail_delete: AtomicBool,
     unavailable: AtomicBool,
+    expired_load: AtomicBool,
     saves: AtomicUsize,
     hold_save: AtomicBool,
     save_entered: AtomicBool,
@@ -75,6 +76,7 @@ impl Backend {
             loads: AtomicUsize::new(0),
             fail_delete: AtomicBool::new(false),
             unavailable: AtomicBool::new(false),
+            expired_load: AtomicBool::new(false),
             saves: AtomicUsize::new(0),
             hold_save: AtomicBool::new(false),
             save_entered: AtomicBool::new(false),
@@ -112,7 +114,8 @@ impl CredentialBackend for Arc<Backend> {
         cancel.check()?;
         self.loads.fetch_add(1, Ordering::AcqRel);
         Ok(self.value.lock().unwrap().as_ref().map(|value| {
-            let mut token = AccessToken::new(Zeroizing::new(value.clone()), None);
+            let expiry = self.expired_load.load(Ordering::Acquire).then(Instant::now);
+            let mut token = AccessToken::new(Zeroizing::new(value.clone()), expiry);
             if let Some((_, account)) = self
                 .identity
                 .lock()
@@ -165,6 +168,7 @@ struct Api {
     fail_account: Arc<AtomicBool>,
     allow_queue_restore: Arc<AtomicBool>,
     liked_requests: Arc<AtomicUsize>,
+    media_requests: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -178,11 +182,13 @@ impl Api {
         let fail_account = Arc::new(AtomicBool::new(false));
         let allow_queue_restore = Arc::new(AtomicBool::new(false));
         let liked_requests = Arc::new(AtomicUsize::new(0));
+        let media_requests = Arc::new(AtomicUsize::new(0));
         let thread = {
             let stop = stop.clone();
             let fail_account = fail_account.clone();
             let allow_queue_restore = allow_queue_restore.clone();
             let liked_requests = liked_requests.clone();
+            let media_requests = media_requests.clone();
             let origin = origin.clone();
             thread::spawn(move || {
                 let mut children = Vec::new();
@@ -195,6 +201,7 @@ impl Api {
                             let fail_account = fail_account.clone();
                             let allow_queue_restore = allow_queue_restore.clone();
                             let liked_requests = liked_requests.clone();
+                            let media_requests = media_requests.clone();
                             children.push(thread::spawn(move || {
                                 serve(
                                     stream,
@@ -203,6 +210,7 @@ impl Api {
                                     &fail_account,
                                     &allow_queue_restore,
                                     &liked_requests,
+                                    &media_requests,
                                 );
                             }));
                         }
@@ -223,6 +231,7 @@ impl Api {
             fail_account,
             allow_queue_restore,
             liked_requests,
+            media_requests,
             stop,
             thread: Some(thread),
         }
@@ -242,6 +251,7 @@ fn serve(
     fail_account: &AtomicBool,
     allow_queue_restore: &AtomicBool,
     liked_requests: &AtomicUsize,
+    media_requests: &AtomicUsize,
 ) {
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -287,6 +297,9 @@ fn serve(
     };
     let transport =
         url.path().starts_with("/download-info/") || url.path().starts_with("/get-mp3/");
+    if transport || url.path().ends_with("/download-info") {
+        media_requests.fetch_add(1, Ordering::AcqRel);
+    }
     if transport {
         for field in ["authorization", "cookie", "referer", "origin"] {
             assert!(header(field).is_none());
@@ -313,8 +326,8 @@ fn serve(
             "id":"42","title":"Local fixture song","available":true,"durationMs":210_000,
             "artists":[],"albums":[]
         }]}),
-        "/tracks/42/download-info" => json!({"result":[{"codec":"mp3","bitrateInKbps":192,"preview":false,"direct":false,"downloadInfoUrl":format!("{origin}download-info/42")}]}),
-        "/download-info/42" => {
+        "/tracks/42/download-info" => json!({"result":[{"codec":"mp3","bitrateInKbps":192,"preview":false,"direct":false,"downloadInfoUrl":format!("{origin}download-info/fixture/42")}]}),
+        "/download-info/fixture/42" => {
             let body = "<download-info><host>s268myt.storage.yandex.net</host><path>/fixture-42.mp3</path><ts>1700000000</ts><s>synthetic-server-input</s></download-info>";
             let _ = write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
             return;
@@ -329,7 +342,7 @@ fn serve(
             });
             let (start,end) = range.unwrap_or((0,media.len()-1));
             let status = if range.is_some() {"206 Partial Content"} else {"200 OK"};
-            let _ = write!(stream,"HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n",end-start+1);
+            let _ = write!(stream,"HTTP/1.1 {status}\r\nContent-Type: audio/mpeg\r\nCache-Control: private, max-age=120\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n",end-start+1);
             if range.is_some() {let _ = write!(stream,"Content-Range: bytes {start}-{end}/{}\r\n",media.len());}
             let _ = stream.write_all(b"\r\n");
             if first[0]!="HEAD" {let _ = stream.write_all(&media[start..=end]);}
@@ -493,6 +506,18 @@ fn track() -> Track {
         explicit: false,
         available: true,
     }
+}
+
+fn saved_playback(store: &PlaybackSessionStore, scope: &AccountScope) -> SavedPlaybackSnapshot {
+    let (reader, account) = (store.clone(), scope.clone());
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || send.send(reader.load(&account)).unwrap());
+    let mut saved = None;
+    pump_until(|| {
+        saved = receive.try_recv().ok();
+        saved.is_some()
+    });
+    saved.unwrap().unwrap().snapshot.unwrap()
 }
 
 fn mapped_widget_named(widget: &gtk::Widget, name: &str) -> bool {
@@ -1443,7 +1468,9 @@ fn native_persistent_session_restore_settings_forget_and_close() {
     let (_app_empty, empty_ui) =
         window_with_connectivity(&api, &settings, &backend, &cache, Some(true));
     let empty = &empty_ui.music.controller;
-    pump_until(|| empty.offline_session() && settled(empty));
+    pump_until(|| {
+        empty.offline_session() && settled(empty) && empty.playback_storage_idle_for_test()
+    });
     assert!(empty.model.borrow().queue.items().is_empty());
     empty.flush_playback_for_test();
     empty_ui.window.close();
@@ -1465,16 +1492,198 @@ fn native_persistent_session_restore_settings_forget_and_close() {
     assert!(reconnect.music_snapshot().is_none());
     api.allow_queue_restore.store(false, Ordering::Release);
 
-    assert!(reconnect.enter_offline(false));
-    let mut expired = AccessToken::new(Zeroizing::new(TOKEN.to_owned()), Some(Instant::now()));
-    expired.set_saved_account(current.saved_account().unwrap().clone());
-    reconnect.model.borrow_mut().token = Some(expired);
-    pump_until(|| settled(reconnect) && !reconnect.model.borrow().account_valid);
-    assert!(!reconnect.offline_session());
-    assert!(reconnect.audio_cache_binding().is_none());
+    // Populate the actual private HTTP cache through ordinary Likes playback.
+    // Persist the second copy of this track and an additional uncached item.
+    reconnect.set_fixture_resolver(StreamResolver::for_test(
+        &api.origin,
+        &api.origin,
+        &api.origin,
+    ));
+    let mut uncached = track();
+    uncached.id = "43".into();
+    reconnect.play_music_context(
+        crate::queue::PlaybackContext::new(
+            crate::queue::ContextKind::LikedTracks,
+            None,
+            vec![track(), uncached, track()],
+            2,
+            false,
+        )
+        .unwrap(),
+    );
+    {
+        let mut model = reconnect.model.borrow_mut();
+        model.queue.set_shuffle(true);
+        model.queue.set_repeat_mode(crate::queue::RepeatMode::Queue);
+    }
+    reconnect.set_music_volume(0.37);
+    let (audio, lease) = reconnect.audio_cache_binding().unwrap();
+    pump_until(|| {
+        reconnect
+            .music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
+            && reconnect.cache_work_settled_for_test()
+            && settled(reconnect)
+    });
+    assert!(matches!(audio.get_offline(&lease, key), Ok(Some(_))));
+    reconnect.seek_music(Duration::from_secs(7));
+    pump_until(|| {
+        reconnect
+            .music_snapshot()
+            .and_then(|snapshot| snapshot.position)
+            .is_some_and(|position| position >= Duration::from_secs(7))
+    });
+    reconnect_ui.window.close();
+    drop((audio, lease));
+    let saved = saved_playback(&playback_store, &scope)
+        .restore(&[track()])
+        .unwrap();
+    assert!(saved.resume_playing && saved.position >= Duration::from_secs(7));
+    api.fail_account.store(true, Ordering::Release);
+    let remote_audio_requests = api.media_requests.load(Ordering::Acquire);
+    let (_app_cold, cold_ui) =
+        window_with_connectivity(&api, &settings, &backend, &cache, Some(true));
+    let cold = &cold_ui.music.controller;
+    pump_until(|| cold.offline_session() && cold.playback_storage_idle_for_test());
+    let (cache_after_restart, lease_after_restart) = cold.audio_cache_binding().unwrap();
+    let reopened = cache_after_restart.get_offline(&lease_after_restart, key);
+    assert!(
+        matches!(reopened, Ok(Some(_))),
+        "cold cache admission: {reopened:?}"
+    );
+    drop((reopened, cache_after_restart, lease_after_restart));
+    assert!(
+        cold.model.borrow().queue.current().is_some(),
+        "cold queue status: {:?}",
+        cold.persistence.borrow().playback.message
+    );
+    pump_until(|| {
+        cold.offline_session()
+            && cold.music_snapshot().is_some_and(|snapshot| {
+                snapshot.state == PlaybackState::Playing
+                    && snapshot
+                        .position
+                        .is_some_and(|position| position >= Duration::from_secs(7))
+            })
+    });
+    let playing = cold.music_snapshot().unwrap();
+    assert_eq!(
+        playing.source_kind,
+        crate::playback::PlaybackSourceKind::CachedFile
+    );
+    assert_eq!(
+        api.media_requests.load(Ordering::Acquire),
+        remote_audio_requests
+    );
+    assert_eq!(cold.music_volume(), 0.37);
+    {
+        let model = cold.model.borrow();
+        let context = model.queue.context().unwrap();
+        assert_eq!(
+            context
+                .items()
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>(),
+            ["42", "42"]
+        );
+        assert_eq!(context.source_position(context.current_index()), Some(2));
+        assert_eq!(model.queue.current().unwrap().title, track().title);
+        assert!(model.queue.shuffle());
+        assert_eq!(model.queue.repeat_mode(), crate::queue::RepeatMode::Queue);
+    }
+
+    api.fail_account.store(false, Ordering::Release);
+    cold.persistence.borrow_mut().network_disconnected_for_test = Some(false);
+    cold.retry_offline_session();
+    pump_until(|| !cold.offline_session() && settled(cold));
+    assert_eq!(
+        cold.music_snapshot().unwrap().generation,
+        playing.generation
+    );
+    assert_eq!(
+        api.media_requests.load(Ordering::Acquire),
+        remote_audio_requests
+    );
+    cold.pause_music();
+    pump_until(|| {
+        cold.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
+    });
+    cold_ui.window.close();
+    let saved_paused = saved_playback(&playback_store, &scope)
+        .restore(&[track()])
+        .unwrap();
+    assert!(!saved_paused.resume_playing && saved_paused.position >= Duration::from_secs(7));
+
+    api.fail_account.store(true, Ordering::Release);
+    backend.expired_load.store(true, Ordering::Release);
+    let (_app_paused, paused_ui) =
+        window_with_connectivity(&api, &settings, &backend, &cache, Some(true));
+    let paused = &paused_ui.music.controller;
+    pump_until(|| paused.offline_session() && paused.playback_storage_idle_for_test());
+    let (paused_audio, paused_lease) = paused
+        .audio_cache_binding()
+        .expect("expired login's audio namespace");
+    let admitted_paused = paused_audio.get_offline(&paused_lease, key);
+    assert!(
+        matches!(admitted_paused, Ok(Some(_))),
+        "paused cold cache admission: {admitted_paused:?}"
+    );
+    drop((admitted_paused, paused_audio, paused_lease));
+    assert_eq!(
+        paused.restored_playback_position_for_test(),
+        Some(saved_paused.position),
+        "paused cold status: {:?}",
+        paused.persistence.borrow().playback.message
+    );
+    assert!(paused.music_snapshot().is_none());
+    assert_eq!(
+        api.media_requests.load(Ordering::Acquire),
+        remote_audio_requests
+    );
+
+    assert!(paused.online_credential_expired());
+    assert!(paused.audio_cache_binding().is_some());
+    paused.play_music();
+    pump_until(|| {
+        paused
+            .music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == PlaybackState::Playing)
+    });
+    assert_eq!(
+        api.media_requests.load(Ordering::Acquire),
+        remote_audio_requests
+    );
+    paused
+        .persistence
+        .borrow_mut()
+        .network_disconnected_for_test = Some(false);
+    paused.retry_offline_session();
+    assert!(paused.offline_login_available());
+    assert!(paused.offline_scope_matches(&scope));
+    assert!(backend.value.lock().unwrap().is_some());
+
+    let active = paused.music_snapshot().unwrap().generation;
+    paused.retry_offline_session_manually();
+    pump_until(|| paused.login_dialog.borrow().is_some() && !paused.model.borrow().auth_busy);
+    paused.cancel_login();
+    assert!(paused.offline_scope_matches(&scope));
+    assert_eq!(paused.music_snapshot().unwrap().generation, active);
+    paused.retry_offline_session_manually();
+    pump_until(|| paused.login_dialog.borrow().is_some() && !paused.model.borrow().auth_busy);
+    api.fail_account.store(false, Ordering::Release);
+    paused.authenticate(token());
+    pump_until(|| !paused.offline_session() && settled(paused));
+    assert!(paused.offline_scope_matches(&scope));
+    assert_eq!(paused.music_snapshot().unwrap().generation, active);
+    paused.logout();
+    pump_until(|| settled(paused) && !paused.model.borrow().account_valid);
+    assert!(!paused.offline_session());
+    assert!(paused.audio_cache_binding().is_none());
     assert!(cache.lease().is_none());
     assert!(backend.value.lock().unwrap().is_none());
-    reconnect_ui.window.close();
+    paused_ui.window.close();
     ambient.assert_unchanged();
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
 }
