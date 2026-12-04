@@ -24,6 +24,8 @@
       <li xml:lang="ru">Ищите музыку в своей библиотеке и каталоге.</li>
       <li>Manage playlists and a queue with shuffle and repeat.</li>
       <li xml:lang="ru">Управляйте плейлистами и очередью с перемешиванием и повтором.</li>
+      <li>Save liked tracks and playlists for offline listening.</li>
+      <li xml:lang="ru">Сохраняйте любимые треки и плейлисты для прослушивания без сети.</li>
       <li>Listen to My Wave and use desktop media controls.</li>
       <li xml:lang="ru">Слушайте Мою волну и управляйте воспроизведением средствами рабочего стола.</li>
       <li>Look up synchronized lyrics with explicit consent.</li>
@@ -51,12 +53,14 @@
     <control>pointing</control>
   </supports>
   <releases>
-    <release version="0.10.1" date="2026-11-30" type="development">
+    <release version="1.0.0" date="2026-12-04" type="stable">
       <description>
-        <p>Customize the accent, the Now Playing backdrop and layout, and the position and density of navigation and player controls.</p>
-        <p xml:lang="ru">Настраивайте акцент, фон и компоновку экрана «Сейчас играет», положение навигации и плотность интерфейса.</p>
-        <p>Browse personalized recommendations and trends with smoother page and track list transitions. Choose MP3 quality in Playback settings for the next track.</p>
-        <p xml:lang="ru">Просматривайте рекомендации и тренды с плавными переходами между разделами и в списках треков. Выбирайте качество MP3 для следующего трека в настройках воспроизведения.</p>
+        <p>Save liked tracks and playlists in one download. Open your saved collection and play eligible downloads offline. Find downloads and dislikes in My Collection.</p>
+        <p xml:lang="ru">Сохраняйте любимые треки и плейлисты одной кнопкой. Открывайте сохранённую коллекцию и слушайте доступные скачанные треки без сети. Скачанное и дизлайки находятся в «Моей коллекции».</p>
+        <p>Explore personalized recommendations and trends. Customize the accent, navigation and player layout, and choose a waveform or spectrum in Now Playing.</p>
+        <p xml:lang="ru">Просматривайте рекомендации и тренды. Настраивайте акцент, навигацию и компоновку плеера. В «Сейчас играет» доступна световая волна или спектр.</p>
+        <p>Choose MP3 quality in Playback settings and see the detected bitrate in track details. Discord shows Karin as idle when playback is stopped or paused for a while.</p>
+        <p xml:lang="ru">Выбирайте качество MP3 в настройках воспроизведения и смотрите фактический битрейт в сведениях о треке. Discord показывает Karin в состоянии ожидания при остановке и длительной паузе.</p>
       </description>
     </release>
     <release version="0.10.0" date="2026-11-29" type="stable">
