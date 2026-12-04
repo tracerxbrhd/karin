@@ -11,17 +11,17 @@ use super::{Section, background::Backdrop};
 
 mod artwork;
 mod panel;
-mod section_fade;
+mod section_motion;
 pub(super) use artwork::ArtworkLayout;
 pub(super) use panel::DetailPanel;
-pub(super) use section_fade::SectionFade;
+pub(super) use section_motion::SectionMotion;
 
 pub(super) struct Layout {
     cover: gtk::AspectFrame,
     artwork: ArtworkLayout,
     player: gtk::ScrolledWindow,
     panel: DetailPanel,
-    body_fade: SectionFade,
+    body_motion: SectionMotion,
     backdrop: Backdrop,
     tabs: [gtk::ToggleButton; 4],
     preference: Cell<NowPlayingLayout>,
@@ -44,7 +44,7 @@ impl Layout {
                 if let Some(layout) = layout.upgrade()
                     && layout.narrow.replace(narrow) != narrow
                 {
-                    layout.cancel_section_fade();
+                    layout.cancel_section_motion();
                     layout.update();
                 }
             }
@@ -92,7 +92,7 @@ impl Layout {
 
     pub(super) fn set_preference(&self, preference: NowPlayingLayout) {
         if self.preference.replace(preference) != preference {
-            self.cancel_section_fade();
+            self.cancel_section_motion();
             self.update();
         }
     }
@@ -105,30 +105,46 @@ impl Layout {
 
     pub(super) fn switch_section(&self, section: Section, update_content: impl FnOnce()) {
         let previous = self.section.get();
-        // Keep the live transport in place when only the pane's contents
-        // change. Lyrics can change the split layout's available width.
-        let panel_only = previous != Section::Player
-            && section != Section::Player
-            && (self.is_compact() || (previous != Section::Lyrics && section != Section::Lyrics));
-        let fade = if panel_only {
-            &self.panel.fade
+        let body = &self.body_motion;
+        let pane = &self.panel.motion;
+        let edge = if body.widget().direction() == gtk::TextDirection::Rtl {
+            -1.0
         } else {
-            &self.body_fade
+            1.0
         };
-        let before = (!self.body_fade.is_running() && !self.panel.fade.is_running())
-            .then(|| fade.capture())
-            .flatten();
-        self.cancel_section_fade();
+        let direction = if section as usize > previous as usize {
+            edge
+        } else {
+            -edge
+        };
+        let animated = body.can_animate();
+        let (surface, departing, enter, leave) = if self.is_compact() {
+            (body, Some(body), direction, -direction)
+        } else if section == Section::Player {
+            // The real details hide immediately. Only their clipped picture
+            // exits while the actual player is already back at full width.
+            (body, Some(pane), 0.0, edge)
+        } else if previous == Section::Player {
+            (pane, None, edge, 0.0)
+        } else {
+            (pane, Some(pane), direction, -direction)
+        };
+        let before = if animated {
+            departing.and_then(|departing| departing.capture(surface))
+        } else {
+            None
+        };
+        self.cancel_section_motion();
         self.set_section(section);
         update_content();
-        if let Some(before) = before {
-            fade.play(&before);
+        if animated && (before.is_some() || enter != 0.0) {
+            surface.play(enter, before, leave);
         }
     }
 
-    pub(super) fn cancel_section_fade(&self) {
-        self.body_fade.cancel();
-        self.panel.fade.cancel();
+    pub(super) fn cancel_section_motion(&self) {
+        self.body_motion.cancel();
+        self.panel.motion.cancel();
     }
 
     pub(super) fn is_compact(&self) -> bool {
@@ -172,7 +188,7 @@ impl Layout {
         artwork: ArtworkLayout,
         player: gtk::ScrolledWindow,
         panel: DetailPanel,
-        body_fade: SectionFade,
+        body_motion: SectionMotion,
         backdrop: Backdrop,
         tabs: [gtk::ToggleButton; 4],
     ) -> Self {
@@ -181,7 +197,7 @@ impl Layout {
             artwork,
             player,
             panel,
-            body_fade,
+            body_motion,
             backdrop,
             tabs,
             preference: Cell::new(NowPlayingLayout::Auto),

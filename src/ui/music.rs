@@ -656,6 +656,7 @@ impl MusicPane {
 
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 12);
         stack.add_named(&detail, Some("detail"));
+        navigation::keep_input_on_selected_page(&stack);
         let player_bar::PlayerBarParts {
             player_bar,
             arrange_for_width,

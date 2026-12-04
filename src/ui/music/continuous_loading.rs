@@ -454,6 +454,7 @@ pub(super) struct TrackFeed {
     index: RefCell<CollectionIndex>,
     index_debounce: RefCell<Option<glib::SourceId>>,
     saved_scroll: Cell<f64>,
+    scroll_current: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -472,6 +473,12 @@ struct CollectionIndex {
 }
 
 impl TrackFeed {
+    fn save_scroll(&self, position: f64) {
+        if self.scroll_current.replace(false) {
+            self.saved_scroll.set(position);
+        }
+    }
+
     fn result_window(&self) -> usize {
         if self.auto_index.get() {
             LIKED_RESULT_WINDOW
@@ -567,6 +574,19 @@ impl MusicPane {
 }
 
 impl Controller {
+    pub(super) fn save_section_feed_scroll(&self) {
+        if let Some(page) = self.widgets.stack.visible_child() {
+            // GTK can remeasure the shared viewport before the outgoing
+            // crossfade page unmaps. Capture only the departing live page.
+            let position = self.music_scroll();
+            for feed in self.track_feeds.borrow().iter() {
+                if feed.rows.is_mapped() && feed.rows.is_ancestor(&page) {
+                    feed.save_scroll(position);
+                }
+            }
+        }
+    }
+
     pub(super) fn new_track_feed(
         self: &Rc<Self>,
         source: FeedSource,
@@ -603,6 +623,7 @@ impl Controller {
             index: RefCell::new(CollectionIndex::default()),
             index_debounce: RefCell::new(None),
             saved_scroll: Cell::new(0.0),
+            scroll_current: Cell::new(rows.is_mapped()),
         });
         if matches!(feed.source, FeedSource::Album(_))
             && let Some((origin, error)) = self.detail_cache.get()
@@ -631,9 +652,7 @@ impl Controller {
                 this.retire_collection_index(&feed);
                 feed.window_turning.set(false);
                 feed.adjustment_guard.set(false);
-                if let Some(scroll) = this.content_scroll.borrow().upgrade() {
-                    feed.saved_scroll.set(scroll.vadjustment().value());
-                }
+                feed.save_scroll(this.music_scroll());
             }
         });
         let weak = Rc::downgrade(self);
@@ -666,6 +685,11 @@ impl Controller {
                 }
                 if let (Some(this), Some(feed)) = (weak.upgrade(), weak_feed.upgrade())
                     && this.feed_is_current(&feed)
+                    && this
+                        .widgets
+                        .stack
+                        .visible_child()
+                        .is_some_and(|page| rows.is_ancestor(&page))
                     && let Some(scroll) = this.content_scroll.borrow().upgrade()
                 {
                     let adjustment = scroll.vadjustment();
@@ -676,6 +700,7 @@ impl Controller {
                     {
                         return glib::ControlFlow::Continue;
                     }
+                    feed.scroll_current.set(true);
                     adjustment.set_value(
                         feed.saved_scroll
                             .get()

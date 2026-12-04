@@ -408,6 +408,7 @@ impl Discovery {
         trends_page.append(&editorial.widget);
         sections.add_named(&personal_page, Some("for-you"));
         sections.add_named(&trends_page, Some("trends"));
+        navigation::keep_input_on_selected_page(&sections);
 
         let feedback = gtk::Box::new(gtk::Orientation::Horizontal, 9);
         feedback.set_visible(false);

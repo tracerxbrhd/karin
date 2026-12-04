@@ -92,7 +92,7 @@ pub(super) struct PreferencesView {
     system_style_row: adw::ActionRow,
     personalization: PersonalizationPage,
     close_to_tray: adw::SwitchRow,
-    audio_quality: adw::ComboRow,
+    audio_quality: [gtk::CheckButton; AudioQuality::ALL.len()],
     remember: adw::SwitchRow,
     external_lyrics: adw::SwitchRow,
     discord: adw::SwitchRow,
@@ -212,24 +212,43 @@ impl PreferencesView {
 
         let playback = adw::PreferencesGroup::builder()
             .title("Воспроизведение")
+            .description("Качество звука применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.")
             .build();
-        let quality_options = gtk::StringList::new(&AudioQuality::ALL.map(AudioQuality::label));
-        let audio_quality = adw::ComboRow::builder()
-            .title("Качество звука")
-            .subtitle("Применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.")
-            .subtitle_lines(0)
-            .model(&quality_options)
-            .build();
-        audio_quality.set_widget_name("preferences-audio-quality");
-        audio_quality.connect_selected_notify({
-            let state = Rc::clone(&state);
-            move |row| {
-                if let Some(&quality) = AudioQuality::ALL.get(row.selected() as usize) {
-                    state.change(|values| values.audio_quality = quality);
+        let mut first_quality = None;
+        let audio_quality = AudioQuality::ALL.map(|quality| {
+            let (id, title, bitrate) = match quality {
+                AudioQuality::Economy => ("economy", "Экономное", "До 128 кбит/с"),
+                AudioQuality::Standard => ("standard", "Стандартное", "До 192 кбит/с"),
+                AudioQuality::High => ("high", "Высокое", "Максимальный битрейт для трека"),
+            };
+            let row = adw::ActionRow::builder()
+                .title(title)
+                .subtitle(bitrate)
+                .title_lines(0)
+                .subtitle_lines(0)
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            row.set_widget_name(&format!("preferences-audio-quality-{id}-row"));
+            let radio = gtk::CheckButton::new();
+            radio.set_valign(gtk::Align::Center);
+            radio.set_widget_name(&format!("preferences-audio-quality-{id}"));
+            radio.set_group(first_quality.as_ref());
+            first_quality.get_or_insert_with(|| radio.clone());
+            radio.update_property(&[gtk::accessible::Property::Label(quality.label())]);
+            radio.connect_toggled({
+                let state = Rc::clone(&state);
+                move |button| {
+                    if button.is_active() {
+                        state.change(|values| values.audio_quality = quality);
+                    }
                 }
-            }
+            });
+            row.add_prefix(&radio);
+            row.set_activatable_widget(Some(&radio));
+            playback.add(&row);
+            radio
         });
-        playback.add(&audio_quality);
         page.add("playback", &playback);
 
         let lyrics = adw::PreferencesGroup::builder()
@@ -560,9 +579,10 @@ impl PreferencesView {
         self.personalization.render(&snapshot.values, ready);
         self.close_to_tray.set_active(snapshot.values.close_to_tray);
         self.close_to_tray.set_sensitive(ready);
-        self.audio_quality
-            .set_selected(snapshot.values.audio_quality.index());
-        self.audio_quality.set_sensitive(ready);
+        self.audio_quality[snapshot.values.audio_quality.index() as usize].set_active(true);
+        for button in &self.audio_quality {
+            button.set_sensitive(ready);
+        }
         self.external_lyrics
             .set_active(snapshot.values.lyrics_external_auto);
         self.external_lyrics.set_sensitive(ready);

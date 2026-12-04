@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use gtk::{glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
-use super::SectionFade;
+use super::SectionMotion;
 
 const WINDOWED_BOTTOM: i32 = 12;
 const MAX_GUTTER_EXPANSION: i32 = 192;
@@ -13,7 +13,7 @@ const MAX_GUTTER_EXPANSION: i32 = 192;
 pub(in crate::ui::music::now_playing) struct DetailPanel {
     pub(in crate::ui::music::now_playing) widget: gtk::Box,
     pub(super) host: gtk::Box,
-    pub(super) fade: SectionFade,
+    pub(super) motion: SectionMotion,
     layout: PanelLayout,
 }
 
@@ -24,12 +24,12 @@ impl DetailPanel {
         let layout: PanelLayout = glib::Object::new();
         layout.imp().clamp.set(Some(clamp));
         widget.set_layout_manager(Some(layout.clone()));
-        let fade = SectionFade::new(host, "music-now-playing-details-departing");
-        widget.append(fade.widget());
+        let motion = SectionMotion::new(host, "details");
+        widget.append(motion.widget());
         Self {
             widget,
             host: host.clone(),
-            fade,
+            motion,
             layout,
         }
     }

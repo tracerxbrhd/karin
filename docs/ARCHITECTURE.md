@@ -124,7 +124,9 @@ once for the same occurrence and then restore the confirmed position.
 
 The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
 is captured for each new playback occurrence and kept for retries and source
-renewal of that occurrence. High chooses the greatest available MP3 bitrate.
+renewal of that occurrence. Playback settings list all three modes and their
+bitrate descriptions directly, with one active choice. High chooses the
+greatest available MP3 bitrate.
 Standard and Economy prefer the greatest known bitrate up to 192 and 128 kbit/s
 respectively, then the smallest higher known bitrate if needed. Unknown bitrate
 remains playable as a last resort. The selected MP3 bitrate remains part of
@@ -287,7 +289,9 @@ keeps its Back icon at compact widths and includes the label when space allows.
 The top navigation adds spacing between its four labeled tabs at wide widths.
 Primary navigation and the two Discovery tabs blend their GTK stack pages
 briefly. The selected page owns focus, requests and navigation state as soon
-as it is selected. Reduced Motion and High Contrast select it immediately
+as it is selected, and only that page receives pointer input. Track feeds save
+their scroll before the outgoing page can be remeasured during the transition.
+Reduced Motion and High Contrast select the next page immediately
 ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 
 The app menu and Ctrl+O accept public track and album links from
@@ -311,9 +315,10 @@ side panel intent. The heading shows the admitted playback source across tabs,
 including the selected Wave preset. Restored queues recover their typed source
 without storing display titles. Now Playing borrows the existing Info, Lyrics
 and Queue surface in the expanded layout and follows the active synchronized
-lyric line. Section changes briefly fade a noninteractive image of the departing
-view while the live panel switches immediately. Reduced Motion and High Contrast
-apply the new section immediately ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
+lyric line. The details enter from the right, slide horizontally between tabs
+and leave to the right when the player is selected. Section and playback state
+update immediately. Reduced Motion and High Contrast skip the slide
+([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 The cover always sits above the transport. Automatic layout can show
 a detail panel next to the player in a wide window. Single-section layout gives
 each view the full space. The former horizontal setting loads as single-section

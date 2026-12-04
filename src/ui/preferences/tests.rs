@@ -485,24 +485,43 @@ fn preferences_named(view: &PreferencesView, name: &str) -> gtk::Widget {
         .unwrap_or_else(|| panic!("preferences widget {name} is missing"))
 }
 
-fn mapped_combo_option(widget: &gtk::Widget, text: &str) -> Option<gtk::Widget> {
+fn mapped_label(widget: &gtk::Widget, text: &str) -> Option<gtk::Label> {
     if !widget.is_mapped() {
         return None;
     }
-    if widget
-        .downcast_ref::<gtk::Label>()
-        .is_some_and(|label| label.label() == text)
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.label() == text
     {
-        let mut item = widget.clone();
-        while let Some(parent) = item.parent() {
-            if parent.is::<gtk::ListView>() || parent.is::<gtk::ListBox>() {
-                return Some(item);
-            }
-            item = parent;
-        }
+        return Some(label.clone());
     }
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
-        .find_map(|child| mapped_combo_option(&child, text))
+        .find_map(|child| mapped_label(&child, text))
+}
+
+fn assert_audio_quality_readable(view: &PreferencesView) -> [gtk::Widget; 3] {
+    [
+        ("economy", "Экономное", "До 128 кбит/с"),
+        ("standard", "Стандартное", "До 192 кбит/с"),
+        ("high", "Высокое", "Максимальный битрейт для трека"),
+    ]
+    .map(|(id, title, subtitle)| {
+        let row = preferences_named(view, &format!("preferences-audio-quality-{id}-row"));
+        let viewport = &view.page.widget;
+        for text in [title, subtitle] {
+            let label = mapped_label(&row, text)
+                .unwrap_or_else(|| panic!("audio quality text {text:?} is missing"));
+            let bounds = label.compute_bounds(viewport).unwrap();
+            assert!(
+                !label.layout().is_ellipsized()
+                    && bounds.x() >= 0.0
+                    && bounds.y() >= 0.0
+                    && bounds.x() + bounds.width() <= viewport.width() as f32
+                    && bounds.y() + bounds.height() <= viewport.height() as f32,
+                "audio quality text {text:?} must fit in the viewport: {bounds:?}",
+            );
+        }
+        row
+    })
 }
 
 fn section(view: &PreferencesView, name: &str) -> gtk::ToggleButton {
@@ -702,6 +721,7 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     settle();
     capture(id, "preferences-seamless-medium");
     left_of_content(&view.page.widget);
+    assert_audio_quality_readable(&view);
     assert!(
         cache_jump.is_mapped() && !discord_jump.is_mapped(),
         "only current categories show in the wide rail (dialog width {}, sidebar width {}, cache mapped {}, discord mapped {})",
@@ -1361,6 +1381,16 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
         crate::settings::AccentMode::Custom
     );
     let pink_preset = view.personalization.preset(4);
+    pump_until(|| pink_preset.is_mapped() && pink_preset.width() > 0 && pink_preset.height() > 0);
+    assert!(pink_preset.grab_focus());
+    // The swatch row was just inserted by the Custom selection. After GTK
+    // transfers focus, position the swatch well inside the real viewport
+    // rather than relying on a center hit at the clipped scroll boundary.
+    let scroll_area = &view.personalization.page.widget;
+    let bounds = pink_preset.compute_bounds(scroll_area).unwrap();
+    let position = scroll.value() + f64::from(bounds.y() + bounds.height() / 2.0);
+    let maximum = (scroll.upper() - scroll.page_size()).max(scroll.lower());
+    scroll.set_value((position - scroll.page_size() / 2.0).clamp(scroll.lower(), maximum));
     click(&window, id, pink_preset);
     assert!(pink_preset.is_active());
     assert_eq!(
@@ -1505,25 +1535,32 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     let quality_jump = preferences_named(&view, "preferences-compact-category-playback");
     pump_until(|| quality_jump.is_mapped());
     click(&window, id, &quality_jump);
-    pump_until(|| !quality_jump.is_mapped() && view.audio_quality.is_mapped());
-    assert_eq!(view.audio_quality.selected(), AudioQuality::High.index());
-    assert_eq!(view.audio_quality.model().unwrap().n_items(), 3);
-    click(&window, id, &view.audio_quality);
-    let mut option = None;
     pump_until(|| {
-        option = mapped_combo_option(
-            view.audio_quality.upcast_ref(),
-            AudioQuality::Economy.label(),
-        );
-        option.is_some()
+        !quality_jump.is_mapped() && view.audio_quality.iter().all(|button| button.is_mapped())
     });
-    click(&window, id, &option.unwrap());
-    pump_until(|| view.audio_quality.selected() == AudioQuality::Economy.index());
-    assert_eq!(changes.borrow().len(), before_external + 3);
-    assert_eq!(
-        changes.borrow().last().unwrap().audio_quality,
-        AudioQuality::Economy
-    );
+    let quality_rows = assert_audio_quality_readable(&view);
+    capture(id, "preferences-audio-quality-compact");
+    let active_quality = || {
+        view.audio_quality
+            .iter()
+            .map(|button| button.is_active())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(active_quality(), [false, false, true]);
+    for (offset, quality) in AudioQuality::ALL.into_iter().enumerate() {
+        let index = quality.index() as usize;
+        click(&window, id, &quality_rows[index]);
+        pump_until(|| view.audio_quality[index].is_active());
+        assert_eq!(
+            active_quality(),
+            AudioQuality::ALL.map(|value| value == quality)
+        );
+        assert_eq!(changes.borrow().len(), before_external + 3 + offset);
+        assert_eq!(changes.borrow().last().unwrap().audio_quality, quality);
+    }
+    click(&window, id, &quality_rows[2]);
+    assert_eq!(active_quality(), [false, false, true]);
+    assert_eq!(changes.borrow().len(), before_external + 5);
     input(&["key", "Escape"]);
     pump_until(|| !view.dialog.is_mapped());
     window.close();

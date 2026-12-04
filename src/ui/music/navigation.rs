@@ -54,6 +54,18 @@ pub(super) fn select_stack_page(stack: &gtk::Stack, page: &str) {
     stack.set_visible_child_full(page, transition);
 }
 
+pub(super) fn keep_input_on_selected_page(stack: &gtk::Stack) {
+    let update = |stack: &gtk::Stack| {
+        let selected = stack.visible_child();
+        for child in std::iter::successors(stack.first_child(), gtk::Widget::next_sibling) {
+            // The outgoing page is still mapped during a GTK crossfade.
+            child.set_can_target(selected.as_ref() == Some(&child));
+        }
+    };
+    update(stack);
+    stack.connect_visible_child_notify(update);
+}
+
 impl Controller {
     pub(super) fn navigate_music_section(self: &Rc<Self>, page: &'static str) {
         let current = self.widgets.stack.visible_child_name();
@@ -87,6 +99,9 @@ impl Controller {
     }
 
     fn show_music_section(self: &Rc<Self>, page: &str) {
+        if self.widgets.stack.visible_child_name().as_deref() != Some(page) {
+            self.save_section_feed_scroll();
+        }
         select_stack_page(&self.widgets.stack, page);
         if matches!(page, "library" | "playlists") {
             let mode = u32::from(page == "playlists");

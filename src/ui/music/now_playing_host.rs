@@ -83,7 +83,7 @@ impl MusicPane {
         let contrast = manager.connect_high_contrast_notify(move |manager| {
             if let Some(controller) = weak.upgrade() {
                 if manager.is_high_contrast() {
-                    controller.now_playing.view.cancel_section_fade();
+                    controller.now_playing.view.cancel_section_motion();
                 }
                 controller.refresh_artwork_appearance();
             }
@@ -95,7 +95,7 @@ impl MusicPane {
             if !settings.is_gtk_enable_animations()
                 && let Some(controller) = weak.upgrade()
             {
-                controller.now_playing.view.cancel_section_fade();
+                controller.now_playing.view.cancel_section_motion();
             }
         });
         let reduced_motion = Cell::new(Some(reduced_motion));
@@ -229,7 +229,7 @@ impl Controller {
             gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
         }
         self.track_pane.menu.popdown();
-        host.view.cancel_section_fade();
+        host.view.cancel_section_motion();
         host.closing.set(return_focus);
         if let Some(shell) = host.shell.upgrade() {
             let transition = if return_focus {
