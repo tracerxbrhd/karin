@@ -3318,6 +3318,63 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
     pump(|| !volume_popover.is_mapped());
     assert!(now.is_mapped());
     assert!(part("music-current-like").is_mapped());
+    let split_player_geometry = {
+        let body = body_surface.clone();
+        let transport = part("music-now-playing-transport-view");
+        let cover = cover.clone();
+        let play = part("music-now-playing-play");
+        move || {
+            let center = |widget: &gtk::Widget| {
+                widget.is_mapped().then_some(())?;
+                let bounds = widget.compute_bounds(&body)?;
+                Some(bounds.x() + bounds.width() * 0.5)
+            };
+            Some([
+                transport.width() as f32,
+                center(cover.upcast_ref())?,
+                center(&play)?,
+            ])
+        }
+    };
+    let record_switch = |section| {
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let clock = body_surface.frame_clock().unwrap();
+        let observe = clock.connect_after_paint({
+            let frames = Rc::clone(&frames);
+            let geometry = split_player_geometry.clone();
+            move |_| {
+                if let Some(position) = geometry() {
+                    frames.borrow_mut().push(position);
+                }
+            }
+        });
+        click(section);
+        finish_section_motion();
+        settle();
+        clock.disconnect(observe);
+        (frames.take(), split_player_geometry().unwrap())
+    };
+    let assert_player_shift = |section,
+                               start: [f32; 3],
+                               end: [f32; 3],
+                               frames: &[[f32; 3]],
+                               moves| {
+        for (index, item) in [(1, "cover"), (2, "play button")] {
+            let low = start[index].min(end[index]);
+            let high = start[index].max(end[index]);
+            assert!(
+                high - low > 6.0,
+                "{section}: the {item} endpoints must differ"
+            );
+            assert_eq!(
+                frames
+                    .iter()
+                    .any(|frame| (low + 1.0..high - 1.0).contains(&frame[index])),
+                moves,
+                "{section}: expected smooth={moves} for {item} between {start:?} and {end:?}, painted {frames:?}",
+            );
+        }
+    };
     motion.borrow_mut().clear();
     click("music-now-playing-info");
     pump(|| {
@@ -3357,6 +3414,7 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         animated,
         "the former detail exits to the left"
     );
+    let queue_geometry = split_player_geometry().unwrap();
     click("music-now-playing-info");
     pump(|| this.effective_panel_mode() == PanelMode::TrackInfo);
     finish_section_motion();
@@ -3371,7 +3429,38 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         );
     }
     finish_section_motion();
-    click("music-now-playing-lyrics");
+    let paused = this.music_snapshot().unwrap();
+    assert_eq!(paused.state, PlaybackState::Paused);
+    let info_geometry = split_player_geometry().unwrap();
+    settings.set_gtk_enable_animations(false);
+    let (reduced, lyrics_geometry) = record_switch("music-now-playing-lyrics");
+    assert!(lyrics_geometry[0] < info_geometry[0]);
+    assert_player_shift(
+        "Info → Lyrics, reduced motion",
+        info_geometry,
+        lyrics_geometry,
+        &reduced,
+        false,
+    );
+    let (reduced, info_again) = record_switch("music-now-playing-info");
+    assert_eq!(info_again, info_geometry);
+    assert_player_shift(
+        "Lyrics → Info, reduced motion",
+        lyrics_geometry,
+        info_geometry,
+        &reduced,
+        false,
+    );
+    settings.set_gtk_enable_animations(true);
+    let (frames, lyrics_end) = record_switch("music-now-playing-lyrics");
+    assert_eq!(lyrics_end, lyrics_geometry);
+    assert_player_shift(
+        "Info → Lyrics",
+        info_geometry,
+        lyrics_geometry,
+        &frames,
+        animated,
+    );
     pump(|| this.track_pane.extras.lyrics_widget.is_mapped());
     assert!(this.information_follows_current_playback());
     let lyrics = &this.track_pane.extras.lyrics_widget;
@@ -3424,8 +3513,19 @@ fn native_now_playing_switches_shared_views_and_restores_workspace() {
         settle();
         compare_render_readback(&ui, "now-playing-lyrics");
     }
-    click("music-now-playing-queue");
+    let (frames, queue_end) = record_switch("music-now-playing-queue");
+    assert_eq!(queue_end, queue_geometry);
+    assert_player_shift(
+        "Lyrics → Queue",
+        lyrics_geometry,
+        queue_geometry,
+        &frames,
+        animated,
+    );
     pump(|| this.widgets.queue_rows.is_mapped());
+    let snapshot = this.music_snapshot().unwrap();
+    assert_eq!(snapshot.state, PlaybackState::Paused);
+    assert_eq!(snapshot.position, paused.position);
     assert_eq!(this.track_pane.selected().unwrap().id, liked.items[0].id);
     assert_eq!(
         this.model.borrow().queue.current_occurrence_id().cloned(),

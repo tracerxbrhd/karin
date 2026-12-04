@@ -12,9 +12,11 @@ use super::{Section, background::Backdrop};
 mod artwork;
 mod panel;
 mod section_motion;
+mod split;
 pub(super) use artwork::ArtworkLayout;
 pub(super) use panel::DetailPanel;
 pub(super) use section_motion::SectionMotion;
+pub(super) use split::SplitLayout;
 
 pub(super) struct Layout {
     cover: gtk::AspectFrame,
@@ -22,6 +24,7 @@ pub(super) struct Layout {
     player: gtk::ScrolledWindow,
     panel: DetailPanel,
     body_motion: SectionMotion,
+    split: SplitLayout,
     backdrop: Backdrop,
     tabs: [gtk::ToggleButton; 4],
     preference: Cell<NowPlayingLayout>,
@@ -118,7 +121,18 @@ impl Layout {
             -edge
         };
         let animated = body.can_animate();
-        let (surface, departing, enter, leave) = if self.is_compact() {
+        let compact = self.is_compact();
+        let split = (animated
+            && !compact
+            && previous != Section::Player
+            && section != Section::Player
+            && previous != section
+            && (previous == Section::Lyrics
+                || section == Section::Lyrics
+                || self.split.is_moving())
+            && self.player.is_mapped())
+        .then(|| (self.split.clone(), self.player.width()));
+        let (surface, departing, enter, leave) = if compact {
             (body, Some(body), direction, -direction)
         } else if section == Section::Player {
             // The real details hide immediately. Only their clipped picture
@@ -138,7 +152,7 @@ impl Layout {
         self.set_section(section);
         update_content();
         if animated && (before.is_some() || enter != 0.0) {
-            surface.play(enter, before, leave);
+            surface.play(enter, before, leave, split);
         }
     }
 
@@ -188,7 +202,7 @@ impl Layout {
         artwork: ArtworkLayout,
         player: gtk::ScrolledWindow,
         panel: DetailPanel,
-        body_motion: SectionMotion,
+        (body_motion, split): (SectionMotion, SplitLayout),
         backdrop: Backdrop,
         tabs: [gtk::ToggleButton; 4],
     ) -> Self {
@@ -198,6 +212,7 @@ impl Layout {
             player,
             panel,
             body_motion,
+            split,
             backdrop,
             tabs,
             preference: Cell::new(NowPlayingLayout::Auto),

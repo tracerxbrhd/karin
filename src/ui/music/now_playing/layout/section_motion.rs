@@ -10,6 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
 
 use super::super::background::Backdrop;
+use super::split::SplitLayout;
 
 const DURATION_MS: u32 = 240;
 
@@ -26,6 +27,7 @@ struct Inner {
     previous: gtk::Picture,
     layers: Layers,
     animation: RefCell<Option<adw::TimedAnimation>>,
+    split: RefCell<Option<(SplitLayout, i32)>>,
     start_frame: Cell<Option<i64>>,
 }
 
@@ -135,6 +137,7 @@ impl SectionMotion {
             previous,
             layers,
             animation: RefCell::new(None),
+            split: RefCell::new(None),
             start_frame: Cell::new(None),
         });
         state.surface.connect_unmap({
@@ -186,7 +189,13 @@ impl SectionMotion {
             .then_some(Departure { image, bounds })
     }
 
-    pub(super) fn play(&self, enter: f32, previous: Option<Departure>, leave: f32) {
+    pub(super) fn play(
+        &self,
+        enter: f32,
+        previous: Option<Departure>,
+        leave: f32,
+        split: Option<(SplitLayout, i32)>,
+    ) {
         let state = &self.0;
         state.start_frame.set(
             state
@@ -199,6 +208,8 @@ impl SectionMotion {
             state.previous.set_paintable(Some(&previous.image));
             state.previous.set_visible(true);
         }
+        state.split.replace(split);
+        state.set_split_progress(0.0);
         state.set_pose(Pose {
             incoming: enter,
             outgoing,
@@ -207,6 +218,7 @@ impl SectionMotion {
         let target = adw::CallbackAnimationTarget::new(move |progress| {
             if let Some(state) = weak.upgrade() {
                 let progress = progress as f32;
+                state.set_split_progress(progress);
                 state.set_pose(Pose {
                     incoming: enter * (1.0 - progress),
                     outgoing: outgoing
@@ -239,6 +251,15 @@ impl SectionMotion {
 }
 
 impl Inner {
+    fn set_split_progress(&self, progress: f32) {
+        if let Some((layout, width)) = self.split.borrow().as_ref() {
+            layout.set_frame(Some(super::split::Frame {
+                from: *width,
+                progress,
+            }));
+        }
+    }
+
     fn set_pose(&self, pose: Pose) {
         self.layers.imp().pose.set(pose);
         self.surface.queue_allocate();
@@ -251,6 +272,9 @@ impl Inner {
             animation.filter(|animation| animation.state() == adw::AnimationState::Playing)
         {
             animation.pause();
+        }
+        if let Some((layout, _)) = self.split.take() {
+            layout.set_frame(None);
         }
         self.previous.set_paintable(gdk::Paintable::NONE);
         self.previous.set_visible(false);

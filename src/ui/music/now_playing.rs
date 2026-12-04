@@ -170,6 +170,7 @@ impl NowPlaying {
         foreground.append(&tab_row);
 
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let split = layout::SplitLayout::mount(&body, &backdrop);
         let width_layout = adw::BreakpointBin::new();
         let height_layout = adw::BreakpointBin::new();
         for layout in [&width_layout, &height_layout] {
@@ -341,7 +342,7 @@ impl NowPlaying {
             artwork_layout,
             player,
             panel,
-            body_motion,
+            (body_motion, split),
             backdrop.clone(),
             tabs.clone(),
         ));
