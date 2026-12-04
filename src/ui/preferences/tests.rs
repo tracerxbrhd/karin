@@ -530,6 +530,41 @@ fn section(view: &PreferencesView, name: &str) -> gtk::ToggleButton {
         .unwrap()
 }
 
+fn assert_accent_palette_placement(view: &PreferencesView) {
+    let palette = &view.personalization.color_row;
+    let appearance = preferences_named(view, "preferences-group-appearance");
+    let style = preferences_named(view, "preferences-group-interface-style");
+    let content = appearance.parent().unwrap();
+    let palette_bounds = palette.compute_bounds(&content).unwrap();
+    let style_bounds = style.compute_bounds(&content).unwrap();
+    assert!(
+        palette_bounds.y() + palette_bounds.height() <= style_bounds.y(),
+        "the accent palette and interface style groups must not overlap",
+    );
+    let picker = view.personalization.color.upcast_ref::<gtk::Widget>();
+    for control in (0..6)
+        .map(|index| {
+            view.personalization
+                .preset(index)
+                .upcast_ref::<gtk::Widget>()
+        })
+        .chain(std::iter::once(picker))
+    {
+        let bounds = control.compute_bounds(palette).unwrap();
+        assert!(
+            control.is_mapped()
+                && bounds.width() > 0.0
+                && bounds.height() > 0.0
+                && bounds.x() >= 0.0
+                && bounds.y() >= 0.0
+                && bounds.x() + bounds.width() <= palette.width() as f32 + 0.5
+                && bounds.y() + bounds.height() <= palette.height() as f32 + 0.5,
+            "accent control {} must be inside the palette: {bounds:?}",
+            control.widget_name(),
+        );
+    }
+}
+
 fn assert_now_playing_order(container: &gtk::Widget, rows: &[gtk::Widget]) {
     let mut previous_bottom = None;
     for row in rows.iter().filter(|row| row.is_visible()) {
@@ -1374,8 +1409,9 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
                 .is_some_and(|bounds| (-1.0..64.0).contains(&bounds.y()))
     });
     assert!(!view.personalization.color_row.is_visible());
-    view.personalization.accent.set_selected(2);
-    assert!(view.personalization.color_row.is_visible());
+    click(&window, id, view.personalization.accent.button(2));
+    pump_until(|| view.personalization.color_row.is_mapped());
+    assert_accent_palette_placement(&view);
     assert_eq!(
         changes.borrow().last().unwrap().personalization.accent_mode,
         crate::settings::AccentMode::Custom
@@ -1491,6 +1527,16 @@ fn native_preferences_persistent_controls_snapshot_updates_and_cleanup() {
     pump_until(|| {
         window.width() <= 444 && !player_jump.is_mapped() && personalization_tab.has_focus()
     });
+    let narrow_snapshot = snapshot.borrow().clone();
+    assert!(!view.personalization.color_row.is_visible());
+    let mut custom_snapshot = narrow_snapshot.clone();
+    custom_snapshot.values.personalization.accent_mode = crate::settings::AccentMode::Custom;
+    view.update(&custom_snapshot);
+    pump_until(|| view.personalization.color_row.is_mapped());
+    settle();
+    assert_accent_palette_placement(&view);
+    view.update(&narrow_snapshot);
+    assert!(!view.personalization.color_row.is_visible());
     assert!(right.grab_focus());
     pump_until(|| coordinates(&window, right.upcast_ref()).is_some());
     capture(id, "preferences-navigation-previews-compact");

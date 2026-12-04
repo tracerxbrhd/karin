@@ -187,6 +187,8 @@ Motion makes category disclosure and scrolling immediate
 Appearance and layout choices are
 visible as soon as their preferences page opens. Simplified previews show the
 affected elements, and a visible selection mark follows the saved choice.
+The custom accent palette uses a measured two-row grid so its controls stay
+inside the Appearance group when it is revealed at narrow or wide widths.
 The Integrations page owns the Discord toggle and connection status.
 Navigation, its labels, panel side, footer density, and Now Playing layout
 are independent. The workspace moves the existing navigation and search

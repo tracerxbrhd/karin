@@ -119,28 +119,21 @@ impl PersonalizationPage {
             button.set_group(preset_buttons.first());
             preset_buttons.push(button);
         }
-        // Let the row wrap the direct color choices on smaller settings surfaces.
-        let colors = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(PRESETS.len() as u32 + 1)
+        // A small fixed grid keeps every control inside its measured group
+        // when the previously hidden palette is shown on GTK 4.14.
+        const COLUMNS: i32 = 4;
+        let colors = gtk::Grid::builder()
             .halign(gtk::Align::Start)
-            .column_spacing(3)
-            .row_spacing(3)
+            .column_homogeneous(true)
+            .column_spacing(4)
+            .row_spacing(4)
             .build();
-        for button in &preset_buttons {
-            colors.append(
-                &gtk::FlowBoxChild::builder()
-                    .focusable(false)
-                    .child(button)
-                    .build(),
-            );
+        for (index, button) in preset_buttons.iter().enumerate() {
+            let index = index as i32;
+            colors.attach(button, index % COLUMNS, index / COLUMNS, 1, 1);
         }
-        colors.append(
-            &gtk::FlowBoxChild::builder()
-                .focusable(false)
-                .child(&color)
-                .build(),
-        );
+        let index = preset_buttons.len() as i32;
+        colors.attach(&color, index % COLUMNS, index / COLUMNS, 1, 1);
         color_row.append(&colors);
         appearance.add(&color_row);
         page.add("interface-style", styles);
