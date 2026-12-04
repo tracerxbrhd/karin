@@ -659,8 +659,44 @@ fn native_collection_filter_continuation_and_exact_occurrences() {
         })
     });
     drain(this);
+    // The failed delivery can enlarge the footer and shrink the viewport.
+    // Wait for that layout, then reveal the row before the physical click.
+    test_input::wait_for_layout(window, &row);
+    let viewport = row
+        .ancestor(gtk::Viewport::static_type())
+        .and_downcast::<gtk::Viewport>()
+        .unwrap();
+    let adjustment = viewport.vadjustment().unwrap();
+    pump_until(|| {
+        let Some(in_viewport) = row.compute_bounds(&viewport) else {
+            return false;
+        };
+        let top = f64::from(in_viewport.y());
+        let height = f64::from(in_viewport.height());
+        let page = adjustment.page_size();
+        if top < 0.0 || top + height > page {
+            adjustment.set_value(adjustment.value() + top + (height - page) / 2.0);
+            return false;
+        }
+        let Some(bounds) = row.compute_bounds(window) else {
+            return false;
+        };
+        let x = f64::from(bounds.x() + bounds.width().min(160.0) / 2.0);
+        let y = f64::from(bounds.y() + bounds.height() / 2.0);
+        window
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .is_some_and(|widget| {
+                widget == *row.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&row)
+            })
+    });
     click(window, id, &row);
-    pump_until(|| row.has_css_class("music-current"));
+    pump_until(|| {
+        row.has_css_class("music-current")
+            && this.model.borrow().queue.context().is_some_and(|context| {
+                context.source_position(context.current_index()) == Some(2)
+                    && context.items().len() == 2
+            })
+    });
     drain(this);
     let active = this.model.borrow().queue.context().unwrap().clone();
     for (owner, kind) in [("4321", "8"), ("4321", "9")] {

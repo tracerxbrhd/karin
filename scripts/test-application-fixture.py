@@ -559,8 +559,12 @@ def exercise_discovery():
     widget("Original seasonal mixes", "label")
     click(widget("Открыть плейлист: Home recommendation playlist", "button"))
     widget("Home recommendation playlist", "label")
+    # The title also exists in the loading shell. Its Back button is replaced
+    # when the playlist arrives, so wait for the real playlist rows first.
+    track_row("Original river song", "the opened recommendation playlist")
     click(widget("Назад к разделу «Что послушать»", "button"))
     widget("Original seasonal mixes", "label")
+    widget("Открыть плейлист: Home recommendation playlist", "button")
     click(widget("Назад к разделу «Что послушать»", "button"))
     click(widget(genre, "button"))
     widget("Original genre mixes", "label")
