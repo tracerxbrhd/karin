@@ -9,6 +9,8 @@ use std::{
 use adw::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, subclass::prelude::*};
 
+use super::super::background::Backdrop;
+
 const DURATION_MS: u32 = 240;
 
 pub(in crate::ui::music::now_playing) struct SectionMotion(Rc<Inner>);
@@ -39,6 +41,7 @@ mod imp {
     #[derive(Default)]
     pub struct Layers {
         pub(super) pose: Cell<Pose>,
+        pub(super) backdrop: glib::WeakRef<Backdrop>,
     }
 
     #[glib::object_subclass]
@@ -97,6 +100,9 @@ mod imp {
                     translate(before.x() + offset, before.y()),
                 );
             }
+            if let Some(backdrop) = self.backdrop.upgrade() {
+                backdrop.panel_allocation_changed();
+            }
         }
     }
 }
@@ -144,6 +150,10 @@ impl SectionMotion {
 
     pub(in crate::ui::music::now_playing) fn widget(&self) -> &gtk::Box {
         &self.0.surface
+    }
+
+    pub(super) fn track_backdrop(&self, backdrop: &Backdrop) {
+        self.0.layers.imp().backdrop.set(Some(backdrop));
     }
 
     pub(super) fn can_animate(&self) -> bool {

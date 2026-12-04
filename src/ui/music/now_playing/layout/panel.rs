@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 use gtk::{glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
+use super::super::background::Backdrop;
 use super::SectionMotion;
 
 const WINDOWED_BOTTOM: i32 = 12;
@@ -18,13 +19,19 @@ pub(in crate::ui::music::now_playing) struct DetailPanel {
 }
 
 impl DetailPanel {
-    pub(in crate::ui::music::now_playing) fn mount(host: &gtk::Box, clamp: &adw::Clamp) -> Self {
+    pub(in crate::ui::music::now_playing) fn mount(
+        host: &gtk::Box,
+        clamp: &adw::Clamp,
+        backdrop: &Backdrop,
+    ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.set_widget_name("music-now-playing-panel-slot");
         let layout: PanelLayout = glib::Object::new();
         layout.imp().clamp.set(Some(clamp));
         widget.set_layout_manager(Some(layout.clone()));
         let motion = SectionMotion::new(host, "details");
+        motion.track_backdrop(backdrop);
+        backdrop.set_panel(host, motion.widget());
         widget.append(motion.widget());
         Self {
             widget,

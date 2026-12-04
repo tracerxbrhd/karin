@@ -117,6 +117,7 @@ mod imp {
         pub(super) player: glib::WeakRef<gtk::Widget>,
         pub(super) metadata: glib::WeakRef<gtk::Widget>,
         pub(super) panel: glib::WeakRef<gtk::Widget>,
+        pub(super) panel_viewport: glib::WeakRef<gtk::Widget>,
         pub(super) panel_blur: PanelBlur,
         pub(super) paint: Cell<Paint>,
         pub(super) field: RefCell<Option<(Field, gsk::RenderNode)>>,
@@ -234,8 +235,14 @@ impl Backdrop {
         });
     }
 
-    pub(super) fn set_panel(&self, panel: &impl IsA<gtk::Widget>) {
-        self.imp().panel.set(Some(panel.as_ref()));
+    pub(super) fn set_panel(
+        &self,
+        panel: &impl IsA<gtk::Widget>,
+        viewport: &impl IsA<gtk::Widget>,
+    ) {
+        let state = self.imp();
+        state.panel.set(Some(panel.as_ref()));
+        state.panel_viewport.set(Some(viewport.as_ref()));
     }
 
     pub(in crate::ui) fn set_mode(
@@ -314,6 +321,36 @@ impl Backdrop {
         if self.is_mapped() {
             self.queue_draw();
         }
+    }
+
+    pub(super) fn panel_allocation_changed(&self) {
+        if self.is_mapped()
+            && self.panel_bounds(self.style_manager().is_high_contrast())
+                != self.imp().panel_blur.bounds()
+        {
+            // The moving panel and the backdrop are siblings in different
+            // layers, so allocating the panel alone leaves the blur cached.
+            self.queue_draw();
+        }
+    }
+
+    fn panel_bounds(&self, high_contrast: bool) -> Option<graphene::Rect> {
+        let state = self.imp();
+        if high_contrast
+            || !state
+                .player
+                .upgrade()
+                .is_some_and(|player| player.is_mapped())
+        {
+            return None;
+        }
+        let panel = state.panel.upgrade().filter(|panel| panel.is_mapped())?;
+        let viewport = state.panel_viewport.upgrade()?;
+        let bounds = graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
+        panel
+            .compute_bounds(self)?
+            .intersection(&viewport.compute_bounds(self)?)?
+            .intersection(&bounds)
     }
 
     pub(super) fn needs_palette(&self) -> bool {
@@ -605,18 +642,7 @@ impl Backdrop {
                 panel_source = Some(((field, ready), node));
             }
         }
-        let panel = state
-            .panel
-            .upgrade()
-            .filter(|panel| panel.is_mapped() && !appearance.is_high_contrast())
-            .filter(|_| {
-                state
-                    .player
-                    .upgrade()
-                    .is_some_and(|player| player.is_mapped())
-            })
-            .and_then(|panel| panel.compute_bounds(self));
-        if let Some(panel) = panel {
+        if let Some(panel) = self.panel_bounds(appearance.is_high_contrast()) {
             state.panel_blur.snapshot(
                 snapshot,
                 &bounds,

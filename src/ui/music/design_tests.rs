@@ -3931,6 +3931,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     capture("personalized-now-playing-centered");
     let panel = named_widget(&now, "music-now-playing-panel");
     let panel_slot = named_widget(&now, "music-now-playing-panel-slot");
+    let detail_surface = named_widget(&now, "music-now-playing-details-transition");
     let split_body = panel_slot.parent().unwrap();
     let body_clamp = split_body.parent().unwrap();
     let transport = named_widget(&now, "music-now-playing-transport-view");
@@ -3966,7 +3967,84 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
             (16.0..=24.0).contains(&left) && (16.0..=24.0).contains(&right)
         })
     };
-    native_click(&ui, &info_tab);
+    let open_paused_details = |window_mode| {
+        native_click(&ui, &info_tab);
+        pump(filled_info);
+        if high_contrast {
+            return;
+        }
+
+        // Warm the already populated detail before replaying its opening slide.
+        // A static system backdrop avoids a cover-render completion healing the
+        // stale blur frame while the transport is paused.
+        apply(
+            ColorScheme::Dark,
+            NowPlayingBackground::System,
+            NowPlayingLayout::Auto,
+        );
+        native_click(&ui, &player_tab);
+        pump(|| !panel.is_mapped() && backdrop.panel_blur_for_test().is_none());
+        settings.set_gtk_enable_animations(true);
+        settle();
+        let frame_clock = backdrop.frame_clock().unwrap();
+        let rightmost = Rc::new(Cell::new(f32::NEG_INFINITY));
+        let observe = frame_clock.connect_after_paint({
+            let panel = panel.clone();
+            let detail_surface = detail_surface.clone();
+            let rightmost = Rc::clone(&rightmost);
+            move |_| {
+                if panel.is_mapped()
+                    && let Some(bounds) = panel.compute_bounds(&detail_surface)
+                {
+                    rightmost.set(rightmost.get().max(bounds.x()));
+                }
+            }
+        });
+        let size = (backdrop.width(), backdrop.height());
+        let paused = this.music_snapshot().unwrap();
+        assert_eq!(paused.state, PlaybackState::Paused);
+        assert!(backdrop.audio_motion_idle_for_test());
+        native_click(&ui, &info_tab);
+        pump(filled_info);
+        // Let the real frame clock finish the slide without requesting another
+        // backdrop snapshot, resizing the window or advancing the transport.
+        settle();
+        settle();
+        frame_clock.disconnect(observe);
+        let settled = panel.compute_bounds(&detail_surface).unwrap();
+        assert!(
+            rightmost.get() > settled.x() + 4.0,
+            "{window_mode}: no opening slide was painted"
+        );
+        let canvas = gtk::graphene::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+        for _ in 0..2 {
+            let visible_panel = panel
+                .compute_bounds(&backdrop)
+                .unwrap()
+                .intersection(&canvas);
+            let painted_panel = backdrop.panel_blur_for_test().map(|node| node.bounds());
+            assert_eq!(
+                painted_panel, visible_panel,
+                "{window_mode}: paused blur must match the painted panel after the slide"
+            );
+            settle();
+        }
+        assert_eq!((backdrop.width(), backdrop.height()), size);
+        let state = this.music_snapshot().unwrap();
+        assert_eq!(state.state, PlaybackState::Paused);
+        assert_eq!(state.position, paused.position);
+        assert_eq!(
+            fixture.media_requests.load(Ordering::Acquire),
+            media_requests
+        );
+        settings.set_gtk_enable_animations(false);
+        apply(
+            ColorScheme::Dark,
+            NowPlayingBackground::Atmosphere,
+            NowPlayingLayout::Auto,
+        );
+    };
+    open_paused_details("windowed");
     pump(filled_info);
     let original_info_split = split_geometry();
     native_click(&ui, &lyrics_tab);
@@ -4030,7 +4108,7 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
     ui.window.maximize();
     pump(|| ui.window.is_maximized() && panel_balanced());
     capture("personalized-now-playing-panel-maximized");
-    native_click(&ui, &info_tab);
+    open_paused_details("maximized");
     pump(|| panel.width() >= 500 && filled_info());
     assert_eq!(split_geometry(), original_info_split);
     capture("personalized-now-playing-info-maximized");
@@ -4282,7 +4360,15 @@ fn native_now_playing_personalization_reuses_transport_and_renders_backdrops() {
         pump(|| {
             panel.is_mapped()
                 && cover.is_mapped()
-                && backdrop.panel_blur_for_test().is_some()
+                // The live blur follows the slide and may change its node until
+                // the pane reaches the 12px CSS inset in its motion surface.
+                && panel
+                    .compute_bounds(&detail_surface)
+                    .is_some_and(|bounds| (bounds.x() - 12.0).abs() <= f32::EPSILON)
+                && backdrop
+                    .panel_blur_for_test()
+                    .zip(panel.compute_bounds(&backdrop))
+                    .is_some_and(|(node, bounds)| node.bounds() == bounds)
                 && static_layer().is_some()
                 && !backdrop.audio_motion_is_neutral()
         });

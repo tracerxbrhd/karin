@@ -27,6 +27,10 @@ impl PanelBlur {
         self.0.take();
     }
 
+    pub(super) fn bounds(&self) -> Option<graphene::Rect> {
+        self.0.borrow().as_ref().map(|(key, _)| key.panel)
+    }
+
     #[cfg(test)]
     pub(super) fn node(&self) -> Option<gsk::RenderNode> {
         self.0.borrow().as_ref().map(|(_, node)| node.clone())

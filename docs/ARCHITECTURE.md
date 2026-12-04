@@ -318,7 +318,8 @@ including the selected Wave preset. Restored queues recover their typed source
 without storing display titles. Now Playing borrows the existing Info, Lyrics
 and Queue surface in the expanded layout and follows the active synchronized
 lyric line. The details enter from the right, slide horizontally between tabs
-and leave to the right when the player is selected. Section and playback state
+and leave to the right when the player is selected. Its blur follows the panel's
+translated allocation even when playback is paused. Section and playback state
 update immediately. Reduced Motion and High Contrast skip the slide
 ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 The cover always sits above the transport. Automatic layout can show

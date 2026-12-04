@@ -333,8 +333,7 @@ impl NowPlaying {
         panel_host.set_widget_name("music-now-playing-panel");
         panel_host.add_css_class("music-now-playing-panel");
         panel_host.set_vexpand(true);
-        backdrop.set_panel(&panel_host);
-        let panel = DetailPanel::mount(&panel_host, &body_clamp);
+        let panel = DetailPanel::mount(&panel_host, &body_clamp, &backdrop);
         body.append(&panel.widget);
 
         let layout = Rc::new(Layout::new(
