@@ -311,8 +311,16 @@ impl Controller {
 
     fn open_downloads(self: &Rc<Self>, page: usize) {
         let view = self.collection_saved_detail(DOWNLOADS, "Треки, сохранённые в кеше Karin");
-        self.detail_refresh
-            .replace(Some(Rc::new(move |this, _| this.open_downloads(page))));
+        self.detail_refresh.replace(Some(Rc::new(move |this, _| {
+            if this
+                .visible_downloads_detail()
+                .is_some_and(|(_, current)| current == page)
+            {
+                this.refresh_downloads_if_visible();
+            } else {
+                this.open_downloads(page);
+            }
+        })));
         self.collection_overview
             .saved
             .downloads_view
@@ -436,6 +444,11 @@ impl Controller {
                     saved.downloads.set_status(DOWNLOADS_BUSY);
                     if let Some((view, _)) = detail {
                         downloads_detail_status(&view, DOWNLOADS_BUSY);
+                    }
+                    // Retry after a new view/refresh event instead of spinning
+                    // while the cache's writer still owns its slot.
+                    if !saved.downloads_dirty.replace(true) {
+                        return;
                     }
                 } else {
                     let tracks = result.ok();
