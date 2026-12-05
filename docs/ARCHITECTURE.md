@@ -132,8 +132,10 @@ exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
 once for the same occurrence and then restore the confirmed position. MPRIS
-publishes the selected occurrence's path. Native playback state and seek
-acknowledgements come from the source bound to that occurrence and its serial.
+publishes the selected occurrence's path. An offline transition can invalidate
+pending work while retaining the path of the same selected occurrence. Native
+playback state and seek acknowledgements come from the source bound to that
+occurrence and its serial.
 
 The private `playback_intent` module is the first KORE boundary inside the
 existing crate. It selects the quality for a new play or retry, and computes

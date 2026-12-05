@@ -148,6 +148,14 @@ struct DiscordEvent {
 }
 
 impl SystemMedia {
+    fn retained_mpris_track_id(&self, occurrence: &crate::queue::OccurrenceId) -> Option<u64> {
+        self.binding
+            .as_ref()
+            .filter(|(_, current)| current == occurrence)
+            .and(self.snapshot.metadata.as_ref())
+            .map(|metadata| metadata.track_id)
+    }
+
     fn publish_discord(
         &mut self,
         track: &Track,
@@ -386,15 +394,14 @@ impl Controller {
                 position_us,
             } => {
                 let media = self.system_media.borrow();
-                let valid = media.serial == track_id
-                    && media.snapshot.can_seek
+                let valid = media.snapshot.can_seek
                     && position_us >= 0
-                    && media
-                        .snapshot
-                        .metadata
-                        .as_ref()
-                        .and_then(|m| m.length_us)
-                        .is_none_or(|length| position_us <= length);
+                    && media.snapshot.metadata.as_ref().is_some_and(|metadata| {
+                        metadata.track_id == track_id
+                            && metadata
+                                .length_us
+                                .is_none_or(|length| position_us <= length)
+                    });
                 drop(media);
                 if valid {
                     self.seek_music(Duration::from_micros(position_us as u64));
@@ -545,6 +552,9 @@ impl Controller {
         let requested = source_current && self.music_requested();
         let renewing = source_current && self.source_renewal_active();
         let mut media = self.system_media.borrow_mut();
+        // A network transition can retire generation-bound work while the
+        // same queue occurrence remains selected and keeps its MPRIS path.
+        let track_id = occurrence.and_then(|id| media.retained_mpris_track_id(id));
         let binding_changed = media.binding != key;
         if binding_changed {
             media.binding = key;
@@ -661,7 +671,7 @@ impl Controller {
         let published = Snapshot {
             status,
             metadata: selected.map(|track| Metadata {
-                track_id: media.serial,
+                track_id: track_id.unwrap_or(media.serial),
                 title: track.title.clone(),
                 artists: track.artists.clone(),
                 album: track.album_title.clone(),
@@ -752,6 +762,50 @@ fn micros(value: Duration) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpris_path_survives_generation_change_for_only_the_same_occurrence() {
+        let mut queue = MusicQueue::new();
+        let track = Track {
+            id: "42".into(),
+            title: "Synthetic track".into(),
+            artists: Vec::new(),
+            artist_links: Vec::new(),
+            album_id: None,
+            album_title: None,
+            duration_ms: None,
+            cover: None,
+            explicit: false,
+            available: true,
+        };
+        queue.append(track.clone()).unwrap();
+        queue.append(track).unwrap();
+        let occurrence = queue.current_occurrence_id().unwrap().clone();
+        let mut media = SystemMedia::default();
+        media.snapshot.metadata = Some(Metadata {
+            track_id: 2,
+            title: "Synthetic track".into(),
+            artists: Vec::new(),
+            album: None,
+            length_us: None,
+            artwork: None,
+        });
+        media.binding = Some((7, occurrence.clone()));
+        media.serial = 3;
+        let new_binding = Some((8, occurrence.clone()));
+        assert_ne!(media.binding, new_binding);
+        assert_eq!(media.retained_mpris_track_id(&occurrence), Some(2));
+        media.binding = new_binding;
+        assert_eq!(media.retained_mpris_track_id(&occurrence), Some(2));
+        queue.select(1).unwrap();
+        assert_eq!(
+            media.retained_mpris_track_id(queue.current_occurrence_id().unwrap()),
+            None
+        );
+        media.binding = None;
+        assert_eq!(media.retained_mpris_track_id(&occurrence), None);
+    }
+
     #[test]
     fn completed_palette_needs_the_current_track_and_cache_stamp() {
         let loader = ArtworkLoader::new().unwrap();

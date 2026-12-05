@@ -93,6 +93,28 @@ fn reservations_account_concurrent_writers_and_release_on_cancel() {
     drop(next);
 }
 #[test]
+fn sidecar_restore_retries_competing_allowance_but_obeys_the_final_quota() {
+    let f = Fixture::new();
+    let b = f.budget(Some(500));
+    let target = f.audio(1, 100);
+    let future = f.0.join("audio").join("2".repeat(64));
+    let competing = b.reserve_audio(&future, 200).unwrap();
+    b.configure(false, Some(260)).unwrap();
+    assert!(matches!(competing.validate(1), Err(BudgetError::Cancelled)));
+    assert!(b.reserve_sidecar_restore(&target, 40).unwrap().is_none());
+    drop(competing);
+    let ticket = b.reserve_sidecar_restore(&target, 40).unwrap().unwrap();
+    assert!(ticket.try_validate(40).unwrap());
+    drop(ticket);
+    b.configure(false, Some(251)).unwrap();
+    assert!(matches!(
+        b.reserve_sidecar_restore(&target, 40),
+        Err(BudgetError::Limit)
+    ));
+    assert!(target.join("media.bin").is_file());
+}
+
+#[test]
 fn sidecar_update_protects_its_existing_audio_during_admission_and_later_eviction() {
     let f = Fixture::new();
     let b = f.budget(Some(500));

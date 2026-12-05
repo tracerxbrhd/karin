@@ -194,13 +194,23 @@ impl CacheBudget {
             Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
             Err(std::sync::TryLockError::Poisoned(_)) => return Err(BudgetError::Unavailable),
         };
-        self.reserve_locked(
+        // A retiring reservation can drop without this I/O gate. Sample it
+        // before checking quota so a temporary Limit can still be retried.
+        let competing = !self
+            .state
+            .lock()
+            .map_err(|_| BudgetError::Unavailable)?
+            .pending
+            .is_empty();
+        match self.reserve_locked(
             Category::Audio,
             path,
             upper,
             ReservationKind::RestoreSidecar,
-        )
-        .map(Some)
+        ) {
+            Err(BudgetError::Limit) if competing => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     fn reserve_locked(
