@@ -818,7 +818,7 @@ impl Controller {
     }
     pub(super) fn session_validation_failed(self: &Rc<Self>, error: MusicError) {
         self.retire_playback_restore();
-        let revoked = error == MusicError::Unauthenticated || error.confirms_access_refusal();
+        let revoked = error.confirms_access_refusal();
         let restored = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled {
@@ -1032,6 +1032,19 @@ impl Controller {
         let p = self.persistence.borrow();
         p.enabled && (p.critical || matches!(p.phase, Phase::Setup | Phase::Probe | Phase::Restore))
     }
+
+    pub(super) fn unbind_expired_session(&self) {
+        self.retire_playback_restore();
+        let mut p = self.persistence.borrow_mut();
+        p.scope = None;
+        if let Some(cache) = &p.cache {
+            cache.bind(None);
+        }
+        if let Some(audio) = &p.audio_cache {
+            let _ = audio.bind(None);
+        }
+    }
+
     pub(super) fn begin_forget_session(self: &Rc<Self>) {
         {
             let mut p = self.persistence.borrow_mut();

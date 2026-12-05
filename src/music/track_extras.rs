@@ -99,7 +99,7 @@ impl MusicService {
         let binding = self.search_binding(token)?;
         let bare = track_id.split(':').next().ok_or(MusicError::InvalidInput)?;
         let response = self.request_response(token, &["tracks", bare, "similar"], &[], None);
-        self.check_search_binding(token, &binding)?;
+        self.check_search_outcome(token, &binding, response.as_ref().err().copied())?;
         let response = response?;
         let body = read_body(response)?;
         self.check_search_binding(token, &binding)?;
@@ -135,7 +135,7 @@ impl MusicService {
         if !ids.is_empty() {
             self.check_search_binding(token, &binding)?;
             let response = self.track_batch_response(token, &ids);
-            self.check_search_binding(token, &binding)?;
+            self.check_search_outcome(token, &binding, response.as_ref().err().copied())?;
             let response = response?;
             let body = read_body(response)?;
             self.check_search_binding(token, &binding)?;

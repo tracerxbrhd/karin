@@ -473,6 +473,14 @@ impl Controller {
                 } else {
                     service.playlists(&token, 0).map(catalog_view::network)
                 };
+                let errors = [liked.as_ref().err(), playlists.as_ref().err()];
+                // A provider 401 from either request still applies when the
+                // other request crossed the local expiry deadline.
+                for error in [MusicError::AccessDenied, MusicError::SessionExpired] {
+                    if errors.contains(&Some(&error)) {
+                        return Err(error);
+                    }
+                }
                 Ok((liked, playlists))
             },
             move |this, result| match result {
@@ -529,22 +537,6 @@ impl Controller {
                             Ok(reply.value)
                         }
                     });
-                    if liked
-                        .as_ref()
-                        .err()
-                        .into_iter()
-                        .chain(playlists.as_ref().err())
-                        .any(|error| {
-                            matches!(
-                                error,
-                                MusicError::AccessDenied | MusicError::Unauthenticated
-                            )
-                        })
-                    {
-                        this.logout();
-                        this.show_error(MusicError::AccessDenied);
-                        return;
-                    }
                     let error = liked
                         .as_ref()
                         .err()

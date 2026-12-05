@@ -1485,12 +1485,20 @@ impl Controller {
     }
 
     fn logout(self: &Rc<Self>) {
+        self.retire_session(true);
+    }
+
+    fn retire_session(self: &Rc<Self>, forget: bool) {
         self.clear_pending_catalog_link();
         self.dismiss_delivery_probe();
         self.retire_playlist_management();
         self.clear_cache_presence();
         self.cancel_radio();
-        self.begin_forget_session();
+        if forget {
+            self.begin_forget_session();
+        } else {
+            self.unbind_expired_session();
+        }
         self.set_info_open(false);
         self.dismiss_logout_confirmation();
         self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::AccountChanged);
@@ -1541,9 +1549,11 @@ impl Controller {
             service.clear_session();
         }
         self.widgets.account.set_text("Музыка вашего аккаунта");
-        self.widgets.notice.set_text(
-            "Воспроизведение остановлено. Удаление сохранённого входа проверяется отдельно; разрешение Яндекса не отзывается.",
-        );
+        self.widgets.notice.set_text(if forget {
+            "Воспроизведение остановлено. Удаление сохранённого входа проверяется отдельно; разрешение Яндекса не отзывается."
+        } else {
+            "Срок действия сеанса истёк. Войдите снова в Яндекс Музыку."
+        });
         self.reset_status();
         self.widgets.search.set_text("");
         set_empty(
@@ -1642,66 +1652,92 @@ impl Controller {
             self.finish_job(operation, serial);
             return;
         };
-        if token.is_invalidated()
-            || (token.is_expired()
-                && !(self.offline_session() && operation == Operation::SavedCollection))
+        if token.is_invalidated() {
+            self.finish_job(operation, serial);
+            return;
+        }
+        if token.lifetime_elapsed()
+            && !(self.offline_session() && operation == Operation::SavedCollection)
         {
-            if !token.is_invalidated()
-                && (self.retain_expired_local_account()
-                    || (operation == Operation::Account
-                        && self.restore_offline_without_online_access()))
-            {
+            if operation == Operation::Account {
                 if self.requests.borrow().current(operation, serial) {
-                    done(self, Err(MusicError::Unauthenticated));
+                    done(self, Err(MusicError::SessionExpired));
                 }
-                self.finish_job(operation, serial);
-                return;
+            } else {
+                self.show_error(MusicError::SessionExpired);
             }
-            self.logout();
-            self.widgets
-                .status
-                .set_title("Срок действия сеанса истёк. Войдите снова.");
             self.finish_job(operation, serial);
             return;
         }
         let hold = app.hold();
         let weak = Rc::downgrade(self);
+        let lifecycle = token.clone();
         glib::spawn_future_local(async move {
             let _hold = hold;
             let result = gio::spawn_blocking(move || work(service, token)).await;
             let Some(this) = weak.upgrade() else {
                 return;
             };
-            let same_session = {
-                let model = this.model.borrow();
-                !model.closed && model.generation == generation
-            };
+            let same_session = this.owns_request_session(generation, &lifecycle);
             let current = same_session && this.requests.borrow().current(operation, serial);
             if !current {
                 catalog_event(operation, "stale_result", None);
             }
             let result = result.unwrap_or(Err(MusicError::Configuration));
-            if current {
-                if !matches!(
+            let result = if operation == Operation::Account
+                && lifecycle.lifetime_elapsed()
+                && result.is_ok()
+            {
+                Err(MusicError::SessionExpired)
+            } else {
+                result
+            };
+            if current
+                && !matches!(
                     operation,
                     Operation::LikeRead | Operation::Mutation | Operation::PlaylistMutation
-                ) && (operation != Operation::Search || result.is_err())
-                {
-                    catalog_diagnostic(operation, result.as_ref().err().copied());
-                }
-                done(&this, result);
-            } else if same_session
-                && matches!(
-                    result,
-                    Err(MusicError::AccessDenied | MusicError::Unauthenticated)
                 )
+                && (operation != Operation::Search || result.is_err())
             {
-                this.show_error(MusicError::AccessDenied);
+                catalog_diagnostic(operation, result.as_ref().err().copied());
+            }
+            if same_session
+                && operation != Operation::Account
+                && let Err(error @ (MusicError::AccessDenied | MusicError::SessionExpired)) =
+                    &result
+            {
+                // A superseded view can still observe a definitive outcome
+                // for this exact online session. Local retirement never
+                // fabricates an authorization rejection.
+                this.show_error(*error);
+            } else if current {
+                done(&this, result);
+                // Some workflows return several independent subresults.
+                // Handle a clock expiry after their confirmed refusal has
+                // had the chance to retire this session.
+                if operation != Operation::Account
+                    && this.owns_request_session(generation, &lifecycle)
+                    && !this.offline_session()
+                    && lifecycle.lifetime_elapsed()
+                {
+                    this.show_error(MusicError::SessionExpired);
+                }
             }
             // Always release the exact running ticket, even after logout or
             // view invalidation. A late ticket cannot release a newer job.
             this.finish_job(operation, serial);
         });
+    }
+
+    fn owns_request_session(&self, generation: u64, lifecycle: &AccessToken) -> bool {
+        let model = self.model.borrow();
+        !model.closed
+            && model.generation == generation
+            && !lifecycle.is_invalidated()
+            && model
+                .token
+                .as_ref()
+                .is_some_and(|token| token.same_lifecycle(lifecycle))
     }
 
     fn finish_job(self: &Rc<Self>, operation: Operation, serial: u64) {
@@ -1715,11 +1751,22 @@ impl Controller {
     }
 
     fn show_error(self: &Rc<Self>, error: MusicError) {
-        if matches!(
-            error,
-            MusicError::AccessDenied | MusicError::Unauthenticated
-        ) {
+        if error == MusicError::AccessDenied {
             self.logout();
+        } else if matches!(
+            error,
+            MusicError::SessionExpired | MusicError::Unauthenticated
+        ) && self
+            .model
+            .borrow()
+            .token
+            .as_ref()
+            .is_none_or(AccessToken::is_expired)
+        {
+            if self.retain_expired_local_account() {
+                return;
+            }
+            self.retire_session(false);
         }
         let (title, message) = music_error_message(error);
         self.widgets.status.set_title(title);
@@ -2048,7 +2095,7 @@ fn music_error_message(error: MusicError) -> (&'static str, &'static str) {
             "Music API требует дополнительные разрешения",
             "Сервис сообщил об отсутствующих разрешениях для этого запроса. Это не означает неверный пароль Яндекса.",
         ),
-        MusicError::AccessDenied | MusicError::Unauthenticated => (
+        MusicError::AccessDenied | MusicError::Unauthenticated | MusicError::SessionExpired => (
             "Сеанс больше не действует",
             "Выполните вход снова, чтобы проверить доступ к Музыке.",
         ),

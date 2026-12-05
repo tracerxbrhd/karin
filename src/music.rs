@@ -50,6 +50,8 @@ pub enum MusicError {
     Configuration,
     #[error("A validated Music session is required")]
     Unauthenticated,
+    #[error("The local Music credential has expired")]
+    SessionExpired,
     #[error("Music authorization was rejected")]
     AccessDenied,
     #[error("Music API access is forbidden")]
@@ -99,6 +101,7 @@ impl MusicError {
         match self {
             Self::Configuration => "configuration",
             Self::Unauthenticated => "session-required",
+            Self::SessionExpired => "session-expired",
             Self::AccessDenied => "authorization-rejected",
             Self::Forbidden => "forbidden",
             Self::MissingScopes => "missing-scopes",
@@ -486,9 +489,7 @@ impl MusicService {
             .expect("SHA256 length")
     }
     fn account_id(&self, token: &AccessToken) -> Result<String, MusicError> {
-        if token.is_expired() {
-            return Err(MusicError::Unauthenticated);
-        }
+        check_token(token)?;
         self.account
             .lock()
             .map_err(|_| MusicError::Configuration)?
@@ -525,10 +526,16 @@ impl MusicService {
     ) -> Result<(), MusicError> {
         self.check_search_binding(token, &binding.0)
     }
+    pub(crate) fn validate_binding_after_fetch<T>(
+        &self,
+        token: &AccessToken,
+        binding: &MusicSessionBinding,
+        result: &Result<T, MusicError>,
+    ) -> Result<(), MusicError> {
+        self.check_search_outcome(token, &binding.0, result.as_ref().err().copied())
+    }
     fn search_binding(&self, token: &AccessToken) -> Result<SearchBinding, MusicError> {
-        if token.is_expired() {
-            return Err(MusicError::Unauthenticated);
-        }
+        check_token(token)?;
         let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
         let key = Self::token_key(token);
         let (_, uid) = cache
@@ -547,11 +554,18 @@ impl MusicService {
         token: &AccessToken,
         binding: &SearchBinding,
     ) -> Result<(), MusicError> {
-        if token.is_expired() {
-            return Err(MusicError::Unauthenticated);
-        }
+        self.check_search_outcome(token, binding, None)
+    }
+    fn check_search_outcome(
+        &self,
+        token: &AccessToken,
+        binding: &SearchBinding,
+        error: Option<MusicError>,
+    ) -> Result<(), MusicError> {
         let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
-        if cache.epoch != binding.epoch
+        if token.is_invalidated()
+            || cache.epoch != binding.epoch
+            || Self::token_key(token) != binding.token_key
             || !cache
                 .validated
                 .as_ref()
@@ -559,7 +573,7 @@ impl MusicService {
         {
             return Err(MusicError::Unauthenticated);
         }
-        Ok(())
+        check_expiry_after_response(token, error)
     }
     pub fn account(&self, token: &AccessToken) -> Result<Account, MusicError> {
         // A failed revalidation must not leave a previously accepted account
@@ -571,9 +585,7 @@ impl MusicService {
             // A queued worker may begin after logout and after a new session
             // has validated. Its shared invalidated token must not clear that
             // newer account merely by starting this method.
-            if token.is_expired() {
-                return Err(MusicError::Unauthenticated);
-            }
+            check_token(token)?;
             cache.invalidate()
         };
         let outcome = (|| {
@@ -598,15 +610,7 @@ impl MusicService {
         if cache.epoch != epoch || token.is_invalidated() {
             return Err(MusicError::Unauthenticated);
         }
-        // A crossed local expiry cancels successful validation, while an
-        // actual refusal received for this same attempt remains authoritative.
-        if token.is_expired()
-            && !outcome
-                .as_ref()
-                .is_err_and(|error| error.confirms_access_refusal())
-        {
-            return Err(MusicError::Unauthenticated);
-        }
+        check_expiry_after_response(token, outcome.as_ref().err().copied())?;
         let (uid, name) = outcome?;
         cache.validated = Some((Self::token_key(token), uid));
         Ok(Account { display_name: name })
@@ -811,9 +815,11 @@ impl MusicService {
             });
         // Errors above are section-local only while this exact accepted account
         // is still current. Never return old sections after logout/revalidation.
-        self.check_search_binding(token, &binding)?;
-        if let Err(error @ (MusicError::AccessDenied | MusicError::Unauthenticated)) = &tracks {
-            return Err(*error);
+        let track_error = tracks.as_ref().err().copied();
+        self.check_search_outcome(token, &binding, track_error)?;
+        if let Some(error @ (MusicError::AccessDenied | MusicError::Unauthenticated)) = track_error
+        {
+            return Err(error);
         }
         check_search_cancellation(cancellation)?;
         Ok(UnifiedSearchResults {
@@ -847,7 +853,7 @@ impl MusicService {
             ],
             None,
         );
-        self.check_search_binding(token, binding)?;
+        self.check_search_outcome(token, binding, response.as_ref().err().copied())?;
         let response = response?;
         check_search_cancellation(cancellation)?;
         let http = response.status().as_u16();
@@ -895,7 +901,7 @@ impl MusicService {
             }
             check_search_cancellation(cancellation)?;
             let response = self.track_batch_response(token, &distinct);
-            self.check_search_binding(token, binding)?;
+            self.check_search_outcome(token, binding, response.as_ref().err().copied())?;
             // Before headers, preserve transport errors without inventing a
             // successful POST status from the earlier search HTTP 200.
             let response = response?;
@@ -1095,9 +1101,7 @@ impl MusicService {
         query: &[(&str, &str)],
         form: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<Response, MusicError> {
-        if token.is_expired() {
-            return Err(MusicError::Unauthenticated);
-        }
+        check_token(token)?;
         let mut url = self.origin.clone();
         {
             let mut segments = url
@@ -1148,6 +1152,26 @@ impl MusicService {
             });
         }
         Ok(response)
+    }
+}
+
+fn check_token(token: &AccessToken) -> Result<(), MusicError> {
+    if token.is_invalidated() {
+        return Err(MusicError::Unauthenticated);
+    }
+    check_expiry_after_response(token, None)
+}
+
+fn check_expiry_after_response(
+    token: &AccessToken,
+    error: Option<MusicError>,
+) -> Result<(), MusicError> {
+    // The caller checks local retirement before allowing an in-flight refusal
+    // to take precedence over a natural expiry on the same binding.
+    if token.lifetime_elapsed() && !error.is_some_and(MusicError::confirms_access_refusal) {
+        Err(MusicError::SessionExpired)
+    } else {
+        Ok(())
     }
 }
 

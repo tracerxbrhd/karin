@@ -65,7 +65,7 @@ impl Controller {
 
     pub(in crate::ui::music) fn online_credential_expired(&self) -> bool {
         self.model.borrow().token.as_ref().is_some_and(|token| {
-            !token.is_invalidated() && token.is_expired() && token.saved_account().is_some()
+            !token.is_invalidated() && token.lifetime_elapsed() && token.saved_account().is_some()
         })
     }
 
@@ -264,7 +264,7 @@ impl Controller {
                 Ok(SavedAccount::new(scope, &account.display_name))
             },
             |this, result| {
-                if this.online_credential_expired() && result == Err(MusicError::Unauthenticated) {
+                if result == Err(MusicError::SessionExpired) {
                     // A wall-clock expiry during the attempt is not a service refusal.
                     this.persistence.borrow_mut().status =
                         "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.".into();
@@ -274,11 +274,11 @@ impl Controller {
                 }
                 let account = match result {
                     Ok(account) if this.persistence.borrow().scope.as_ref() == Some(&account.scope) => account,
-                    Ok(_) | Err(
-                        MusicError::AccessDenied | MusicError::Unauthenticated
-                        | MusicError::Forbidden | MusicError::MissingScopes | MusicError::Restricted
-                        | MusicError::Http(401 | 403 | 451)
-                    ) => {
+                    Ok(_) => {
+                        this.logout();
+                        return;
+                    }
+                    Err(error) if error.confirms_access_refusal() => {
                         this.logout();
                         return;
                     }
@@ -340,6 +340,7 @@ mod tests {
         }
         for error in [
             MusicError::Unauthenticated,
+            MusicError::SessionExpired,
             MusicError::AccessDenied,
             MusicError::Http(403),
             MusicError::Http(503),

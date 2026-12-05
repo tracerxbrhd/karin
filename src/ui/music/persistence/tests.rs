@@ -168,10 +168,18 @@ struct Api {
     fail_account: Arc<AtomicBool>,
     allow_queue_restore: Arc<AtomicBool>,
     liked_requests: Arc<AtomicUsize>,
+    liked_reply: Arc<Mutex<Option<LikedReply>>>,
     media_requests: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
+
+struct LikedReply {
+    status: u16,
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 impl Api {
     fn new(directory: &Path) -> Self {
         let media = Arc::new(original_mp3(directory));
@@ -182,12 +190,14 @@ impl Api {
         let fail_account = Arc::new(AtomicBool::new(false));
         let allow_queue_restore = Arc::new(AtomicBool::new(false));
         let liked_requests = Arc::new(AtomicUsize::new(0));
+        let liked_reply = Arc::new(Mutex::new(None));
         let media_requests = Arc::new(AtomicUsize::new(0));
         let thread = {
             let stop = stop.clone();
             let fail_account = fail_account.clone();
             let allow_queue_restore = allow_queue_restore.clone();
             let liked_requests = liked_requests.clone();
+            let liked_reply = liked_reply.clone();
             let media_requests = media_requests.clone();
             let origin = origin.clone();
             thread::spawn(move || {
@@ -201,6 +211,7 @@ impl Api {
                             let fail_account = fail_account.clone();
                             let allow_queue_restore = allow_queue_restore.clone();
                             let liked_requests = liked_requests.clone();
+                            let liked_reply = liked_reply.clone();
                             let media_requests = media_requests.clone();
                             children.push(thread::spawn(move || {
                                 serve(
@@ -210,6 +221,7 @@ impl Api {
                                     &fail_account,
                                     &allow_queue_restore,
                                     &liked_requests,
+                                    &liked_reply,
                                     &media_requests,
                                 );
                             }));
@@ -231,6 +243,7 @@ impl Api {
             fail_account,
             allow_queue_restore,
             liked_requests,
+            liked_reply,
             media_requests,
             stop,
             thread: Some(thread),
@@ -251,6 +264,7 @@ fn serve(
     fail_account: &AtomicBool,
     allow_queue_restore: &AtomicBool,
     liked_requests: &AtomicUsize,
+    liked_reply: &Mutex<Option<LikedReply>>,
     media_requests: &AtomicUsize,
 ) {
     stream
@@ -315,8 +329,15 @@ fn serve(
     if url.path() == "/account/status" && fail_account.load(Ordering::Acquire) {
         return;
     }
+    let mut status = 200;
     if url.path() == "/users/1234/likes/tracks" {
         liked_requests.fetch_add(1, Ordering::AcqRel);
+        let held = liked_reply.lock().unwrap().take();
+        if let Some(held) = held {
+            held.entered.send(()).unwrap();
+            held.release.recv_timeout(Duration::from_secs(3)).unwrap();
+            status = held.status;
+        }
     }
     let response = match url.path() {
         "/account/status" => json!({"result":{"account":{"uid":1234,"displayName":"Synthetic remembered account"}}}),
@@ -358,7 +379,7 @@ fn serve(
     }.to_string();
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     );
 }
@@ -1754,6 +1775,96 @@ fn native_persistent_session_restore_settings_forget_and_close() {
     paused_ui.window.close();
     ambient.assert_unchanged();
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::Default);
+}
+
+#[test]
+#[ignore = "requires isolated GTK/X11/GStreamer and original MP3 plugins; synthetic accounts only"]
+fn native_catalog_expiry_preserves_saved_account_but_confirmed_refusal_purges() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    for (status, supersede) in [(200, false), (401, false), (401, true)] {
+        let directory = Directory::new();
+        let api = Api::new(&directory.0);
+        let settings = SettingsStore::at_directory(directory.0.join("settings")).unwrap();
+        settings.save(&Preferences::default()).unwrap();
+        let backend = Backend::new(Some(TOKEN));
+        let cache = Cache::new(directory.0.join("cache"), CachePolicy::default()).unwrap();
+        let (_app, ui) = window_with_connectivity(&api, &settings, &backend, &cache, Some(false));
+        let this = &ui.music.controller;
+        pump_until(|| this.model.borrow().account_valid && settled(this));
+        let scope = AccountScope::from_account_id("1234").unwrap();
+        let cache_key = CacheKey::new(EntryKind::LikedTracks, "liked", 0).unwrap();
+        let saved_page = crate::music::cache_codec::encode(
+            EntryKind::LikedTracks,
+            &crate::music::cache_codec::MetadataRecord::Tracks(Page {
+                items: vec![track()],
+                has_more: false,
+            }),
+        )
+        .unwrap();
+        cache
+            .put(&cache.lease().unwrap(), &cache_key, &saved_page)
+            .unwrap();
+
+        let (entered, waiting) = std::sync::mpsc::sync_channel(1);
+        let (release, released) = std::sync::mpsc::channel();
+        *api.liked_reply.lock().unwrap() = Some(LikedReply {
+            status,
+            entered,
+            release: released,
+        });
+        let mut expiring = AccessToken::for_test(TOKEN, Duration::from_secs(1));
+        expiring.set_saved_account(SavedAccount::new(
+            scope.clone(),
+            "Synthetic remembered account",
+        ));
+        this.model.borrow_mut().token = Some(expiring.clone());
+        this.load_initial_library_policy(true);
+        let mut entered = false;
+        pump_until(|| {
+            entered |= waiting.try_recv().is_ok();
+            entered
+        });
+        if supersede {
+            this.authenticate(token());
+        }
+        pump_until(|| expiring.lifetime_elapsed());
+        release.send(()).unwrap();
+        if status == 401 && !supersede {
+            pump_until(|| !this.model.borrow().account_valid && settled(this));
+            assert!(backend.value.lock().unwrap().is_none());
+            assert_eq!(cache.usage().unwrap().entries, 0);
+            ui.window.close();
+            continue;
+        }
+        if supersede {
+            pump_until(|| this.model.borrow().account_valid && settled(this));
+            assert!(!this.offline_session());
+            assert!(backend.identity.lock().unwrap().is_some());
+            ui.window.close();
+            continue;
+        }
+        pump_until(|| this.offline_session() && settled(this));
+        assert!(this.offline_scope_matches(&scope));
+        assert!(this.audio_cache_binding().is_some());
+        assert!(backend.identity.lock().unwrap().is_some());
+        assert!(!settings.load().unwrap().preferences.forget_pending);
+        ui.window.close();
+
+        backend.expired_load.store(true, Ordering::Release);
+        let (_app, reopened) =
+            window_with_connectivity(&api, &settings, &backend, &cache, Some(false));
+        let reopened_music = &reopened.music.controller;
+        pump_until(|| reopened_music.offline_session() && settled(reopened_music));
+        assert!(reopened_music.offline_scope_matches(&scope));
+        assert!(reopened_music.audio_cache_binding().is_some());
+        let entry = cache
+            .get(&cache.lease().unwrap(), &cache_key)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.bytes.as_slice(), saved_page.as_slice());
+        reopened.window.close();
+    }
 }
 
 mod app_cache_acceptance;

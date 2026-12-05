@@ -3,7 +3,8 @@
 //! credentials, delivery descriptors or playback-source objects.
 
 use super::{
-    Album, Artist, MusicError, MusicService, Page, Playlist, PlaylistId, Track, validate_id,
+    Album, Artist, MusicError, MusicService, MusicSessionBinding, Page, Playlist, PlaylistId,
+    Track, validate_id,
 };
 use crate::{
     artwork::CoverArt,
@@ -35,6 +36,16 @@ impl MusicService {
     pub fn cache_scope(&self, token: &AccessToken) -> Result<AccountScope, MusicError> {
         AccountScope::from_account_id(&self.account_id(token)?)
             .map_err(|_| MusicError::InvalidResponse)
+    }
+
+    pub(crate) fn bind_catalog_cache(
+        &self,
+        token: &AccessToken,
+    ) -> Result<(AccountScope, MusicSessionBinding), MusicError> {
+        let binding = self.bind_session(token)?;
+        let scope = AccountScope::from_account_id(&binding.0.uid)
+            .map_err(|_| MusicError::InvalidResponse)?;
+        Ok((scope, binding))
     }
 }
 

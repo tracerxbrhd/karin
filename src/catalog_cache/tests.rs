@@ -46,7 +46,7 @@ impl Drop for Temp {
 enum Reply {
     Json(u16, &'static str),
     Disconnect,
-    Delayed(&'static str, mpsc::SyncSender<()>, mpsc::Receiver<()>),
+    Delayed(u16, &'static str, mpsc::SyncSender<()>, mpsc::Receiver<()>),
 }
 fn accept(listener: &TcpListener) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
@@ -108,7 +108,7 @@ fn fixture(replies: Vec<Reply>) -> Fixture {
     let service = MusicService::for_test(&format!("http://{}/", listener.local_addr().unwrap()));
     let retained = listener.try_clone().unwrap();
     let server = thread::spawn(move || {
-        replies.into_iter().map(|reply|{let mut stream=accept(&listener);let first=request(&mut stream);let response=match reply{Reply::Json(status,body)=>Some((status,body)),Reply::Disconnect=>None,Reply::Delayed(body,entered,release)=>{entered.send(()).unwrap();release.recv_timeout(Duration::from_secs(4)).unwrap();Some((200,body))}};if let Some((status,body))=response{write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();}first}).collect()
+        replies.into_iter().map(|reply|{let mut stream=accept(&listener);let first=request(&mut stream);let response=match reply{Reply::Json(status,body)=>Some((status,body)),Reply::Disconnect=>None,Reply::Delayed(status,body,entered,release)=>{entered.send(()).unwrap();release.recv_timeout(Duration::from_secs(4)).unwrap();Some((status,body))}};if let Some((status,body))=response{write!(stream,"HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();}first}).collect()
     });
     let token = AccessToken::for_test("synthetic-cache-token", Duration::from_secs(60));
     (service, token, server, retained)
@@ -222,6 +222,47 @@ fn refusal_restriction_rate_limit_and_bad_schema_never_fall_back_to_cached_track
         assert!(
             cache.get(&cache.lease().unwrap(), &key).unwrap().is_none(),
             "known refusal cannot leave a fresh hit masking it"
+        );
+        assert_eq!(complete(server, listener).len(), 3);
+    }
+}
+
+#[test]
+fn refusal_precedes_clock_expiry_only_on_the_original_session_binding() {
+    for (status, supersede, expected) in [
+        (200, false, MusicError::SessionExpired),
+        (401, false, MusicError::AccessDenied),
+        (401, true, MusicError::Unauthenticated),
+    ] {
+        let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+        let (release_tx, release_rx) = mpsc::channel();
+        let (_temp, cache, catalog, service, token, server, listener) = prepare(
+            vec![
+                Reply::Json(200, ACCOUNT),
+                Reply::Json(200, FIRST),
+                Reply::Delayed(status, SECOND, entered_tx, release_rx),
+            ],
+            CachePolicy::default(),
+        );
+        catalog.track(&service, &token, "42", false).unwrap();
+        let expiring = AccessToken::for_test("synthetic-cache-token", Duration::from_secs(1));
+        let worker_token = expiring.clone();
+        let worker_service = service.clone();
+        let worker =
+            thread::spawn(move || catalog.track(&worker_service, &worker_token, "42", true));
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        if supersede {
+            service.clear_session();
+        }
+        while !expiring.lifetime_elapsed() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap_err(), expected);
+        let key = CacheKey::new(EntryKind::Track, "42", 0).unwrap();
+        assert_eq!(
+            cache.get(&cache.lease().unwrap(), &key).unwrap().is_none(),
+            expected == MusicError::AccessDenied,
         );
         assert_eq!(complete(server, listener).len(), 3);
     }
@@ -375,7 +416,7 @@ fn clear_during_network_load_keeps_fresh_reply_but_prevents_repopulation() {
     let (_temp, cache, catalog, service, token, server, listener) = prepare(
         vec![
             Reply::Json(200, ACCOUNT),
-            Reply::Delayed(FIRST, entered_tx, release_rx),
+            Reply::Delayed(200, FIRST, entered_tx, release_rx),
         ],
         CachePolicy::default(),
     );
@@ -396,7 +437,7 @@ fn logout_during_load_discards_data_and_never_writes_old_session_cache() {
     let (_temp, cache, catalog, service, token, server, listener) = prepare(
         vec![
             Reply::Json(200, ACCOUNT),
-            Reply::Delayed(FIRST, entered_tx, release_rx),
+            Reply::Delayed(200, FIRST, entered_tx, release_rx),
         ],
         CachePolicy::default(),
     );
@@ -422,7 +463,7 @@ fn concurrent_stable_misses_share_one_network_load_then_reuse_its_cache_record()
     let (_temp, _cache, catalog, service, token, server, listener) = prepare(
         vec![
             Reply::Json(200, ACCOUNT),
-            Reply::Delayed(ALBUM, entered_tx, release_rx),
+            Reply::Delayed(200, ALBUM, entered_tx, release_rx),
         ],
         CachePolicy::default(),
     );

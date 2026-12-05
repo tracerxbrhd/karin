@@ -594,7 +594,7 @@ impl Controller {
                 }
                 Err(error) => {
                     if this.restore_offline_on_connection_failure(error)
-                        || (error == MusicError::Unauthenticated
+                        || (error == MusicError::SessionExpired
                             && this.online_credential_expired()
                             && this.restore_offline_without_online_access())
                     {

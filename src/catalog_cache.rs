@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Cached reads never replace MusicService's authorization/network authority.
 use crate::{
-    cache::{AccountScope, Cache, CacheError, CacheKey, CacheLease, EntryKind, Freshness},
+    cache::{Cache, CacheError, CacheKey, CacheLease, EntryKind, Freshness},
     music::{
         Album, MusicError, MusicService, Page, Playlist, PlaylistId, Track,
         cache_codec::{self, MetadataRecord},
@@ -305,7 +305,7 @@ impl CachedCatalog {
         force: bool,
         fetch: impl FnOnce() -> Result<MetadataRecord, MusicError>,
     ) -> Result<Cached<MetadataRecord>, MusicError> {
-        let scope = service.cache_scope(token)?;
+        let (scope, session) = service.bind_catalog_cache(token)?;
         let (key, mut cache_error) = match key {
             Ok(key) => (Some(key), None),
             Err(error) => (None, Some(error)),
@@ -334,7 +334,7 @@ impl CachedCatalog {
                             && entry.freshness == Freshness::Fresh
                             && lease.is_current()
                         {
-                            verify_scope(service, token, &scope)?;
+                            service.validate_binding(token, &session)?;
                             return Ok(Cached {
                                 value,
                                 provenance: Provenance::FreshCache,
@@ -374,7 +374,7 @@ impl CachedCatalog {
             && lease.is_current()
             && let Ok(value) = cache_codec::decode(key.kind(), &entry.bytes)
         {
-            verify_scope(service, token, &scope)?;
+            service.validate_binding(token, &session)?;
             return Ok(Cached {
                 value,
                 provenance: Provenance::FreshCache,
@@ -383,7 +383,7 @@ impl CachedCatalog {
             });
         }
         let result = fetch();
-        verify_scope(service, token, &scope)?;
+        service.validate_binding_after_fetch(token, &session, &result)?;
         match result {
             Ok(value) => {
                 if let (Some(lease), Some(key)) = (&lease, &key) {
@@ -418,6 +418,7 @@ impl CachedCatalog {
                 }
                 Err(error)
             }
+            Err(error @ (MusicError::SessionExpired | MusicError::Unauthenticated)) => Err(error),
             Err(error) => {
                 // Never let a known refusal/unsupported response leave a fresh
                 // record masking that outcome on the next visit.
@@ -488,17 +489,6 @@ impl CachedCatalog {
                 .map_err(|_| CacheError::Unavailable)?;
             state = next;
         }
-    }
-}
-fn verify_scope(
-    service: &MusicService,
-    token: &AccessToken,
-    expected: &AccountScope,
-) -> Result<(), MusicError> {
-    if &service.cache_scope(token)? == expected {
-        Ok(())
-    } else {
-        Err(MusicError::Unauthenticated)
     }
 }
 fn notice(error: CacheError) -> Option<CacheError> {

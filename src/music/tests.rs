@@ -514,7 +514,7 @@ fn validated_account_cache_is_token_bound_and_logout_expiry_stop_before_transpor
         Err(MusicError::Unauthenticated)
     );
     let expired = AccessToken::for_test(TOKEN, Duration::ZERO);
-    assert_eq!(service.account(&expired), Err(MusicError::Unauthenticated));
+    assert_eq!(service.account(&expired), Err(MusicError::SessionExpired));
     assert_eq!(complete(server, listener).len(), 3);
 }
 
@@ -576,7 +576,7 @@ fn account_refusal_survives_expiry_during_the_request() {
     assert!(account_token.is_expired());
     assert_eq!(
         service.validate_session(&account_token),
-        Err(MusicError::Unauthenticated)
+        Err(MusicError::SessionExpired)
     );
 }
 
