@@ -15,6 +15,16 @@ use std::{
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
+struct OfflineProjection {
+    durable: PlaybackSnapshot,
+    original_occurrence: Option<crate::queue::OccurrenceId>,
+}
+
+enum ContinuationWrite {
+    KeepSaved,
+    Replace(Option<PlaybackSnapshot>),
+}
+
 pub(super) struct State {
     store: Option<PlaybackSessionStore>,
     scope: Option<AccountScope>,
@@ -28,6 +38,7 @@ pub(super) struct State {
     checked: Instant,
     event_due: Option<Instant>,
     last: Option<PlaybackSnapshot>,
+    offline_projection: Option<OfflineProjection>,
     write_retry: bool,
     pub(super) message: Option<&'static str>,
     pub(super) retry: bool,
@@ -49,6 +60,7 @@ impl Default for State {
             checked: Instant::now(),
             event_due: None,
             last: None,
+            offline_projection: None,
             write_retry: false,
             message: None,
             retry: false,
@@ -166,11 +178,22 @@ impl Controller {
 
     /// Retires UI work before token/account replacement. No disk I/O occurs here.
     pub(super) fn retire_playback_restore(&self) {
+        self.retire_playback_binding(false);
+    }
+
+    pub(super) fn suspend_playback_restore_offline(&self) {
+        self.retire_playback_binding(true);
+    }
+
+    fn retire_playback_binding(&self, preserve_projection: bool) {
         let mut p = self.persistence.borrow_mut();
         let state = &mut p.playback;
         state.cancel_load();
         state.restore_disallowed = false;
         state.last = None;
+        if !preserve_projection {
+            state.offline_projection = None;
+        }
         state.message = None;
         state.retry = false;
         state.delete_retry = false;
@@ -299,9 +322,14 @@ impl Controller {
                                 | crate::queue::PlaybackOrigin::Playlist { .. }
                                 | crate::queue::PlaybackOrigin::Album { .. }
                                 | crate::queue::PlaybackOrigin::Artist { .. });
-                            p.playback.last = Some(snapshot);
                             let position = restored.position;
                             let omitted = restored.omitted;
+                            p.playback.offline_projection = (offline && omitted != 0).then(|| OfflineProjection {
+                                durable: snapshot.clone(),
+                                original_occurrence: restored.queue.current_occurrence_id()
+                                    .filter(|_| !restored.current_changed).cloned(),
+                            });
+                            p.playback.last = Some(snapshot);
                             let resume_playing = restored.resume_playing;
                             let empty = restored.queue.items().is_empty();
                             p.playback.message = Some(if offline && empty {
@@ -419,6 +447,11 @@ impl Controller {
         self.render_persistence();
     }
 
+    pub(super) fn note_playback_queue_edit(&self) {
+        self.persistence.borrow_mut().playback.offline_projection = None;
+        self.note_playback_intent();
+    }
+
     /// Explicit queue/mode intent supersedes an asynchronous startup read.
     /// The bounded debounce coalesces keyboard repeats and manual queue edits.
     pub(super) fn note_playback_intent(&self) {
@@ -517,7 +550,7 @@ impl Controller {
         }
     }
 
-    fn snapshot_for_save(&self) -> Result<Option<PlaybackSnapshot>, ()> {
+    fn snapshot_for_save(&self) -> Result<ContinuationWrite, ()> {
         let model = self.model.borrow();
         let snapshot = self.music_snapshot();
         let actual = snapshot.as_ref().and_then(|snapshot| snapshot.position);
@@ -534,7 +567,23 @@ impl Controller {
             self.continuation_position().or(actual)
         }
         .unwrap_or_default();
-        PlaybackSnapshot::capture(&model.queue, position).map_err(|_| ())
+        if let Some(projection) = &self.persistence.borrow().playback.offline_projection {
+            if projection
+                .original_occurrence
+                .as_ref()
+                .is_some_and(|id| model.queue.current_occurrence_id() == Some(id))
+            {
+                return projection
+                    .durable
+                    .with_position(position)
+                    .map(|saved| ContinuationWrite::Replace(Some(saved.with_playing_state(false))))
+                    .map_err(|_| ());
+            }
+            return Ok(ContinuationWrite::KeepSaved);
+        }
+        PlaybackSnapshot::capture(&model.queue, position)
+            .map(ContinuationWrite::Replace)
+            .map_err(|_| ())
     }
 
     pub(super) fn save_playback_continuation(self: &Rc<Self>, force: bool) {
@@ -542,11 +591,15 @@ impl Controller {
             return;
         }
         let offline_startup = self.offline_startup_pending();
-        let Ok(snapshot) = self.snapshot_for_save() else {
-            self.persistence.borrow_mut().playback.message =
-                Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
-            self.render_persistence();
-            return;
+        let snapshot = match self.snapshot_for_save() {
+            Ok(ContinuationWrite::Replace(snapshot)) => snapshot,
+            Ok(ContinuationWrite::KeepSaved) => return,
+            Err(()) => {
+                self.persistence.borrow_mut().playback.message =
+                    Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
+                self.render_persistence();
+                return;
+            }
         };
         let task = {
             let mut p = self.persistence.borrow_mut();
@@ -610,9 +663,7 @@ impl Controller {
     pub(super) fn close_playback_restore(&self) {
         let playing = self.music_playing_at_exit();
         let offline_startup = self.offline_startup_pending();
-        let snapshot = self
-            .snapshot_for_save()
-            .map(|snapshot| snapshot.map(|snapshot| snapshot.with_playing_state(playing)));
+        let continuation = self.snapshot_for_save();
         let confirmation = self.pending_playback_save_confirmation();
         let task = {
             let mut p = self.persistence.borrow_mut();
@@ -633,9 +684,10 @@ impl Controller {
             let Some(scope) = p.scope.clone() else {
                 return;
             };
-            let Ok(snapshot) = snapshot else {
+            let Ok(ContinuationWrite::Replace(snapshot)) = continuation else {
                 return;
             };
+            let snapshot = snapshot.map(|snapshot| snapshot.with_playing_state(playing));
             // A startup with nothing selected has not replaced the previous
             // continuation while credential setup or online restore is pending.
             if snapshot.is_none() && (confirmation.is_some() || offline_startup) {

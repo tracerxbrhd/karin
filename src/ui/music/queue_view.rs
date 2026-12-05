@@ -511,7 +511,7 @@ impl Controller {
 
     fn finish_queue_edit(self: &Rc<Self>, occurrence: &crate::queue::OccurrenceId) {
         // Index changes alone must not stop/reprepare the currently bound engine.
-        self.note_playback_intent();
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.observe_current_occurrence();
         let (display, page_size) = {

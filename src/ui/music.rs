@@ -1865,9 +1865,11 @@ impl Controller {
         if !self.wave_manual_append_allowed() {
             return;
         }
-        self.note_playback_intent();
         self.cancel_pending_wave_for_ordinary_action();
         let result = self.model.borrow_mut().queue.append(track);
+        if result.is_ok() {
+            self.note_playback_queue_edit();
+        }
         self.show_queue_addition(result.is_ok(), "Трек добавлен в очередь.");
         self.render_queue();
     }
@@ -1876,9 +1878,11 @@ impl Controller {
         if !self.wave_manual_append_allowed() {
             return;
         }
-        self.note_playback_intent();
         self.cancel_pending_wave_for_ordinary_action();
         let result = self.model.borrow_mut().queue.insert_next(track);
+        if result.is_ok() {
+            self.note_playback_queue_edit();
+        }
         self.show_queue_addition(result.is_ok(), "Трек будет воспроизведён следующим.");
         self.render_queue();
         self.publish_mpris();

@@ -291,6 +291,7 @@ impl Controller {
             // implied, and manually appended extras belong to the old context.
             model.queue.replace_context(context);
         }
+        self.note_playback_queue_edit();
         self.follow_current_occurrence();
         self.render_queue();
         self.request_music(true, None);
@@ -318,6 +319,7 @@ impl Controller {
             }
             model.queue.select(index);
         }
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
         self.render_queue();
@@ -370,6 +372,7 @@ impl Controller {
             };
             model.queue.select(index);
         }
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
         self.render_queue();
@@ -1520,6 +1523,9 @@ impl Controller {
             return;
         }
         if !eos {
+            if changed_occurrence {
+                self.note_playback_queue_edit();
+            }
             self.cancel_pending_wave_for_ordinary_action();
         }
         // Repeat One is another resource/playback cycle of the same position,
@@ -1558,7 +1564,7 @@ impl Controller {
         if index >= self.model.borrow().queue.items().len() {
             return;
         }
-        self.note_playback_intent();
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         let was_wave = self.is_wave_queue();
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
@@ -1596,13 +1602,13 @@ impl Controller {
         if self.is_wave_queue() || self.model.borrow().closed {
             return;
         }
-        self.note_playback_intent();
         let mut model = self.model.borrow_mut();
         if model.closed || model.queue.shuffle() == enabled {
             return;
         }
         model.queue.set_shuffle(enabled);
         drop(model);
+        self.note_playback_queue_edit();
         self.render_queue();
         self.publish_mpris();
     }
@@ -1611,13 +1617,13 @@ impl Controller {
         if self.is_wave_queue() || self.model.borrow().closed {
             return;
         }
-        self.note_playback_intent();
         let mut model = self.model.borrow_mut();
         if model.closed || model.queue.repeat_mode() == mode {
             return;
         }
         model.queue.set_repeat_mode(mode);
         drop(model);
+        self.note_playback_queue_edit();
         self.render_queue();
         self.publish_mpris();
     }

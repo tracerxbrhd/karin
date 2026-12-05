@@ -219,7 +219,11 @@ impl Controller {
         self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::AccountChanged);
         self.cancel_delivery();
         self.retire_playlist_management();
-        self.retire_playback_restore();
+        if restoring {
+            self.retire_playback_restore();
+        } else {
+            self.suspend_playback_restore_offline();
+        }
         if let Some(service) = &self.service {
             service.clear_session();
         }

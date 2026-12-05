@@ -76,6 +76,17 @@ impl PlaybackSnapshot {
         snapshot.validate()?;
         Ok(Some(snapshot))
     }
+    pub(crate) fn with_position(&self, position: Duration) -> Result<Self, SnapshotError> {
+        let position_ms =
+            u64::try_from(position.as_millis()).map_err(|_| SnapshotError::InvalidSnapshot)?;
+        if position_ms > MAX_POSITION_MS {
+            return Err(SnapshotError::InvalidSnapshot);
+        }
+        let mut snapshot = self.clone();
+        snapshot.position_ms = position_ms;
+        Ok(snapshot)
+    }
+
     pub(crate) fn with_playing_state(mut self, playing: bool) -> Self {
         self.resume_playing = playing;
         self

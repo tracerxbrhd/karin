@@ -346,10 +346,20 @@ fn serve(
         "/rotor/stations/dashboard" => json!({"result":{"stations":[]}}),
         "/rotor/stations/list" => json!({"result":[]}),
         "/landing-blocks/new-releases" => json!({"newReleases":[]}),
-        "/tracks" if allow_queue_restore.load(Ordering::Acquire) => json!({"result":[{
-            "id":"42","title":"Local fixture song","available":true,"durationMs":210_000,
-            "artists":[],"albums":[]
-        }]}),
+        "/tracks" if allow_queue_restore.load(Ordering::Acquire) => {
+            let length = header("content-length").unwrap().parse::<usize>().unwrap();
+            assert!(length <= 4096);
+            let mut form = vec![0; length];
+            stream.read_exact(&mut form).unwrap();
+            let tracks = url::form_urlencoded::parse(&form)
+                .filter(|(key, id)| key == "track-ids" && matches!(id.as_ref(), "42" | "43"))
+                .map(|(_, id)| json!({
+                    "id": id, "title": "Local fixture song", "available": true,
+                    "durationMs": 210_000, "artists": [], "albums": []
+                }))
+                .collect::<Vec<_>>();
+            json!({"result": tracks})
+        },
         "/tracks/42/download-info" => json!({"result":[{"codec":"mp3","bitrateInKbps":192,"preview":false,"direct":false,"downloadInfoUrl":format!("{origin}download-info/fixture/42")}]}),
         "/download-info/fixture/42" => {
             let body = "<download-info><host>s268myt.storage.yandex.net</host><path>/fixture-42.mp3</path><ts>1700000000</ts><s>synthetic-server-input</s></download-info>";
@@ -1700,11 +1710,62 @@ fn native_persistent_session_restore_settings_forget_and_close() {
             .is_some_and(|snapshot| snapshot.state == PlaybackState::Paused)
     });
     cold_ui.window.close();
-    let saved_paused = saved_playback(&playback_store, &scope)
-        .restore(&[track()])
-        .unwrap();
+    let durable_paused = saved_playback(&playback_store, &scope);
+    assert_eq!(durable_paused.ids(), ["42", "43"]);
+    let saved_paused = durable_paused.restore(&[track()]).unwrap();
     assert!(!saved_paused.resume_playing && saved_paused.position >= Duration::from_secs(7));
 
+    // An uncached selected track disappears from the temporarily playable
+    // view, but idle/quit must preserve the original order and selection.
+    let mut uncached = track();
+    uncached.id = "43".into();
+    let mut mixed = crate::queue::MusicQueue::default();
+    mixed.append(uncached).unwrap();
+    mixed.append(track()).unwrap();
+    mixed.select(0).unwrap();
+    let mixed = SavedPlaybackSnapshot::capture(&mixed, Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    let write_saved = |snapshot: SavedPlaybackSnapshot| {
+        let (writer, scope) = (playback_store.clone(), scope.clone());
+        thread::spawn(move || {
+            let ticket = writer.reserve_save(&scope).unwrap();
+            assert!(writer.save_if_current(&ticket, Some(&snapshot)).unwrap());
+        })
+        .join()
+        .unwrap();
+    };
+    write_saved(mixed.clone());
+    api.fail_account.store(true, Ordering::Release);
+    let (_app_mixed, mixed_ui) =
+        window_with_connectivity(&api, &settings, &backend, &cache, Some(true));
+    let local = &mixed_ui.music.controller;
+    pump_until(|| local.offline_session() && local.model.borrow().queue.current().is_some());
+    assert_eq!(local.model.borrow().queue.current().unwrap().id, "42");
+    assert_eq!(
+        local.restored_playback_position_for_test(),
+        Some(Duration::ZERO)
+    );
+    assert!(local.music_snapshot().is_none());
+    local.flush_playback_for_test();
+    mixed_ui.window.close();
+    assert_eq!(saved_playback(&playback_store, &scope), mixed);
+
+    api.fail_account.store(false, Ordering::Release);
+    api.allow_queue_restore.store(true, Ordering::Release);
+    let (_app_online, online_ui) =
+        window_with_connectivity(&api, &settings, &backend, &cache, Some(false));
+    let online = &online_ui.music.controller;
+    pump_until(|| online.restored_playback_position_for_test() == Some(Duration::from_secs(5)));
+    {
+        let model = online.model.borrow();
+        assert_eq!(model.queue.current().unwrap().id, "43");
+        assert_eq!(model.queue.items()[1].id, "42");
+    }
+    online_ui.window.close();
+    let _ = saved_playback(&playback_store, &scope);
+    write_saved(durable_paused);
+    api.allow_queue_restore.store(false, Ordering::Release);
     api.fail_account.store(true, Ordering::Release);
     backend.expired_load.store(true, Ordering::Release);
     let (_app_paused, paused_ui) =
