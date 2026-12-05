@@ -689,7 +689,9 @@ impl AuthAttempt {
         let Ok(url) = Url::parse(raw) else {
             return NavigationDecision::Reject(AuthError::UntrustedNavigation);
         };
-        if self.has_callback_authority(&url) {
+        // PKCE owns its loopback listener. A browser-session provider may
+        // serve ordinary authorized pages on the same origin as its return.
+        if !self.session_based && self.has_callback_authority(&url) {
             if !valid_url_bytes(raw) {
                 return NavigationDecision::Reject(AuthError::UntrustedNavigation);
             }
