@@ -41,7 +41,7 @@ impl AudioCache {
             || state
                 .offline_retiring
                 .contains_key(&admission.identity.key())
-            || state.network_checks.contains_key(&admission.identity.key())
+            || Self::network_blocks_offline(&state, lease, admission.identity.key())
         {
             return Err(CacheError::Revoked);
         }
@@ -67,7 +67,8 @@ impl AudioCache {
         let reader = {
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
             self.lease_current_locked(lease, &state)?;
-            if state.offline_retiring.contains_key(&key) || state.network_checks.contains_key(&key)
+            if state.offline_retiring.contains_key(&key)
+                || Self::network_blocks_offline(&state, lease, key)
             {
                 return Err(CacheError::Revoked);
             }
@@ -86,10 +87,14 @@ impl AudioCache {
         };
         let _io = self.io()?;
         let path = self.path(key);
-        let Some(metadata) = read_http_record(&path)? else {
+        let metadata = match read_http_record(&path)? {
+            Some(metadata) => Some(metadata),
+            None => self.read_suspended_http(key, &path)?,
+        };
+        let Some(metadata) = metadata else {
             return Ok(None);
         };
-        if persisted_refusal(&path)? {
+        if persisted_refusal(&path)? && !self.owned_temporary_marker(key, &path)? {
             return Err(CacheError::Revoked);
         }
         let checked_at = Instant::now();

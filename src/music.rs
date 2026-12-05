@@ -382,6 +382,7 @@ impl<T> fmt::Debug for Page<T> {
 #[derive(Default)]
 struct AccountCache {
     epoch: u64,
+    validation: u64,
     validated: Option<([u8; 32], String)>,
     suspended: bool,
     playlist_write: bool,
@@ -405,11 +406,10 @@ impl fmt::Debug for MusicSessionBinding {
     }
 }
 impl AccountCache {
-    fn invalidate(&mut self) -> u64 {
+    fn invalidate(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.validated = None;
         self.suspended = false;
-        self.epoch
     }
 }
 #[derive(Clone)]
@@ -491,7 +491,7 @@ impl MusicService {
     }
 
     /// Keep the binding available to check an already dispatched refusal.
-    /// Account revalidation or teardown still replaces the epoch.
+    /// Successful account revalidation or teardown still replaces the epoch.
     pub(crate) fn suspend_session(&self) {
         if let Ok(mut account) = self.account.lock() {
             account.suspended = true;
@@ -619,17 +619,24 @@ impl MusicService {
         check_expiry_after_response(token, error)
     }
     pub fn account(&self, token: &AccessToken) -> Result<Account, MusicError> {
-        // A failed revalidation must not leave a previously accepted account
-        // available to later personal requests with this token.
-        // The same lock both invalidates old facts and identifies this attempt.
-        // Logout or a newer validation invalidates its future response as well.
-        let epoch = {
+        // A suspended account is already closed to personal requests. Keep
+        // only its receipt binding until reconnection actually succeeds.
+        let (epoch, attempt, suspended) = {
             let mut cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
             // A queued worker may begin after logout and after a new session
             // has validated. Its shared invalidated token must not clear that
             // newer account merely by starting this method.
             check_token(token)?;
-            cache.invalidate()
+            let suspended = cache.suspended
+                && cache
+                    .validated
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key == Self::token_key(token));
+            if !suspended {
+                cache.invalidate();
+            }
+            cache.validation = cache.validation.wrapping_add(1);
+            (cache.epoch, cache.validation, suspended)
         };
         let outcome = (|| {
             let status: AccountWire = self.get(token, &["account", "status"], &[])?;
@@ -645,16 +652,21 @@ impl MusicService {
                     .display_name
                     .or(status.account.full_name)
                     .or(status.account.login)
-                    .unwrap_or_else(|| "Аккаунт Яндекс Музыки".into()),
+                    .unwrap_or_else(|| {
+                        crate::i18n::tr!("Аккаунт Яндекс Музыки", "Yandex Music Account").into()
+                    }),
             )?;
             Ok((uid, name))
         })();
         let mut cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
-        if cache.epoch != epoch || token.is_invalidated() {
+        if cache.epoch != epoch || cache.validation != attempt || token.is_invalidated() {
             return Err(MusicError::Unauthenticated);
         }
         check_expiry_after_response(token, outcome.as_ref().err().copied())?;
         let (uid, name) = outcome?;
+        if suspended {
+            cache.invalidate();
+        }
         cache.validated = Some((Self::token_key(token), uid));
         Ok(Account { display_name: name })
     }
@@ -1147,7 +1159,7 @@ impl MusicService {
         check_token(token)?;
         let epoch = {
             let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
-            if cache.suspended {
+            if cache.suspended && (path != ["account", "status"] || form.is_some()) {
                 return Err(MusicError::Unauthenticated);
             }
             self.refusal.as_ref().and_then(|_| {

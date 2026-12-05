@@ -2113,6 +2113,30 @@ fn search_requires_the_cached_account_and_token_before_any_request() {
 }
 
 #[test]
+fn inconclusive_reconnect_preserves_a_dispatched_denial_receipt() {
+    let (service, server, listener) = fixture(vec![
+        (401, "{}".into()),
+        (503, "{}".into()),
+        (200, ACCOUNT.into()),
+    ]);
+    seed_search_account(&service);
+    let token = token();
+    let (result, refusal) = service.clone().observe_session_refusal(|service| {
+        service.get::<serde_json::Value>(&token, &["tracks", "42"], &[])
+    });
+    assert_eq!(result, Err(MusicError::AccessDenied));
+    let MusicSessionRefusal(epoch) = refusal.unwrap();
+    service.suspend_session();
+    assert_eq!(service.account(&token).unwrap_err(), MusicError::Http(503));
+    assert_eq!(service.account_id(&token), Err(MusicError::Unauthenticated));
+    assert!(service.confirms_session_refusal(&token, MusicSessionRefusal(epoch)));
+    assert!(service.account(&token).is_ok());
+    assert_eq!(service.account_id(&token).unwrap(), "1234");
+    assert!(!service.confirms_session_refusal(&token, MusicSessionRefusal(epoch)));
+    assert_eq!(complete(server, listener).len(), 3);
+}
+
+#[test]
 fn search_binding_epoch_survives_neither_logout_nor_same_token_revalidation() {
     for aggregate in [false, true] {
         for invalidate_during_lookup in [false, true] {

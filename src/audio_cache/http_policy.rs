@@ -1064,6 +1064,12 @@ fn cache_control(value: &str, policy: &mut Directives) -> Result<(), Reason> {
     Ok(())
 }
 
+/// A native response can keep an earlier offline policy only if its
+/// Cache-Control value is understood and permits storage.
+pub(crate) fn native_response_keeps_cache_control(value: &str) -> bool {
+    value.len() <= 8192 && cache_control(value, &mut Directives::default()).is_ok()
+}
+
 fn repr_digest(value: &str) -> Result<Option<[u8; 32]>, Reason> {
     let mut result = None;
     for item in directives(value)? {

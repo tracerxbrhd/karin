@@ -368,6 +368,78 @@ fn durable_network_suspension_survives_retirement_io_failure_in_a_new_process() 
 }
 
 #[test]
+fn live_publication_can_be_admitted_until_the_remote_guard_observes_denial() {
+    let (_sandbox, cache, lease, track) = fixture();
+    let request = cache.begin_network(&lease, track).unwrap().unwrap();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+    let admitted = cache.get_offline(&lease, track).unwrap().unwrap();
+    assert!(admitted.admit_file().is_ok());
+    request.deny();
+    assert_eq!(admitted.admit_file().unwrap_err(), CacheError::Revoked);
+    assert_eq!(
+        cache.get_offline(&lease, track).unwrap_err(),
+        CacheError::Revoked
+    );
+    drop(request);
+    assert_eq!(
+        cache.get_offline(&lease, track).unwrap_err(),
+        CacheError::Revoked
+    );
+}
+
+#[test]
+fn withdrawn_sidecar_supports_foreground_lookup_and_restores_within_budget() {
+    let (_sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+    let key = cache.identity(&lease, track).unwrap().key();
+    let path = cache.path(key);
+    let original = fs::read(path.join("http")).unwrap();
+    for enough_space in [true, false] {
+        let request = cache.begin_network(&lease, track).unwrap().unwrap();
+        cache.exercise_sidecar_fallback(&request);
+        assert!(read_http_record(&path).unwrap().is_none());
+        assert!(cache.read_suspended_http(key, &path).unwrap().is_some());
+        let check = cache.begin_online_check(&lease, track).unwrap();
+        let candidate = cache
+            .lookup(lease.clone(), check)
+            .unwrap()
+            .wait(|| true)
+            .unwrap();
+        assert!(candidate.has_file());
+        assert_eq!(
+            cache.get_offline(&lease, track).unwrap_err(),
+            CacheError::Revoked
+        );
+        if !enough_space {
+            let used = cache.stats().unwrap().bytes;
+            cache.0.budget.store(used, Ordering::Release);
+        }
+        drop(request);
+        if enough_space {
+            assert_eq!(fs::read(path.join("http")).unwrap(), original);
+            assert!(cache.offline_availability(&lease, track).unwrap());
+        } else {
+            assert!(path.join("media.bin").is_file());
+            assert!(!cache.offline_availability(&lease, track).unwrap());
+        }
+    }
+}
+
+#[test]
 fn uncertain_record_location_leaves_the_resource_fenced() {
     let (_sandbox, cache, lease, track) = fixture();
     publish_http_record(

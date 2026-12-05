@@ -1141,9 +1141,14 @@ impl Worker {
             bus.set_sync_handler(move |_, message| {
                 // Capture terminal CDN refusal at publication, even if a
                 // concurrent Stop replaces the pipeline before its next poll.
-                if let gst::MessageView::Error(error) = message.view()
-                    && matches!(remote::error_http_status(error), Some(401 | 403 | 451))
-                {
+                let reuse_refused = match message.view() {
+                    gst::MessageView::Error(error) => {
+                        matches!(remote::error_http_status(error), Some(401 | 403 | 451))
+                    }
+                    gst::MessageView::Element(response) => remote::response_forbids_reuse(response),
+                    _ => false,
+                };
+                if reuse_refused {
                     denied.store(true, Ordering::Release);
                 }
                 gst::BusSyncReply::Pass

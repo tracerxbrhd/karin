@@ -121,7 +121,7 @@ impl SavedAccount {
         Self {
             scope,
             display_name: if display_name.trim().is_empty() {
-                "Аккаунт Яндекс Музыки".into()
+                crate::i18n::tr!("Аккаунт Яндекс Музыки", "Yandex Music Account").into()
             } else {
                 display_name
             },

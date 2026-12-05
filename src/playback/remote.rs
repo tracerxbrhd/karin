@@ -173,6 +173,45 @@ pub(super) fn error_http_status(error: &gst::message::Error) -> Option<u16> {
     http_error_status(error.details())
 }
 
+pub(super) fn response_forbids_reuse(message: &gst::message::Element) -> bool {
+    if !message
+        .src()
+        .and_then(|source| source.dynamic_cast_ref::<gst::Element>())
+        .and_then(gst::Element::factory)
+        .is_some_and(|factory| factory.name() == "souphttpsrc")
+    {
+        return false;
+    }
+    let Some(headers) = message
+        .structure()
+        .filter(|s| s.has_name("http-headers"))
+        .and_then(|s| s.get::<gst::Structure>("response-headers").ok())
+    else {
+        return false;
+    };
+    !native_response_keeps_policy(&headers)
+}
+
+fn native_response_keeps_policy(headers: &gst::StructureRef) -> bool {
+    let allowed = |value: &gst::glib::Value| {
+        value
+            .get::<&str>()
+            .is_ok_and(crate::audio_cache::http_policy::native_response_keeps_cache_control)
+    };
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))
+        .all(|(_, value)| {
+            if let Ok(values) = value.get::<gst::List>() {
+                values.iter().all(|value| allowed(value))
+            } else if let Ok(values) = value.get::<gst::Array>() {
+                values.iter().all(|value| allowed(value))
+            } else {
+                allowed(value)
+            }
+        })
+}
+
 fn http_error_status(details: Option<&gst::StructureRef>) -> Option<u16> {
     // souphttpsrc publishes this numeric field; all other details (including
     // its redirect URI) remain unread and are dropped with the native message.
@@ -386,6 +425,25 @@ mod tests {
             "EMPTY",
         ] {
             assert!(!permitted_caps(&caps.parse::<gst::Caps>().unwrap()));
+        }
+    }
+
+    #[test]
+    fn native_soup_response_no_store_preserves_the_cache_fence() {
+        gst::init().unwrap();
+        let soup = gst::ElementFactory::make("souphttpsrc").build().unwrap();
+        for (value, forbids) in [("private, max-age=60", false), ("private, NO-STORE", true)] {
+            let headers = gst::Structure::builder("response-headers")
+                .field("Cache-Control", value)
+                .build();
+            let details = gst::Structure::builder("http-headers")
+                .field("response-headers", headers)
+                .build();
+            let message = gst::message::Element::builder(details).src(&soup).build();
+            let gst::MessageView::Element(response) = message.view() else {
+                unreachable!()
+            };
+            assert_eq!(response_forbids_reuse(response), forbids);
         }
     }
 

@@ -152,7 +152,11 @@ impl AudioCache {
                             prepared.permission.content,
                         )?;
                         let http = if cache.0.authority.private_http() && file.is_some() {
-                            read_http_record(&cache.path(identity.key()))?
+                            let path = cache.path(identity.key());
+                            match read_http_record(&path)? {
+                                Some(metadata) => Some(metadata),
+                                None => cache.read_suspended_http(identity.key(), &path)?,
+                            }
                         } else {
                             None
                         };

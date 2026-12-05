@@ -203,16 +203,20 @@ otherwise eligible stale responses can play up to 30 days of corrected age.
 That limit is Karin's local policy. Responses requiring validation through
 `no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
 retires local data. Before a private HTTP request can deny access, the
-cache worker suspends new local opens for the exact account and resource.
+cache worker fences existing local opens for the exact account and resource.
 Foreground resolution, Downloads and the native remote pipeline hold this
-suspension through their requests. A durable header attribute, or withdrawal
+fence through their requests. A newly verified publication can be used in the
+current process while a remote pipeline is active. The response latch stops
+new opens at confirmed denial or a native response prohibiting reuse.
+A durable header attribute, or withdrawal
 of the canonical policy sidecar on a filesystem without attributes, preserves
 the boundary across crashes and rollback to 1.0.0. Publication under an
 active suspension carries the same protection. A request waits for the
 durable step before network I/O. If the step fails, the request can be retried
 after storage recovers. A completed check without a refusal can remove
-its own temporary marker or restore its withdrawn sidecar. A confirmed refusal or interrupted process needs
-fresh revalidation or a verified replacement. Independently licensed
+its own temporary marker or restore its withdrawn sidecar within quota.
+A confirmed refusal or interrupted process needs fresh revalidation or a
+verified replacement. Independently licensed
 exact bytes can use their own offline grant.
 
 The private HTTP path uses the response policy and authenticated representation
@@ -249,7 +253,9 @@ playback. Confirmed access loss retires the saved session only for the
 matching account and service generation. The offline transition stops new
 catalog requests and retains that generation until revalidation. A provider
 denial already received by an in-flight job still applies if local expiry or
-the offline transition reached GTK first. Transport loss and local expiry
+the offline transition reached GTK first. An inconclusive reconnect keeps
+the receipt binding while ordinary network operations remain suspended.
+Transport loss and local expiry
 preserve the verified local account. Logout explicitly retires the session.
 Primary navigation stays available offline. Routes that need live catalog
 access use an offline status page while My Collection exposes the saved

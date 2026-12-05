@@ -11,6 +11,7 @@ pub(super) struct ActiveNetwork {
     users: usize,
     denied: Arc<AtomicBool>,
     retain_fence: bool,
+    published: bool,
     sidecar: Option<SavedSidecar>,
 }
 
@@ -107,6 +108,10 @@ fn suspend(path: &Path, marker: &[u8; 40]) -> Result<Option<SavedSidecar>> {
         return Ok(None);
     }
 
+    withdraw_http_policy(path, &header)
+}
+
+fn withdraw_http_policy(path: &Path, header: &File) -> Result<Option<SavedSidecar>> {
     // Some admissible filesystems lack user xattrs. BASE also excludes a
     // private HTTP record without its canonical sidecar. Retain the bounded
     // policy in memory so an ordinary completed request can restore it.
@@ -127,6 +132,25 @@ fn suspend(path: &Path, marker: &[u8; 40]) -> Result<Option<SavedSidecar>> {
 }
 
 impl AudioCache {
+    #[cfg(test)]
+    pub(super) fn exercise_sidecar_fallback(&self, guard: &NetworkGuard) {
+        let _io = self.io().unwrap();
+        let key = guard.identity.key();
+        let path = self.path(key);
+        let header = open_private(&path.join("header")).unwrap();
+        let sidecar = withdraw_http_policy(&path, &header).unwrap();
+        rustix::fs::fremovexattr(&header, super::offline::REFUSED).unwrap();
+        header.sync_all().unwrap();
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .network_checks
+            .get_mut(&key)
+            .unwrap()
+            .sidecar = sidecar;
+    }
+
     fn network_io(&self) -> Result<IoGuard<'_>> {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -160,7 +184,7 @@ impl AudioCache {
                     return Err(CacheError::Busy);
                 }
                 active.users = active.users.checked_add(1).ok_or(CacheError::Limit)?;
-                (active.serial, Arc::clone(&active.denied), false)
+                (active.serial, active.denied.clone(), false)
             } else {
                 if state.network_checks.len() >= MAX_REQUESTS {
                     return Err(CacheError::Limit);
@@ -181,6 +205,7 @@ impl AudioCache {
                         users: 1,
                         denied: denied.clone(),
                         retain_fence: false,
+                        published: false,
                         sidecar: None,
                     },
                 );
@@ -257,17 +282,18 @@ impl AudioCache {
                 return;
             }
             if active.retain_fence || state.offline_retiring.contains_key(&key) {
+                state.offline_readers.remove(&key);
                 return;
             }
             active
         };
 
         if let Ok(_io) = disk {
-            let _ = self.resume_record(key, active);
+            let _ = self.resume_record(&guard.lease, key, active);
         }
     }
 
-    fn resume_record(&self, key: Key, active: ActiveNetwork) -> Result<()> {
+    fn resume_record(&self, lease: &Lease, key: Key, active: ActiveNetwork) -> Result<()> {
         let path = self.path(key);
         if record_absent(&path)? {
             return Ok(());
@@ -278,6 +304,25 @@ impl AudioCache {
             if (metadata.dev(), metadata.ino()) == sidecar.inode
                 && record_absent(&path.join("http"))?
             {
+                let size = sidecar.bytes.len() as u64;
+                let reservation = self
+                    .0
+                    .shared
+                    .as_ref()
+                    .map(|budget| {
+                        budget
+                            .reserve_update(crate::cache_budget::Category::Audio, &path, size)
+                            .map_err(budget_error)
+                    })
+                    .transpose()?;
+                if reservation.is_none() {
+                    let used = self.scan()?.iter().try_fold(size, |used, entry| {
+                        used.checked_add(entry.bytes).ok_or(CacheError::Limit)
+                    })?;
+                    if used > self.0.budget.load(Ordering::Acquire) {
+                        return Err(CacheError::Limit);
+                    }
+                }
                 // A failed or interrupted restore leaves the canonical name
                 // missing. Never truncate a previously installed policy.
                 let stage = self
@@ -289,11 +334,20 @@ impl AudioCache {
                     .mode(0o700)
                     .create(&stage)
                     .map_err(|_| CacheError::Unavailable)?;
-                let result = write_private(&stage.join("http"), &sidecar.bytes).and_then(|()| {
-                    fs::rename(stage.join("http"), path.join("http"))
-                        .map_err(|_| CacheError::Unavailable)?;
+                let staged = stage.join("http");
+                let result = (|| {
+                    write_private(&staged, &sidecar.bytes)?;
+                    sync_dir(&stage)?;
+                    {
+                        let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+                        self.lease_scope_current_locked(lease, &state)?;
+                    }
+                    if let Some(reservation) = &reservation {
+                        reservation.validate(size).map_err(budget_error)?;
+                    }
+                    fs::rename(&staged, path.join("http")).map_err(|_| CacheError::Unavailable)?;
                     sync_dir(&path)
-                });
+                })();
                 let _ = remove_record(&stage);
                 result?;
             }
@@ -332,6 +386,7 @@ impl AudioCache {
             && let Some(active) = state.network_checks.get_mut(&key)
         {
             active.sidecar = sidecar;
+            active.published = true;
         }
     }
 
@@ -341,7 +396,7 @@ impl AudioCache {
             state
                 .network_checks
                 .get(&key)
-                .filter(|active| !active.denied.load(Ordering::Acquire))
+                .filter(|active| !active.denied.load(Ordering::Acquire) && !active.retain_fence)
                 .map(|active| active.serial)
         };
         match serial {
@@ -351,6 +406,50 @@ impl AudioCache {
             ),
             None => Ok(false),
         }
+    }
+
+    /// The caller holds the cache I/O gate. The withdrawn policy is useful
+    /// only while its exact header inode and live guard still match.
+    pub(super) fn read_suspended_http(
+        &self,
+        key: Key,
+        path: &Path,
+    ) -> Result<Option<http_policy::Metadata>> {
+        let saved = {
+            let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            state
+                .network_checks
+                .get(&key)
+                .filter(|active| !active.denied.load(Ordering::Acquire) && !active.retain_fence)
+                .and_then(|active| {
+                    active
+                        .sidecar
+                        .as_ref()
+                        .map(|sidecar| (sidecar.inode, sidecar.bytes.clone()))
+                })
+        };
+        let Some((inode, bytes)) = saved else {
+            return Ok(None);
+        };
+        let header = open_private(&path.join("header"))?
+            .metadata()
+            .map_err(|_| CacheError::Unavailable)?;
+        if (header.dev(), header.ino()) != inode {
+            return Ok(None);
+        }
+        http_policy::Metadata::decode(&bytes)
+            .map(Some)
+            .map_err(|_| CacheError::InvalidInput)
+    }
+
+    pub(super) fn network_blocks_offline(state: &State, lease: &Lease, key: Key) -> bool {
+        state.network_checks.get(&key).is_some_and(|active| {
+            (active.generation, active.budget_generation)
+                != (lease.generation, lease.budget_generation)
+                || !active.published
+                || active.denied.load(Ordering::Acquire)
+                || active.retain_fence
+        })
     }
 
     pub(super) fn retain_network_fence(state: &mut State, key: Key) {
