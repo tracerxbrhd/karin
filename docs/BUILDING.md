@@ -45,6 +45,7 @@ preparation described below.
 
 For the packaged build, extract the archive from [GitHub Releases](https://github.com/tracerxbrhd/karin/releases/latest)
 and launch `./run-karin`. Check the revision and package with `--version` or About.
+See [Desktop registration and catalog links](#desktop-registration-and-catalog-links) for menu and URI integration.
 
 ## Development checks
 
@@ -65,6 +66,9 @@ cargo +1.98.1 build --release --offline --locked --no-default-features --feature
 python3 -m unittest discover -s packaging/release -p 'test_*.py'
 ```
 
+The focused KORE tests use normalized input and exercise playback decisions without
+initializing a desktop session or audio engine. Run
+`cargo +1.98.1 test --lib --locked playback_intent::tests` to repeat them.
 The self-tests use generated audio and `fakesink`. Packaging tests use temporary signing keys
 and isolated repositories. The [CI workflow](../.github/workflows/ci.yml) defines the full matrix.
 CI distributes the Ubuntu functional and HiDPI fixtures across three independent runners.
@@ -144,9 +148,11 @@ dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
 ```
 
 For Flatpak, install the candidate bundle in a separate user installation
-using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Repeat the command
-with the ELF from the isolated installation. Use the actual architecture and
-branch in `karin_ref`, and keep the isolated installation variables set.
+using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Run in a disposable
+desktop account or isolate the Flatpak app-data directory as well. The
+installation variable only changes where Flatpak installs the bundle. Repeat
+the command with the ELF from that installation and use the actual architecture
+and branch in `karin_ref`. Keep the isolated installation variables set.
 
 ```sh
 karin_ref=io.github.tracerxbrhd.Karin/x86_64/master
@@ -285,11 +291,38 @@ The software-renderer measurements and their scope are recorded in [#23](https:/
 - Keep renderer, geometry and timing checks intact. Record the tested build, environment and results.
   Use synthetic data in shared captures unless publication of a private capture is authorized.
 
+## Desktop registration and catalog links
+
+The Native archive supplies a desktop entry and application icons. Install
+`desktop-file-utils` and run these commands from the extracted directory.
+
+```sh
+karin_desktop_data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+mkdir -p "$karin_desktop_data/applications" "$karin_desktop_data/icons"
+cp -R share/icons/hicolor "$karin_desktop_data/icons/"
+desktop-file-install --dir="$karin_desktop_data/applications" \
+  --rebuild-mime-info-cache \
+  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\" %u" \
+  share/applications/io.github.tracerxbrhd.Karin.desktop
+```
+
+Keep the quoted absolute launcher path and `%u` in the desktop entry. Register
+again if the extracted directory moves. Flatpak exports its desktop entry
+when installed. Both entries advertise `x-scheme-handler/karin-music`.
+
+Use `gio mime x-scheme-handler/karin-music` to check the desktop's handler.
+For a handoff check, run `gio open 'karin-music://catalog/track/<id>'` with a
+numeric track ID. Karin also accepts `/album/<id>` and
+`/album/<album-id>/track/<track-id>` under the same scheme and host. The
+registered handler brings the running Karin window forward when available.
+A signed-out window can accept the route. Catalog lookup waits for account
+validation, and playback begins on an explicit Play action.
+
 ## Troubleshooting
 
 - Missing library or plugin: launch `./run-karin` from a terminal and check `pkg-config` or `gst-inspect-1.0`.
   Use Flatpak on a system with incompatible library versions. `NATIVE-LIBRARIES.json` lists the build host's libraries.
-- Missing Native icon in Plasma: register the extracted launcher and icons under the user's XDG paths.
+- Missing Native icon in Plasma: follow [Desktop registration and catalog links](#desktop-registration-and-catalog-links).
 - No sound: check Karin's volume and the PipeWire output assigned to the application.
 - Missing offline dependency: fetch with `cargo +1.98.1 fetch --locked` and repeat source preparation.
 - Protected storage unavailable: unlock the desktop keyring or continue with a memory-only sign-in.
@@ -301,17 +334,6 @@ The software-renderer measurements and their scope are recorded in [#23](https:/
   `--env=KARIN_DISCORD_DIAGNOSTICS=1` to `flatpak run`. Share only the
   `Karin Discord: event=` lines. They contain event names, error categories,
   numeric codes and elapsed time.
-
-To register Native in the application menu, install `desktop-file-utils` and run this from the extracted directory:
-
-```sh
-karin_desktop_data=${XDG_DATA_HOME:-"$HOME/.local/share"}
-mkdir -p "$karin_desktop_data/applications" "$karin_desktop_data/icons"
-cp -R share/icons/hicolor "$karin_desktop_data/icons/"
-desktop-file-install --dir="$karin_desktop_data/applications" \
-  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\" %u" \
-  share/applications/io.github.tracerxbrhd.Karin.desktop
-```
 
 For owner-local auth tests, `--oauth-diagnostic` is the manual OAuth diagnostic.
 `--independent-auth login [--remember]`, `restore` and `logout` work before GTK through either

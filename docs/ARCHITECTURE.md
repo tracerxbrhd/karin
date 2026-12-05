@@ -10,7 +10,8 @@ WebKitGTK6 serves the browser-session sign-in.
 ```mermaid
 flowchart TD
     UI[GTK coordinator] --> Service[MusicService]
-    UI --> Queue[MusicQueue]
+    UI --> Intent[KORE playback decisions]
+    Intent --> Queue[MusicQueue]
     UI --> Source[StreamResolver and cache]
     Source --> Playback[PlaybackController]
     Playback --> GStreamer[GStreamer worker]
@@ -25,7 +26,8 @@ flowchart TD
 | Catalog | `music`, `api` | Account-bound transport, search and confirmed writes |
 | Sign-in | `ui::music::login`, `ui::auth`, `auth`, `oauth`, `independent_auth` | Dialog lifecycle, credential admission and provider-specific flows |
 | Private state | `session`, `credentials`, `session_lifecycle`, `settings` | Protected storage, preferences and forgetting |
-| Playback | `queue`, `playback_session`, `stream`, `playback` | Queue occurrences, source admission and one player |
+| Playback decisions (KORE) | `playback_intent`, `queue` | Selection, quality, position and autoplay rules for one queue |
+| Playback effects | `ui::music::player`, `ui::music::playback_restore`, `playback_session`, `stream`, `playback` | Apply decisions, persist continuation, admit sources and run one player |
 | Cache | `cache_budget`, `catalog_cache`, `artwork`, `audio_cache` | Shared budget and storage policy |
 | Desktop | `ui`, `mpris`, `discord_presence`, `updates` | Presentation, tray, media controls, presence and release checks |
 
@@ -137,12 +139,28 @@ pending work while retaining the path of the same selected occurrence. Native
 playback state and seek acknowledgements come from the source bound to that
 occurrence and its serial.
 
-The private `playback_intent` module is the first KORE boundary inside the
-existing crate. It selects the quality for a new play or retry, and computes
-position and autoplay for a restored selection. GTK supplies the occurrence
-and applies the decision. Storage, provider requests, MPRIS and the GStreamer
-pipeline stay with their existing owners. Pure tests exercise the rules
-without starting a desktop session.
+### KORE playback boundary
+
+`playback_intent` is a private Rust module in the existing crate. It uses
+the existing `MusicQueue`, exact occurrence IDs, normalized tracks and
+source facts supplied by the caller. It returns the selected occurrence,
+track ID, quality, position and autoplay intent. An unavailable or missing
+selection cannot produce a plan. The decision tests run without starting GTK,
+making network requests, opening files or creating an audio engine.
+
+| Path | Decision |
+| --- | --- |
+| Play | A queue row selects its exact position, including duplicates. A play action with a bare track reuses the first matching queue entry or appends it. A new play reads the current quality preference. |
+| Retry | Reuses the captured quality for the same occurrence. Transport Play on a failed source uses its last confirmed position when available, then the continuation bound to that occurrence. Seek planning checks the admitted source's duration and seekability. |
+| Restore | Projects the version 1 queue snapshot through admitted tracks. Only the original occurrence retains its saved position and can resume automatically. The position is bounded by the track duration when known. A replacement starts at zero and waits for Play. Older snapshots with no autoplay field restore paused. |
+
+GTK supplies facts, checks account and request generations and applies the
+decision to its one queue and one playback controller. The catalog provider
+and stream resolver validate metadata and admit sources. The continuation
+worker reads and writes the account-scoped version 1 format used by Karin
+1.0.0. GStreamer owns pipeline state and seek completion, which MPRIS
+publishes for the selected occurrence. KORE stays inside the existing crate.
+A separate crate can be evaluated when another client consumes this boundary.
 
 The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
 is captured on a new play request and kept on retry and source renewal for
@@ -203,11 +221,15 @@ its authenticated application binding and a reliable recorded age. Fresh
 responses use the private HTTP freshness calculation. While disconnected,
 otherwise eligible stale responses can play up to 30 days of corrected age.
 That limit is Karin's local policy. Responses requiring validation through
-`no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
-retires local data. Before a private HTTP request can deny access, the
-cache worker fences existing local opens for the exact account and resource.
-Foreground resolution, Downloads and the native remote pipeline hold this
-fence through their requests. A newly verified publication can be used in the
+`no-cache` or stale `must-revalidate` stay unavailable offline. A `no-store`
+response blocks reuse and triggers retirement of cached data. Before a
+private HTTP request can deny access, the cache worker fences existing local
+opens for the exact account and resource. Foreground resolution, Downloads
+and the native remote pipeline hold this fence through their requests.
+A validated account can start network playback during a pending protected
+sign-in save or retry. The current account retains the network refusal
+fence. The credential barrier continues to block cache reads and fills
+and to withhold cold restore until the protected save is confirmed. A newly verified publication can be used in the
 current process while a remote pipeline is active. The response latch stops
 new opens at confirmed denial or a native response prohibiting reuse.
 A durable header attribute, or withdrawal
@@ -280,8 +302,9 @@ See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 Karin selects Russian or English from GLib's desktop language list at
 startup, with Russian as the fallback. Translated actions and accessible
 names keep their widget and action identities. Rust checks the arguments
-of both variants of each formatted presentation message. Provider titles,
-lyrics and release note content keep their supplied language.
+of both variants of each formatted presentation message. The two exact
+placeholder names from saved account records follow the current UI language.
+Provider titles, lyrics and release note content keep their supplied language.
 
 
 One pinned Info, Lyrics and Queue panel preserves intent across navigation and
@@ -533,5 +556,7 @@ remain available in the 0.8.3 source tree.
 | Contract | Decision and verification |
 | --- | --- |
 | Token lifetime and durable account data | The earlier flow could treat a local clock expiry like confirmed refusal of the current session. Keep separate outcomes at the service boundary and check the account and generation before the GTK owner schedules cleanup. Revisit after a provider-supported refresh or revocation mechanism is available. The loopback catalog and native persistence fixtures exercise expiry, refusal and retired replies. Local decision `e049f63`. |
-| Playback intent and desktop state | A new play reads the current quality setting. A retry of the same queue occurrence reuses the quality selected for that occurrence. The player binds native state and seek acknowledgements to an occurrence and source serial. A pure module inside the crate preserves the existing runtime and snapshot format. Revisit the boundary when a second client needs it. Playback-intent unit tests and the native Retry and MPRIS fixtures cover the contract. Local decisions `ef52dc3`, `c09800b`, `11050d0`. |
+| Playback intent and desktop state | Ordinary Play, Retry and Restore now share data-only selection and continuation rules. This preserves one queue and engine, exact occurrence identity through source changes and the version 1 snapshot format. Headless playback-intent tests and native Retry and MPRIS fixtures exercise the rule and effect boundaries. Local decisions `ef52dc3`, `c09800b`, `11050d0`, `31fa3eb`. |
+| Playback during protected sign-in save | The protected save barrier previously blocked manual network Play. Preserve the refusal fence for the current validated account and keep cache admission and cold restore behind the credential barrier. The native process-restart fixture holds the save while starting and seeking a stream. Local decision `0562093`. |
+| Saved account label | Karin 1.0.0 saved its placeholder as display text. Rendering either known placeholder in the current locale keeps the saved-profile format intact. The compatibility test checks that reading and presenting a record leaves its bytes intact. Local decision `9a33500`. |
 | Offline continuation | A filtered offline restore used to replace the durable queue on quit. The GTK continuation owner holds the version 1 snapshot and uses a playable view. An explicit queue edit can supersede it. A surviving selected occurrence still updates its position and paused state. The persistence fixture covers a missing current occurrence, quit and online restore. Local decision `8a407d4`. |
