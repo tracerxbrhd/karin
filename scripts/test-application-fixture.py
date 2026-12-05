@@ -57,6 +57,8 @@ if args.offline_cache_acceptance and args.separate_accessibility_bus:
     parser.error("Offline cache acceptance starts its own accessibility registry")
 if args.flatpak_ref and (not args.offline_cache_acceptance or not os.environ.get("FLATPAK_USER_DIR")):
     parser.error("Flatpak acceptance requires --offline-cache-acceptance and an isolated FLATPAK_USER_DIR")
+if args.flatpak_ref and args.binary_artifact:
+    parser.error("Flatpak acceptance reports the ELF verified against the installed deployment")
 if args.offline_cache_acceptance and not os.environ.get("KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS"):
     # Keep portals and wallets from auto-activating against the live session.
     # The driver starts its own accessibility registry on this test-only bus.
