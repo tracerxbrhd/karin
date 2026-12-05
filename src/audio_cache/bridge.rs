@@ -85,7 +85,7 @@ pub(crate) fn resolve_with_policy(
     };
     let fence = binding
         .as_ref()
-        .filter(|_| authenticated)
+        .filter(|(cache, _)| authenticated && cache.0.authority.private_http())
         .and_then(|(cache, lease)| {
             ResourceKey::track(track)
                 .ok()

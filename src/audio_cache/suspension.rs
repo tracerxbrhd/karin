@@ -43,25 +43,21 @@ pub(crate) struct NetworkFence {
 
 impl NetworkFence {
     pub(crate) fn new(cache: AudioCache, lease: &Lease, track: ResourceKey) -> Result<Self> {
-        let lifetime = {
+        let (lease, lifetime) = {
             let state = cache.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-            cache.lease_scope_current_locked(lease, &state)?;
-            state.network_lifetime.clone()
+            let lease = cache.current_refusal_lease(lease, &state)?;
+            (lease, state.network_lifetime.clone())
         };
         Ok(Self {
             cache,
-            lease: lease.clone(),
+            lease,
             lifetime,
             track,
         })
     }
 
     pub(crate) fn begin(&self) -> Result<Option<NetworkGuard>> {
-        // A protected save can finish after resolution. Refresh only the
-        // budget epoch for this refusal guard. The original owner, account,
-        // cache generation and lifetime still govern admission.
-        let mut lease = self.lease.clone();
-        {
+        let lease = {
             let state = self
                 .cache
                 .0
@@ -71,14 +67,8 @@ impl NetworkFence {
             if !Arc::ptr_eq(&self.lifetime, &state.network_lifetime) {
                 return Err(CacheError::Cancelled);
             }
-            lease.budget_generation = self
-                .cache
-                .0
-                .shared
-                .as_ref()
-                .map_or(0, |budget| budget.generation());
-            self.cache.lease_scope_current_locked(&lease, &state)?;
-        }
+            self.cache.current_refusal_lease(&self.lease, &state)?
+        };
         self.cache.begin_network(&lease, self.track)
     }
 }
@@ -209,6 +199,20 @@ impl AudioCache {
                 result => return result,
             }
         }
+    }
+
+    fn current_refusal_lease(&self, lease: &Lease, state: &State) -> Result<Lease> {
+        // A protected save can finish while the source waits on either worker.
+        // Refresh only the refusal guard's budget epoch. The original owner,
+        // account and audio-cache generation still govern admission.
+        let mut lease = lease.clone();
+        lease.budget_generation = self
+            .0
+            .shared
+            .as_ref()
+            .map_or(0, |budget| budget.generation());
+        self.lease_scope_current_locked(&lease, state)?;
+        Ok(lease)
     }
 
     pub(crate) fn begin_network(

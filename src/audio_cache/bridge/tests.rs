@@ -1328,59 +1328,65 @@ impl RebaseFixture {
 
 #[test]
 fn credential_save_completion_keeps_network_only_play_admissible() {
-    let fixture = RebaseFixture::new();
-    let service = MusicService::for_test(&fixture.http.origin);
-    let token = token();
-    service.account(&token).unwrap();
+    for save_finishes_before_resolution in [false, true] {
+        let fixture = RebaseFixture::new();
+        let service = MusicService::for_test(&fixture.http.origin);
+        let token = token();
+        service.account(&token).unwrap();
 
-    fixture.budget.configure(false, None).unwrap();
-    let during_save = fixture.cache.lease().unwrap();
-    let selected = resolve_with_policy(
-        fixture.http.resolver(),
-        &service,
-        &token,
-        "123",
-        &DeliveryCancellation::new(),
-        Some((fixture.cache.clone(), during_save.clone())),
-        OnlineCachePolicy::NetworkOnly,
-    )
-    .unwrap();
-    assert!(selected.fill.is_none());
-    assert!(!selected.source.is_cached());
+        fixture.budget.configure(false, None).unwrap();
+        let during_save = fixture.cache.lease().unwrap();
+        if save_finishes_before_resolution {
+            fixture.budget.configure(true, None).unwrap();
+        }
+        let selected = resolve_with_policy(
+            fixture.http.resolver(),
+            &service,
+            &token,
+            "123",
+            &DeliveryCancellation::new(),
+            Some((fixture.cache.clone(), during_save.clone())),
+            OnlineCachePolicy::NetworkOnly,
+        )
+        .unwrap();
+        assert!(selected.fill.is_none());
+        assert!(!selected.source.is_cached());
 
-    // Complete the credential save after resolution, before GStreamer takes
-    // ownership. Existing read and fill leases remain invalid.
-    fixture.budget.configure(true, None).unwrap();
-    assert!(matches!(
-        fixture.cache.begin_online_check(&during_save, key()),
-        Err(CacheError::Cancelled)
-    ));
-    let before = fixture.http.requested();
-    let retired_source = selected.source.clone();
-    let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
-    player.prepare(selected.source).unwrap();
-    wait(&player, |snapshot| snapshot.state == PlaybackState::Ready);
-    player.play().unwrap();
-    wait(&player, |snapshot| {
-        snapshot.state == PlaybackState::Playing && !snapshot.playing_time.is_zero()
-    });
-    shutdown(&player);
-    assert_eq!(fixture.http.requested(), before + 1);
+        if !save_finishes_before_resolution {
+            fixture.budget.configure(true, None).unwrap();
+        }
+        // Existing read and fill leases remain invalid after the save.
+        assert!(matches!(
+            fixture.cache.begin_online_check(&during_save, key()),
+            Err(CacheError::Cancelled)
+        ));
+        let before = fixture.http.requested();
+        let retired_source = selected.source.clone();
+        let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+        player.prepare(selected.source).unwrap();
+        wait(&player, |snapshot| snapshot.state == PlaybackState::Ready);
+        player.play().unwrap();
+        wait(&player, |snapshot| {
+            snapshot.state == PlaybackState::Playing && !snapshot.playing_time.is_zero()
+        });
+        shutdown(&player);
+        assert_eq!(fixture.http.requested(), before + 1);
 
-    // Re-entering the same account after logout does not restore authority
-    // to prepare the old source, even if its URL is still fresh.
-    fixture.cache.bind(None).unwrap();
-    fixture.cache.bind(Some(scope())).unwrap();
-    let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
-    player.prepare(retired_source).unwrap();
-    let result = wait_or_error(&player, |snapshot| snapshot.state == PlaybackState::Ready);
-    assert_eq!(result.state, PlaybackState::Error);
-    assert_eq!(
-        result.last_error,
-        Some(crate::playback::PlaybackError::SourceUnavailable)
-    );
-    shutdown(&player);
-    assert_eq!(fixture.http.requested(), before + 1);
+        // Re-entering the same account after logout does not restore authority
+        // to prepare the old source, even if its URL is still fresh.
+        fixture.cache.bind(None).unwrap();
+        fixture.cache.bind(Some(scope())).unwrap();
+        let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+        player.prepare(retired_source).unwrap();
+        let result = wait_or_error(&player, |snapshot| snapshot.state == PlaybackState::Ready);
+        assert_eq!(result.state, PlaybackState::Error);
+        assert_eq!(
+            result.last_error,
+            Some(crate::playback::PlaybackError::SourceUnavailable)
+        );
+        shutdown(&player);
+        assert_eq!(fixture.http.requested(), before + 1);
+    }
 }
 
 #[test]
