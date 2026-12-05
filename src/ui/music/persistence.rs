@@ -306,7 +306,7 @@ impl State {
         }
     }
     #[cfg(test)]
-    fn for_testing(
+    pub(super) fn for_testing(
         settings: SettingsStore,
         credentials: CredentialStore,
         cache: Option<Cache>,

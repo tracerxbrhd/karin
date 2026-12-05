@@ -1442,3 +1442,155 @@ fn native_search_retry_normalized_results_and_density() {
     stop.store(true, Ordering::Release);
     server.join().unwrap();
 }
+
+#[test]
+#[ignore = "requires an isolated GTK/X11 display and xdotool; run explicitly under Xvfb"]
+fn native_application_exits_with_catalog_reply_held() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let started = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::new(AtomicBool::new(false));
+    let (release, held) = std::sync::mpsc::channel();
+    let server = {
+        let started = Arc::clone(&started);
+        let stopping = Arc::clone(&stopping);
+        thread::spawn(move || {
+            let mut replies = 0;
+            let mut normalizations = 0;
+            while !stopping.load(Ordering::Acquire) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("catalog fixture accept failed: {error}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut headers = Vec::new();
+                for byte in std::io::BufReader::new(&mut stream).bytes() {
+                    headers.push(byte.unwrap());
+                    assert!(headers.len() < 16 * 1024);
+                    if headers.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if headers.is_empty() {
+                    continue;
+                }
+                let request = String::from_utf8(headers).unwrap();
+                assert!(request.contains("authorization: OAuth synthetic-catalog-close-token"));
+                let target = request.split_whitespace().nth(1).unwrap();
+                let path = target.split('?').next().unwrap();
+                let body = match path {
+                    "/account/status" => json!({"result":{"account":{"uid":1234}}}),
+                    "/search" => {
+                        assert!(target.contains("catalog-close"));
+                        started.store(true, Ordering::Release);
+                        held.recv_timeout(Duration::from_secs(10)).unwrap();
+                        replies += 1;
+                        json!({"result":{"tracks":{"page":0,"perPage":20,"total":1,
+                            "results":[{"id":42,"title":"Late synthetic catalog result"}]}}})
+                    }
+                    "/tracks" => {
+                        normalizations += 1;
+                        json!({"result":[normalized_track("42")]})
+                    }
+                    other => super::tests::empty_secondary_catalog_response(other)
+                        .unwrap_or_else(|| panic!("unexpected route: {other}")),
+                }
+                .to_string();
+                // The application is allowed to cancel the connection; the
+                // server must still attempt the response after application exit.
+                if let Err(error) = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ) {
+                    assert!(matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    ));
+                }
+            }
+            (replies, normalizations)
+        })
+    };
+    let service = MusicService::for_test(&origin);
+    let token = AccessToken::for_test("synthetic-catalog-close-token", Duration::from_secs(120));
+    service.account(&token).unwrap();
+    let app = adw::Application::builder()
+        .application_id("io.github.tracerxbrhd.Karin.CatalogCloseFixture")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_activate(|_| {});
+    app.register(gio::Cancellable::NONE).unwrap();
+    app.set_accels_for_action("win.quit", &["<Primary>q"]);
+    let ui = super::super::build_with_music_pane(
+        &app,
+        crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),
+        |app, window| {
+            MusicPane::with_provider(
+                app,
+                window,
+                Some(service),
+                Arc::new(OfflineProvider),
+                launch_system_browser,
+            )
+        },
+    );
+    let window = &ui.window;
+    let this = &ui.music.controller;
+    {
+        let mut model = this.model.borrow_mut();
+        model.token = Some(token);
+        model.account_valid = true;
+    }
+    this.render_controls();
+    window.set_title(Some("Karin synthetic HTTP fixture"));
+    window.present();
+    pump_until(|| this.widgets.nav_search.is_mapped());
+    let id = header::window_id();
+    input(&["windowfocus", "--sync", &id]);
+    input(&["key", "--clearmodifiers", "ctrl+f"]);
+    pump_until(|| header::entry_focused(window, this));
+    input(&["type", "--clearmodifiers", "--delay", "0", "catalog-close"]);
+    input(&["key", "--clearmodifiers", "Return"]);
+    pump_until(|| started.load(Ordering::Acquire));
+    let running = Arc::downgrade(&this.search_cancellation().unwrap());
+    let controller = Rc::downgrade(this);
+    let search = this.widgets.search.downgrade();
+    let deadline_reached = Rc::new(Cell::new(false));
+    let deadline = glib::timeout_add_local_once(Duration::from_secs(5), {
+        let deadline_reached = deadline_reached.clone();
+        let app = app.clone();
+        move || {
+            deadline_reached.set(true);
+            app.quit();
+        }
+    });
+    glib::idle_add_local_once(|| input(&["key", "--clearmodifiers", "ctrl+q"]));
+    assert_eq!(
+        app.run_with_args(&["karin-catalog-close"]),
+        glib::ExitCode::SUCCESS
+    );
+    assert!(
+        !deadline_reached.get(),
+        "Quit waited for the held catalog response"
+    );
+    deadline.remove();
+    assert!(app.windows().is_empty());
+    assert!(this.model.borrow().closed);
+    drop(ui);
+    release.send(()).unwrap();
+    pump_until(|| {
+        running.upgrade().is_none() && controller.upgrade().is_none() && search.upgrade().is_none()
+    });
+    stopping.store(true, Ordering::Release);
+    assert_eq!(server.join().unwrap(), (1, 0));
+}

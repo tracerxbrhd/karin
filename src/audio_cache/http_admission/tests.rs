@@ -412,6 +412,85 @@ fn durable_network_suspension_survives_retirement_io_failure_in_a_new_process() 
 }
 
 #[test]
+#[ignore = "requires an isolated FUSE fixture that injects EIO for the staged sidecar fsync"]
+fn offline_sidecar_fsync_failure_keeps_admission_closed_after_restart() {
+    const CHILD: &str = "KARIN_TEST_FSYNC_AUDIO_NAMESPACE";
+    let rejected = ResourceKey::track("101").unwrap();
+    let unaffected = ResourceKey::track("102").unwrap();
+    if let Some(path) = std::env::var_os(CHILD) {
+        let fresh = AudioCache::open_namespace(
+            Sandbox::reopen(path.into()).unwrap(),
+            private_http_authority(),
+            1,
+            100_000,
+        )
+        .unwrap();
+        let first = fresh.bind(Some(account(1))).unwrap().unwrap();
+        assert!(fresh.get_offline(&first, rejected).unwrap().is_none());
+        assert!(!fresh.offline_availability(&first, rejected).unwrap());
+        assert!(fresh.offline_availability(&first, unaffected).unwrap());
+        assert_eq!(
+            fresh
+                .get_offline(&first, unaffected)
+                .unwrap()
+                .unwrap()
+                .admit()
+                .unwrap()
+                .as_ref(),
+            structural_mp3()
+        );
+        let second = fresh.bind(Some(account(2))).unwrap().unwrap();
+        assert!(fresh.offline_availability(&second, rejected).unwrap());
+        return;
+    }
+
+    let control = PathBuf::from(
+        std::env::var_os("KARIN_FOUNDATION_FUSE_CONTROL").expect("isolated FUSE fault fixture"),
+    );
+    let (sandbox, cache, first, _) = fixture();
+    seed_offline_record(&cache, &first, rejected);
+    seed_offline_record(&cache, &first, unaffected);
+    let second = cache.bind(Some(account(2))).unwrap().unwrap();
+    seed_offline_record(&cache, &second, rejected);
+    let first = cache.bind(Some(account(1))).unwrap().unwrap();
+    assert!(cache.offline_availability(&first, rejected).unwrap());
+    let path = cache.path(cache.identity(&first, rejected).unwrap().key());
+    assert!(path.join("http").is_file());
+    let pending = cache.begin_network(&first, rejected).unwrap().unwrap();
+    assert!(
+        !path.join("http").exists(),
+        "control mount must lack xattrs"
+    );
+
+    fs::write(control.join("arm"), "fail-sidecar").unwrap();
+    drop(pending);
+    assert_eq!(
+        fs::read_to_string(control.join("fail-sidecar")).unwrap(),
+        "SSH_FX_EOF on staged sidecar fsync\n"
+    );
+    assert!(!path.join("http").exists());
+    assert!(!cache.offline_availability(&first, rejected).unwrap());
+    assert!(cache.offline_availability(&first, unaffected).unwrap());
+    drop(cache);
+
+    let module = module_path!().split_once("::").unwrap().1;
+    let selector =
+        format!("{module}::offline_sidecar_fsync_failure_keeps_admission_closed_after_restart");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            &selector,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, &sandbox.path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn live_publication_can_be_admitted_until_the_remote_guard_observes_denial() {
     let (_sandbox, cache, lease, track) = fixture();
     let request = cache.begin_network(&lease, track).unwrap().unwrap();

@@ -947,6 +947,16 @@ impl Cache {
         }
     }
     #[cfg(test)]
+    pub(crate) fn pause_next_commit_for_test(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, ready) = std::sync::mpsc::sync_channel(1);
+        let (release, wait) = std::sync::mpsc::channel();
+        *self.0.commit_pause.lock().unwrap() = Some((entered, wait));
+        (ready, release)
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_io(&self) -> MutexGuard<'_, ()> {
         self.0.io.lock().unwrap()
     }

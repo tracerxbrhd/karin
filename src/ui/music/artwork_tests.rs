@@ -929,6 +929,208 @@ fn native_cover_metadata_http_cache_and_render_lifecycle() {
     settle();
 }
 
+#[test]
+#[ignore = "isolated X11 and D-Bus; exercise actual sign-out during a cache file commit"]
+fn native_logout_retires_artwork_during_disk_write() {
+    use crate::credentials::{
+        BackendKind, Cancellation, CredentialBackend, CredentialStore, StorageError,
+    };
+
+    struct FixtureCredentials;
+    impl CredentialBackend for FixtureCredentials {
+        fn probe(&self, cancel: &Cancellation) -> Result<BackendKind, StorageError> {
+            cancel.check()?;
+            Ok(BackendKind::SecretService)
+        }
+        fn load(&self, cancel: &Cancellation) -> Result<Option<AccessToken>, StorageError> {
+            cancel.check()?;
+            Ok(None)
+        }
+        fn save_validated(&self, _: &AccessToken, _: &Cancellation) -> Result<(), StorageError> {
+            panic!("this fixture never saves a credential")
+        }
+        fn delete(&self, cancel: &Cancellation) -> Result<(), StorageError> {
+            cancel.check()
+        }
+    }
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let fixture = Fixture::new();
+    let service = MusicService::for_test(&fixture.origin);
+    let token = AccessToken::for_test(TOKEN, Duration::from_secs(120));
+    service.account(&token).unwrap();
+    let scope = service.cache_scope(&token).unwrap();
+    let temp = TempRoot::new();
+    let root = temp.0.join("metadata");
+    let cache = Cache::new(root.clone(), CachePolicy::default()).unwrap();
+    let settings = crate::settings::SettingsStore::at_directory(temp.0.join("settings")).unwrap();
+    settings
+        .save(&crate::settings::Preferences {
+            remember_login: false,
+            ..crate::settings::Preferences::default()
+        })
+        .unwrap();
+    let state = super::persistence::State::for_testing(
+        settings,
+        CredentialStore::with_backend(FixtureCredentials),
+        Some(cache.clone()),
+    );
+    let app = adw::Application::builder()
+        .application_id("io.github.tracerxbrhd.Karin.ArtworkLogoutFixture")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let ui = super::super::build_with_music_pane(
+        &app,
+        crate::application::ConnectionService::new(crate::api::YandexApi::new().unwrap()),
+        |app, window| {
+            MusicPane::with_provider_state(
+                app,
+                window,
+                Some(service),
+                Arc::new(OfflineProvider),
+                launch_system_browser,
+                state,
+            )
+        },
+    );
+    let this = &ui.music.controller;
+    let loader = this.artwork.as_ref().unwrap();
+    loader.set_test_origin(&fixture.origin).unwrap();
+    ui.window.set_title(Some("Karin synthetic HTTP fixture"));
+    ui.window.present();
+    pump(|| !this.persistence.borrow().checking_saved_session());
+    assert!(this.persistence.borrow().ready);
+    {
+        let mut model = this.model.borrow_mut();
+        model.token = Some(token);
+        model.account_valid = true;
+    }
+    this.widgets.account.set_text("Synthetic artwork account");
+    this.session_validated(scope.clone(), "Synthetic artwork account");
+    this.render_controls();
+    pump(|| this.widgets.account_menu.is_mapped());
+    let lease = cache.lease().unwrap();
+    let cover = CoverArt::parse(TRACK_COVER).unwrap();
+    let seed = loader.request(&cover, 56, loader.epoch()).unwrap();
+    pump(|| match seed.try_result() {
+        Some(result) => {
+            result.unwrap();
+            true
+        }
+        None => false,
+    });
+    assert_eq!(entries(&root).len(), 1);
+    assert_eq!(fixture.count(), 1);
+
+    let fuse = std::env::var_os("KARIN_FOUNDATION_FUSE_CONTROL").map(PathBuf::from);
+    let pause = if let Some(control) = &fuse {
+        std::fs::write(control.join("arm"), "hold-artwork").unwrap();
+        None
+    } else {
+        Some(cache.pause_next_commit_for_test())
+    };
+    let pending = loader.request(&cover, 300, loader.epoch()).unwrap();
+    pump(|| match &pause {
+        Some((ready, _)) => ready.try_recv().is_ok(),
+        None => fuse.as_ref().unwrap().join("held").is_file(),
+    });
+    assert_eq!(fixture.count(), 2);
+    assert!(pending.try_result().is_none());
+    assert_eq!(entries(&root).len(), 1);
+    let epoch = loader.epoch();
+
+    let found = Command::new("xdotool")
+        .args([
+            "search",
+            "--onlyvisible",
+            "--name",
+            "^Karin synthetic HTTP fixture$",
+        ])
+        .output()
+        .unwrap();
+    assert!(found.status.success());
+    let found = String::from_utf8(found.stdout).unwrap();
+    let id = found.lines().next().unwrap();
+    let click = |widget: &gtk::Widget| {
+        let (x, y) =
+            super::test_input::pointer(&ui.window, widget, super::test_input::Target::Center);
+        assert!(
+            Command::new("xdotool")
+                .args([
+                    "windowfocus",
+                    "--sync",
+                    id,
+                    "mousemove",
+                    "--window",
+                    id,
+                    &x.to_string(),
+                    &y.to_string(),
+                    "click",
+                    "1",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    click(this.widgets.account_menu.upcast_ref());
+    pump(|| this.widgets.logout.is_mapped());
+    click(this.widgets.logout.upcast_ref());
+    pump(|| {
+        ui.window
+            .visible_dialog()
+            .is_some_and(|dialog| dialog.can_close())
+    });
+    let dialog = ui.window.visible_dialog().unwrap();
+    let confirm = descendants(dialog.upcast_ref())
+        .into_iter()
+        .find_map(|widget| {
+            let button = widget.downcast::<gtk::Button>().ok()?;
+            (button.label().as_deref() == Some(tr!("Выйти из аккаунта", "Sign Out")))
+                .then_some(button)
+        })
+        .unwrap();
+    click(confirm.upcast_ref());
+    pump(|| !this.model.borrow().account_valid);
+    assert!(!lease.is_current());
+    assert_ne!(loader.epoch(), epoch);
+    assert!(this.persistence.borrow().values.forget_pending);
+    assert!(pending.try_result().is_none());
+    match pause {
+        Some((_, release)) => release.send(()).unwrap(),
+        None => std::fs::write(fuse.unwrap().join("release"), "resume fsync").unwrap(),
+    }
+
+    let mut result = None;
+    pump(|| {
+        result = pending.try_result();
+        result.is_some()
+    });
+    assert!(matches!(
+        result,
+        Some(Err(crate::artwork::ArtworkError::Cancelled))
+    ));
+    pump(|| !this.persistence.borrow().values.forget_pending);
+    assert!(entries(&root).is_empty());
+    assert_eq!(cache.usage().unwrap().entries, 0);
+    let cold_cache = Cache::new(root, CachePolicy::default()).unwrap();
+    cold_cache.bind(Some(scope));
+    let cold = ArtworkLoader::for_test_origin(&fixture.origin).unwrap();
+    cold.set_persistent_cache(Some(cold_cache));
+    cold.set_offline(true);
+    let request = cold.request(&cover, 300, cold.epoch()).unwrap();
+    let mut cold_result = None;
+    pump(|| {
+        cold_result = request.try_result();
+        cold_result.is_some()
+    });
+    assert!(matches!(cold_result, Some(Err(_))));
+    assert_eq!(fixture.count(), 2);
+    ui.window.close();
+}
+
 struct SaturatedImages {
     origin: String,
     stop: Arc<AtomicBool>,

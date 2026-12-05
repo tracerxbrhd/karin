@@ -36,6 +36,7 @@ FUNCTIONAL = [
     "artwork_thumbnail_maps_caches_hidpi_and_cancels_without_network",
     "native_account_menu_logout_cancel_default_confirm_and_stale_session",
     "native_cover_metadata_http_cache_and_render_lifecycle",
+    "native_logout_retires_artwork_during_disk_write",
     "native_visible_cover_retries_after_worker_queue_saturation_without_remap",
     "native_workspace_track_pane_actions_state_and_cleanup",
     "native_now_playing_switches_shared_views_and_restores_workspace",
@@ -45,6 +46,7 @@ FUNCTIONAL = [
     "native_library_interactions_confirmed_fixture",
     "native_catalog_rows_mouse_keyboard_details_and_delivery",
     "native_search_retry_normalized_results_and_density",
+    "native_application_exits_with_catalog_reply_held",
     "native_global_search_measured_slot_and_motion",
     "native_shortcuts_dispatch_and_preserve_widget_input",
     "native_music_session_catalog_queue_and_logout",
@@ -91,6 +93,8 @@ VISUAL = [
     "native_universal_panel_whole_surface_motion_and_mode_switch",
     "native_system_visual_surfaces",
 ]
+# Explicit local run on a synthetic, fault-injecting filesystem.
+EXTERNAL_FAULT = ["offline_sidecar_fsync_failure_keeps_admission_closed_after_restart"]
 # Targeted second-scale regressions, rather than replaying every account/network
 # fixture. The full native functional suite above still runs on every PR.
 HIDPI = [
@@ -182,7 +186,7 @@ def registered(binary):
              if line.endswith(": test")]
     result = {name.rsplit("::", 1)[-1]: name for name in tests}
     assert len(result) == len(tests), "Native selectors must be unique"
-    expected = set(BUS + WEBKIT + FUNCTIONAL + VISUAL)
+    expected = set(BUS + WEBKIT + FUNCTIONAL + VISUAL + EXTERNAL_FAULT)
     assert set(result) == expected, f"Native selector registration mismatch: {set(result) ^ expected}"
     return result
 
@@ -293,7 +297,7 @@ def main():
         print(binary)
     elif args.command == "verify":
         tests = registered(args.binary)
-        print(f"Registered {len(tests)} ignored fixtures: {len(FUNCTIONAL)} functional, {len(BUS)} D-Bus, {len(WEBKIT)} WebKit, {len(VISUAL)} visual")
+        print(f"Registered {len(tests)} ignored fixtures: {len(FUNCTIONAL)} functional, {len(BUS)} D-Bus, {len(WEBKIT)} WebKit, {len(VISUAL)} visual, {len(EXTERNAL_FAULT)} external fault")
     elif args.command == "run":
         cases = [(args.group, args.scale, name) for name in GROUPS[args.group]]
         run_fixtures(args.binary, args.output, cases)
