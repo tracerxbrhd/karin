@@ -294,7 +294,7 @@ karin_desktop_data=${XDG_DATA_HOME:-"$HOME/.local/share"}
 mkdir -p "$karin_desktop_data/applications" "$karin_desktop_data/icons"
 cp -R share/icons/hicolor "$karin_desktop_data/icons/"
 desktop-file-install --dir="$karin_desktop_data/applications" \
-  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\"" \
+  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\" %u" \
   share/applications/io.github.tracerxbrhd.Karin.desktop
 ```
 

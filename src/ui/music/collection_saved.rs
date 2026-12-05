@@ -904,6 +904,9 @@ impl Controller {
                 let label = text(status, "dim-label");
                 label.set_hexpand(false);
                 label.set_wrap(true);
+                if downloads && item.offline && item.track.available {
+                    label.set_wrap_mode(gtk::pango::WrapMode::Word);
+                }
                 label.set_max_width_chars(20);
                 label.add_css_class("caption");
                 body.append(&label);
