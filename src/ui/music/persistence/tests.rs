@@ -351,7 +351,9 @@ fn serve(
             assert!(length <= 4096);
             let mut form = vec![0; length];
             stream.read_exact(&mut form).unwrap();
-            let tracks = url::form_urlencoded::parse(&form)
+            let mut query = url.clone();
+            query.set_query(Some(std::str::from_utf8(&form).unwrap()));
+            let tracks = query.query_pairs()
                 .filter(|(key, id)| key == "track-ids" && matches!(id.as_ref(), "42" | "43"))
                 .map(|(_, id)| json!({
                     "id": id, "title": "Local fixture song", "available": true,
