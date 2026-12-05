@@ -1963,7 +1963,7 @@ impl Controller {
                 monitor.disconnect(watch);
             }
             if let Some(cache) = p.audio_cache.take() {
-                let _ = cache.fence();
+                let _ = cache.fence_for_shutdown();
             }
             if let Some(cache) = &p.cache {
                 cache.bind(None);

@@ -396,19 +396,19 @@ fn live_publication_can_be_admitted_until_the_remote_guard_observes_denial() {
 
 #[test]
 fn withdrawn_sidecar_supports_foreground_lookup_and_restores_within_budget() {
-    let (_sandbox, cache, lease, track) = fixture();
-    publish_http_record(
-        &cache,
-        &lease,
-        track,
-        "private",
-        Some(application_binding()),
-        1,
-    );
-    let key = cache.identity(&lease, track).unwrap().key();
-    let path = cache.path(key);
-    let original = fs::read(path.join("http")).unwrap();
     for enough_space in [true, false] {
+        let (_sandbox, cache, lease, track) = fixture();
+        publish_http_record(
+            &cache,
+            &lease,
+            track,
+            "private",
+            Some(application_binding()),
+            1,
+        );
+        let key = cache.identity(&lease, track).unwrap().key();
+        let path = cache.path(key);
+        let original = fs::read(path.join("http")).unwrap();
         let request = cache.begin_network(&lease, track).unwrap().unwrap();
         cache.exercise_sidecar_fallback(&request);
         assert!(read_http_record(&path).unwrap().is_none());
@@ -436,6 +436,37 @@ fn withdrawn_sidecar_supports_foreground_lookup_and_restores_within_budget() {
             assert!(path.join("media.bin").is_file());
             assert!(!cache.offline_availability(&lease, track).unwrap());
         }
+    }
+}
+
+#[test]
+fn normal_shutdown_releases_only_a_clean_temporary_suspension() {
+    for (normal_shutdown, denied) in [(true, false), (true, true), (false, false)] {
+        let (_sandbox, cache, lease, track) = fixture();
+        publish_http_record(
+            &cache,
+            &lease,
+            track,
+            "private",
+            Some(application_binding()),
+            1,
+        );
+        let path = cache.path(cache.identity(&lease, track).unwrap().key());
+        let request = cache.begin_network(&lease, track).unwrap().unwrap();
+        if denied {
+            request.deny();
+        }
+        if normal_shutdown {
+            cache.fence_for_shutdown().unwrap();
+        } else {
+            cache.fence().unwrap();
+        }
+        assert!(cache.lease().is_none());
+        drop(request);
+        assert_eq!(
+            super::super::offline::persisted_refusal(&path).unwrap(),
+            denied || !normal_shutdown
+        );
     }
 }
 

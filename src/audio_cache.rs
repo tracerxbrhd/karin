@@ -1004,10 +1004,22 @@ impl AudioCache {
     }
 
     pub fn fence(&self) -> Result<()> {
+        self.fence_admission(false)
+    }
+
+    pub(crate) fn fence_for_shutdown(&self) -> Result<()> {
+        self.fence_admission(true)
+    }
+
+    fn fence_admission(&self, shutdown: bool) -> Result<()> {
         let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        state.retirement = if shutdown && !state.clearing {
+            diagnostic::Cause::Shutdown
+        } else {
+            diagnostic::Cause::CacheCleared
+        };
         state.clearing = true;
-        state.retirement = diagnostic::Cause::CacheCleared;
         state.pending.clear();
         state.downloading.clear();
         Ok(())
@@ -1059,6 +1071,14 @@ impl AudioCache {
         Ok(())
     }
     fn lease_scope_current_locked(&self, lease: &Lease, state: &State) -> Result<()> {
+        self.lease_same_scope_locked(lease, state)?;
+        if state.clearing || state.generation != lease.generation {
+            return Err(CacheError::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn lease_same_scope_locked(&self, lease: &Lease, state: &State) -> Result<()> {
         if self.0.owner_pid != std::process::id()
             || self
                 .0
@@ -1066,8 +1086,6 @@ impl AudioCache {
                 .as_ref()
                 .is_some_and(|budget| budget.generation() != lease.budget_generation)
             || !lease.owner.ptr_eq(&Arc::downgrade(&self.0))
-            || state.clearing
-            || state.generation != lease.generation
             || state.account != Some(lease.account)
         {
             return Err(CacheError::Cancelled);

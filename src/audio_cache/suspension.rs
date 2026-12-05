@@ -259,9 +259,7 @@ impl AudioCache {
             let Ok(mut state) = self.0.state.lock() else {
                 return;
             };
-            let current = self
-                .lease_scope_current_locked(&guard.lease, &state)
-                .is_ok();
+            let current = self.lease_can_retire_network(&guard.lease, &state);
             let Some(active) = state.network_checks.get_mut(&key) else {
                 return;
             };
@@ -290,6 +288,18 @@ impl AudioCache {
 
         if let Ok(_io) = disk {
             let _ = self.resume_record(&guard.lease, key, active);
+        }
+    }
+
+    fn lease_can_retire_network(&self, lease: &Lease, state: &State) -> bool {
+        if self.lease_same_scope_locked(lease, state).is_err() {
+            return false;
+        }
+        if state.clearing {
+            matches!(state.retirement, diagnostic::Cause::Shutdown)
+                && lease.generation.checked_add(1) == Some(state.generation)
+        } else {
+            lease.generation == state.generation
         }
     }
 
@@ -340,7 +350,9 @@ impl AudioCache {
                     sync_dir(&stage)?;
                     {
                         let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-                        self.lease_scope_current_locked(lease, &state)?;
+                        if !self.lease_can_retire_network(lease, &state) {
+                            return Err(CacheError::Cancelled);
+                        }
                     }
                     if let Some(reservation) = &reservation {
                         reservation.validate(size).map_err(budget_error)?;

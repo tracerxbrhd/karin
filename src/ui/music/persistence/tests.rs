@@ -1621,7 +1621,11 @@ fn native_persistent_session_restore_settings_forget_and_close() {
             .and_then(|snapshot| snapshot.position)
             .is_some_and(|position| position >= Duration::from_secs(7))
     });
+    let cleanup = reconnect.music_cleanup_observer_for_test();
     reconnect_ui.window.close();
+    // The test runner keeps GTK alive after closing a window. A real reopen
+    // starts once the old application's hold for playback cleanup is released.
+    pump_until(cleanup);
     drop((audio, lease));
     let saved = saved_playback(&playback_store, &scope)
         .restore(&[track()])
