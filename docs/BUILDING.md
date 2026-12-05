@@ -123,6 +123,11 @@ Platform 50. The candidate uses a local origin and shares the stable App ID.
 
 PR CI also uploads `karin-native-acceptance-<commit>`. For either package, confirm the tested
 revision with `--version` and record live desktop or service checks separately from CI.
+The offline-cache fixture takes the deployed ELF as its first argument. With an
+isolated `FLATPAK_USER_DIR` and a private X display, pass
+`$(flatpak info --user --show-location "$karin_ref")/files/bin/karin` as the ELF
+and add `--flatpak-ref "$karin_ref" --offline-cache-acceptance`. Use a fresh
+output directory and the expected source revision.
 
 For the tray check, use a desktop with a StatusNotifier host such as KDE Plasma.
 Enable closing to the tray in Karin's settings and close the main window. Click the tray icon to

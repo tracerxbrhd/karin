@@ -66,7 +66,11 @@ same bytes before completing a protected save. The D-Bus fixture covers legacy
 text tokens and the binary account envelope ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 Unavailable storage permits memory-only login. Online restore requires fresh
 Music validation. The offline admission rules below use a previously verified
-account. Logout fences late work, drops the credential and purges retired
+account. Local token expiry and transport failure preserve eligible saved data.
+A provider denial of the current bound session takes precedence even if its
+local token expires while a request is running. The service and GTK check the
+session binding before applying the outcome. Explicit logout and confirmed
+session refusal take the existing durable cleanup path. Logout fences late work, drops the credential and purges retired
 personal data. An uncertain cleanup keeps a visible Retry and prevents restore. Ordinary playback continuation stores bounded,
 account-bound selectors, order and position. A normal exit also records whether
 the current track was playing. After fresh account and track validation, Karin
@@ -127,12 +131,22 @@ StreamResolver admits supported, unprotected full MP3 offers over HTTPS under
 exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
-once for the same occurrence and then restore the confirmed position.
+once for the same occurrence and then restore the confirmed position. MPRIS
+publishes the selected occurrence's path. Native playback state and seek
+acknowledgements come from the source bound to that occurrence and its serial.
+
+The private `playback_intent` module is the first KORE boundary inside the
+existing crate. It selects the quality for a new play or retry, and computes
+position and autoplay for a restored selection. GTK supplies the occurrence
+and applies the decision. Storage, provider requests, MPRIS and the GStreamer
+pipeline stay with their existing owners. Pure tests exercise the rules
+without starting a desktop session.
 
 The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
-is captured for each new playback occurrence and kept for retries and source
-renewal of that occurrence. Playback settings list all three modes and their
-bitrate descriptions directly, with one active choice. High chooses the
+is captured on a new play request and kept on retry and source renewal for
+that exact occurrence. Repeat One starts a new cycle of the occurrence and
+reads the current setting. Playback settings list the three modes and their
+bitrate descriptions. High chooses the
 greatest available MP3 bitrate.
 Standard and Economy prefer the greatest known bitrate up to 192 and 128 kbit/s
 respectively, then the smallest higher known bitrate if needed. Unknown bitrate
@@ -217,7 +231,10 @@ cached artwork and the eligible occurrences of the saved queue. Offline cache
 reads retry brief disk contention on their worker. A still-busy store leaves
 the saved queue eligible for retry. The original position is restored for the
 same occurrence. If that entry is unavailable, the next available local
-selection stays paused. A lapsed online token can
+selection stays paused. The temporary playable list can omit saved items.
+Periodic writes and normal close keep the full saved order until an explicit
+queue edit. When the original occurrence survives, its position and paused
+state can still be saved. A lapsed online token can
 still carry the previously verified local identity. Reconnect revalidates
 the account before enabling online actions and preserves current local
 playback. An explicit account denial or logout retires the saved session.
@@ -475,3 +492,11 @@ verification of the in-app transition after 0.8.3 is tracked in
 Record changes to these contracts under the relevant heading with the reason
 and a link to the deciding PR. The [original decision records](https://github.com/tracerxbrhd/karin/tree/36ac6820d619fb9aa6c7e235a445ef66f55c610e/docs/adr)
 remain available in the 0.8.3 source tree.
+
+### Foundation Update
+
+| Contract | Decision and verification |
+| --- | --- |
+| Token lifetime and durable account data | The earlier flow could treat a local clock expiry like confirmed revocation. Keep separate outcomes at the service boundary and check the account and generation before the GTK owner schedules cleanup. Revisit after a provider-supported refresh or revocation mechanism is available. The loopback catalog and native persistence fixtures exercise expiry, refusal and retired replies. Local decision `e049f63`. |
+| Playback intent and desktop state | New and retry intents capture different quality inputs. The player binds native state and seek acknowledgements to an occurrence and source serial. A pure module inside the crate preserves the existing runtime and snapshot format. Revisit the boundary when a second client needs it. Playback-intent unit tests and the native Retry and MPRIS fixtures cover the contract. Local decisions `ef52dc3`, `c09800b`, `11050d0`. |
+| Offline continuation | A filtered offline restore used to replace the durable queue on quit. The GTK continuation owner holds the version 1 snapshot and uses a playable view. An explicit queue edit can supersede it. A surviving selected occurrence still updates its position and paused state. The persistence fixture covers a missing current occurrence, quit and online restore. Local decision `8a407d4`. |
