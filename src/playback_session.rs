@@ -8,7 +8,7 @@
 use crate::{
     cache::AccountScope,
     music::Track,
-    playback_intent::restored_start,
+    playback_intent::{self, RestoreOutcome},
     queue::{MusicQueue, PlaybackOrigin, QueueSnapshot},
 };
 use ring::{
@@ -46,14 +46,6 @@ pub(crate) struct PlaybackSnapshot {
     position_ms: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     resume_playing: bool,
-}
-
-pub(crate) struct RestoreOutcome {
-    pub queue: MusicQueue,
-    pub position: Duration,
-    pub omitted: usize,
-    pub current_changed: bool,
-    pub resume_playing: bool,
 }
 
 impl PlaybackSnapshot {
@@ -102,20 +94,13 @@ impl PlaybackSnapshot {
     }
     pub(crate) fn restore(&self, normalized: &[Track]) -> Result<RestoreOutcome, SnapshotError> {
         self.validate()?;
-        let result = self
-            .queue
-            .restore(normalized)
-            .map_err(|_| SnapshotError::InvalidSnapshot)?;
-        let original = result.queue.current().filter(|_| !result.current_changed);
-        let (position, resume_playing) =
-            restored_start(original, self.position(), self.resume_playing);
-        Ok(RestoreOutcome {
-            queue: result.queue,
-            position,
-            omitted: result.omitted,
-            current_changed: result.current_changed,
-            resume_playing,
-        })
+        playback_intent::restore(
+            &self.queue,
+            normalized,
+            self.position(),
+            self.resume_playing,
+        )
+        .map_err(|_| SnapshotError::InvalidSnapshot)
     }
     fn validate(&self) -> Result<(), SnapshotError> {
         if self.position_ms > MAX_POSITION_MS {

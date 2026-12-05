@@ -198,10 +198,13 @@ impl QueueSnapshot {
         }
         let omitted = self.ids.len() - items.len();
         let current_changed = mapping[self.current].is_none();
-        let mut queue = MusicQueue::new();
+        let mut queue = MusicQueue {
+            context: None,
+            occurrences: Vec::new(),
+            order: OrderPolicy::with_seed(self.order.random),
+        };
         queue.order.shuffle = self.order.shuffle;
         queue.order.repeat = self.order.repeat;
-        queue.order.random = self.order.random;
         if items.is_empty() {
             return Ok(QueueRestore {
                 queue,

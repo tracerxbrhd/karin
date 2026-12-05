@@ -16,7 +16,7 @@ use crate::{
         PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackSource,
         PlaybackState,
     },
-    playback_intent::{Action as PlaybackAction, PlaybackPlan},
+    playback_intent::{self, Action as PlaybackAction, PlanError, PlaybackPlan, ResumePosition},
     queue::{OccurrenceId, PlaybackContext},
     stream::{DeliveryCancellation, DeliveryCategory, DeliveryReport, StreamResolver},
 };
@@ -312,17 +312,9 @@ impl Controller {
             if model.closed || !model.account_valid {
                 return;
             }
-            let before = model.queue.current_index();
-            if model
-                .queue
-                .items()
-                .get(index)
-                .is_none_or(|track| !track.available)
-            {
+            let Some(changed) = playback_intent::select_queue_row(&mut model.queue, index) else {
                 return;
-            }
-            let changed = before != Some(index);
-            model.queue.select(index);
+            };
             changed
         };
         if changed_selection {
@@ -359,30 +351,15 @@ impl Controller {
             if model.closed || !model.account_valid {
                 return;
             }
-            let before = model.queue.current_index();
             // Prefer the already queued occurrence; never clear the user's queue.
-            let index = model
-                .queue
-                .items()
-                .iter()
-                .position(|item| item.id == track.id);
-            let index = match index {
-                Some(index) => index,
-                None => {
-                    let index = model.queue.items().len();
-                    if model.queue.append(track).is_err() {
-                        drop(model);
-                        self.widgets.status.set_title(tr!(
-                            "Очередь заполнена. Удалите ненужные треки.",
-                            "The queue is full. Remove tracks to make room."
-                        ));
-                        return;
-                    }
-                    index
-                }
+            let Ok(changed) = playback_intent::select_track(&mut model.queue, track) else {
+                drop(model);
+                self.widgets.status.set_title(tr!(
+                    "Очередь заполнена. Удалите ненужные треки.",
+                    "The queue is full. Remove tracks to make room."
+                ));
+                return;
             };
-            let changed = before != Some(index);
-            model.queue.select(index);
             changed
         };
         if changed_selection {
@@ -465,14 +442,12 @@ impl Controller {
             || snapshot
                 .as_ref()
                 .is_some_and(|s| s.state == PlaybackState::Error);
-        let position = snapshot
-            .and_then(|snapshot| snapshot.position)
-            .or_else(|| self.continuation_position());
-        if failed {
-            self.retry_current_music(true, position);
-        } else {
-            self.request_music(true, position);
-        }
+        let action = PlaybackAction::play_selected(
+            failed,
+            snapshot.and_then(|snapshot| snapshot.position),
+            self.continuation_position(),
+        );
+        self.request_music_with_intent(action);
     }
 
     pub(super) fn pause_music(&self) {
@@ -514,17 +489,16 @@ impl Controller {
     }
 
     fn apply_music_resume_position(&self, position: Option<Duration>, snapshot: &PlaybackSnapshot) {
-        if let Some(position) = position.filter(|value| !value.is_zero())
-            && snapshot.seekable
-            && snapshot.duration.is_none_or(|duration| position < duration)
-        {
-            self.seek_music(position);
-        } else if position.is_some_and(|value| !value.is_zero()) {
-            self.persistence.borrow_mut().playback.message = Some(tr!(
-                "Этот источник не поддерживает сохранённую позицию. Воспроизведение начнётся сначала.",
-                "The source does not support the saved position. Playback will start from the beginning."
-            ));
-            self.render_persistence();
+        match ResumePosition::for_source(position, snapshot.seekable, snapshot.duration) {
+            ResumePosition::Beginning => {}
+            ResumePosition::Seek(position) => self.seek_music(position),
+            ResumePosition::Unsupported => {
+                self.persistence.borrow_mut().playback.message = Some(tr!(
+                    "Этот источник не поддерживает сохранённую позицию. Воспроизведение начнётся сначала.",
+                    "The source does not support the saved position. Playback will start from the beginning."
+                ));
+                self.render_persistence();
+            }
         }
     }
 
@@ -567,19 +541,14 @@ impl Controller {
     }
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
-        self.request_music_with_intent(PlaybackAction::PlayNew, autoplay, position);
+        self.request_music_with_intent(PlaybackAction::PlayNew { autoplay, position });
     }
 
     pub(super) fn retry_current_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
-        self.request_music_with_intent(PlaybackAction::RetryCurrent, autoplay, position);
+        self.request_music_with_intent(PlaybackAction::RetryCurrent { autoplay, position });
     }
 
-    fn request_music_with_intent(
-        self: &Rc<Self>,
-        action: PlaybackAction,
-        autoplay: bool,
-        position: Option<Duration>,
-    ) {
+    pub(super) fn request_music_with_intent(self: &Rc<Self>, action: PlaybackAction) {
         self.retain_expired_local_account();
         if !self.wave_current_allowed() {
             self.widgets.status.set_title(
@@ -588,7 +557,7 @@ impl Controller {
             return;
         }
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
-        let (session, track, occurrence) = {
+        let (session, track, occurrence, playback) = {
             let model = self.model.borrow();
             if model.closed || !model.account_valid {
                 return;
@@ -598,33 +567,33 @@ impl Controller {
                 self.show_error(MusicError::Unauthenticated);
                 return;
             }
-            let (Some(track), Some(occurrence)) =
-                (model.queue.current(), model.queue.current_occurrence_id())
-            else {
-                return;
-            };
-            if !track.available {
-                drop(model);
-                self.widgets.status.set_title(tr!(
-                    "Сервис пометил трек как недоступный.",
-                    "The service marked this track unavailable."
-                ));
-                return;
-            }
-            (model.generation, track.id.clone(), occurrence.clone())
-        };
-        let playback = {
             let player = self.player.borrow();
-            action.plan(
-                &occurrence,
+            let selected = action.plan(
+                &model.queue,
                 player
                     .source_occurrence
                     .as_ref()
                     .map(|source| (source, player.source_quality)),
                 self.persistence.borrow().values.audio_quality,
-                autoplay,
-                position,
-            )
+            );
+            match selected {
+                Ok(selected) => (
+                    model.generation,
+                    selected.track_id.to_owned(),
+                    selected.occurrence.clone(),
+                    selected.plan,
+                ),
+                Err(PlanError::NoCurrentSelection) => return,
+                Err(PlanError::Unavailable) => {
+                    drop(player);
+                    drop(model);
+                    self.widgets.status.set_title(tr!(
+                        "Сервис пометил трек как недоступный.",
+                        "The service marked this track unavailable."
+                    ));
+                    return;
+                }
+            }
         };
         self.allow_playback_continuation();
         self.stop_music_engine();
@@ -838,16 +807,25 @@ impl Controller {
         {
             return false;
         }
-        let Some(track) = model.queue.current().filter(|track| track.available) else {
-            return false;
-        };
-        let Some(occurrence) = model.queue.current_occurrence_id().cloned() else {
-            return false;
-        };
         let mut player = self.player.borrow_mut();
+        let captured = player
+            .source_occurrence
+            .as_ref()
+            .map(|source| (source, player.source_quality));
+        let action = PlaybackAction::RetryCurrent {
+            autoplay: player.play_intent,
+            position,
+        };
+        let Ok(selected) = action.plan(
+            &model.queue,
+            captured,
+            self.persistence.borrow().values.audio_quality,
+        ) else {
+            return false;
+        };
         if player.cache_retry_used
             || player.resolving
-            || player.source_occurrence.as_ref() != Some(&occurrence)
+            || captured.map(|(source, _)| source) != Some(selected.occurrence)
         {
             return false;
         }
@@ -861,18 +839,13 @@ impl Controller {
             old.shutdown();
             player.retired.push(old);
         }
-        let autoplay = player.play_intent;
         player.preparing = None;
         player.pending = Some(Intent {
             serial: player.serial,
             session: model.generation,
-            track: track.id.clone(),
-            occurrence,
-            playback: PlaybackPlan {
-                quality: player.source_quality,
-                autoplay,
-                position,
-            },
+            track: selected.track_id.to_owned(),
+            occurrence: selected.occurrence.clone(),
+            playback: selected.plan,
             force_online: true,
         });
         player.requested = true;
@@ -1115,13 +1088,17 @@ impl Controller {
         let model = self.model.borrow();
         let player = self.player.borrow();
         let occurrence = model.queue.current_occurrence_id()?;
-        if player.source_occurrence.as_ref() == Some(occurrence) {
-            player.requested_position
-        } else if player.restored_occurrence.as_ref() == Some(occurrence) {
-            player.restored_position
-        } else {
-            None
-        }
+        playback_intent::continuation_position(
+            occurrence,
+            player
+                .source_occurrence
+                .as_ref()
+                .map(|source| (source, player.requested_position)),
+            player
+                .restored_occurrence
+                .as_ref()
+                .map(|restored| (restored, player.restored_position)),
+        )
     }
 
     pub(super) fn present_restored_playback(&self, position: Duration) {

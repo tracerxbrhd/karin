@@ -327,6 +327,7 @@ impl Controller {
                                 | crate::queue::PlaybackOrigin::Album { .. }
                                 | crate::queue::PlaybackOrigin::Artist { .. });
                             let position = restored.position;
+                            let autoplay = restored.autoplay_action();
                             let omitted = restored.omitted;
                             p.playback.offline_projection = (offline && omitted != 0).then(|| OfflineProjection {
                                 durable: snapshot.clone(),
@@ -365,8 +366,8 @@ impl Controller {
                             this.follow_current_occurrence();
                             this.render_queue();
                             this.render_music_player();
-                            if resume_playing {
-                                this.play_music();
+                            if let Some(action) = autoplay {
+                                this.request_music_with_intent(action);
                             }
                         } else {
                             p.playback.last = None;
