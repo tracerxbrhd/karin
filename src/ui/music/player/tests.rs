@@ -961,6 +961,81 @@ fn native_click(window: &adw::ApplicationWindow, widget: &impl IsA<gtk::Widget>)
 
 #[test]
 #[ignore = "requires an isolated GTK display and GStreamer HTTP/MP3 plugins; run under Xvfb"]
+fn native_retry_keeps_quality_and_duplicate_selection_and_repeat_capture_it_again() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let fixture = Fixture::new();
+    {
+        let mut counts = fixture.counts.lock().unwrap();
+        counts.quality_offers = true;
+        counts.reject_delivery_track = Some(42);
+    }
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    let context = PlaybackContext::new(
+        ContextKind::Queue,
+        None,
+        vec![track("42"), track("42")],
+        0,
+        false,
+    )
+    .unwrap();
+    this.play_music_context(context);
+    let first = this
+        .model
+        .borrow()
+        .queue
+        .current_occurrence_id()
+        .unwrap()
+        .clone();
+    pump_until(|| matches!(this.player.borrow().failure, Some(Failure::Delivery(_))));
+    assert_eq!(this.player.borrow().source_quality, AudioQuality::High);
+
+    let mut preferences = this.persistence.borrow().values.clone();
+    preferences.audio_quality = AudioQuality::Economy;
+    this.preferences_changed(preferences.clone());
+    fixture.counts.lock().unwrap().reject_delivery_track = None;
+    this.widgets.play.emit_clicked();
+    wait_playing(this, 0);
+    assert!(this.music_matches_occurrence(Some(&first)));
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+
+    this.play_music_queue(1);
+    wait_playing(this, 1);
+    let second = this
+        .model
+        .borrow()
+        .queue
+        .current_occurrence_id()
+        .unwrap()
+        .clone();
+    assert_ne!(first, second);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 128))
+    );
+
+    preferences.audio_quality = AudioQuality::High;
+    this.preferences_changed(preferences);
+    this.set_music_repeat(crate::queue::RepeatMode::One);
+    let past = this.music_serial();
+    this.skip_music(true, true);
+    wait_playing(this, 1);
+    assert_ne!(this.music_serial(), past);
+    assert!(this.music_matches_occurrence(Some(&second)));
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+    this.close();
+    ui.window.close();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display and GStreamer HTTP/MP3 plugins; run under Xvfb"]
 fn native_music_playback_resolver_queue_controls_and_logout() {
     gtk::init().unwrap();
     adw::init().unwrap();

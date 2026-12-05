@@ -236,7 +236,7 @@ impl Controller {
         if restoring {
             self.start_playback_restore(account.scope);
         } else if let Some((autoplay, position)) = interrupted {
-            self.request_music(autoplay, position);
+            self.retry_current_music(autoplay, position);
         }
         true
     }

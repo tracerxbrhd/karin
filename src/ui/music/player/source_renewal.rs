@@ -174,7 +174,7 @@ impl Controller {
                 self.player.borrow_mut().play_intent = true;
                 self.music_command(PlaybackController::resume);
             } else {
-                self.request_music(
+                self.retry_current_music(
                     true,
                     snapshot.position.or_else(|| self.continuation_position()),
                 );
@@ -239,7 +239,7 @@ impl Controller {
                 )
             });
             if let Some((autoplay, position)) = continuation {
-                self.request_music(autoplay, position);
+                self.retry_current_music(autoplay, position);
             }
             return;
         }

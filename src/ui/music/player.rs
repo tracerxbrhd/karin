@@ -93,6 +93,12 @@ struct Intent {
 }
 
 #[derive(Clone, Copy)]
+enum RequestKind {
+    PlayNew,
+    RetryCurrent,
+}
+
+#[derive(Clone, Copy)]
 enum Failure {
     Offline,
     Delivery(DeliveryReport),
@@ -399,12 +405,7 @@ impl Controller {
             {
                 self.resume_current_source()
             }
-            _ => self.request_music(
-                true,
-                snapshot
-                    .and_then(|snapshot| snapshot.position)
-                    .or_else(|| self.continuation_position()),
-            ),
+            _ => self.play_selected_music(snapshot),
         }
     }
 
@@ -442,12 +443,22 @@ impl Controller {
             {
                 self.resume_current_source()
             }
-            _ => self.request_music(
-                true,
-                snapshot
-                    .and_then(|snapshot| snapshot.position)
-                    .or_else(|| self.continuation_position()),
-            ),
+            _ => self.play_selected_music(snapshot),
+        }
+    }
+
+    fn play_selected_music(self: &Rc<Self>, snapshot: Option<PlaybackSnapshot>) {
+        let failed = self.player.borrow().failure.is_some()
+            || snapshot
+                .as_ref()
+                .is_some_and(|s| s.state == PlaybackState::Error);
+        let position = snapshot
+            .and_then(|snapshot| snapshot.position)
+            .or_else(|| self.continuation_position());
+        if failed {
+            self.retry_current_music(true, position);
+        } else {
+            self.request_music(true, position);
         }
     }
 
@@ -542,6 +553,19 @@ impl Controller {
     }
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
+        self.request_music_with_intent(RequestKind::PlayNew, autoplay, position);
+    }
+
+    pub(super) fn retry_current_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
+        self.request_music_with_intent(RequestKind::RetryCurrent, autoplay, position);
+    }
+
+    fn request_music_with_intent(
+        self: &Rc<Self>,
+        kind: RequestKind,
+        autoplay: bool,
+        position: Option<Duration>,
+    ) {
         self.retain_expired_local_account();
         if !self.wave_current_allowed() {
             self.widgets.status.set_title(
@@ -576,7 +600,13 @@ impl Controller {
                 model.queue.current_occurrence_id().cloned(),
             )
         };
-        let quality = self.persistence.borrow().values.audio_quality;
+        let quality = if matches!(kind, RequestKind::RetryCurrent)
+            && self.music_matches_occurrence(occurrence.as_ref())
+        {
+            self.player.borrow().source_quality
+        } else {
+            self.persistence.borrow().values.audio_quality
+        };
         self.allow_playback_continuation();
         self.stop_music_engine();
         self.widgets.status.set_title("Получаем источник аудио…");
@@ -759,7 +789,7 @@ impl Controller {
                     }
                     Err(Failure::Delivery(report)) if this.delivery_lost_connectivity(report) => {
                         let autoplay = intent.autoplay || this.player.borrow().play_intent;
-                        this.request_music(autoplay, intent.position);
+                        this.retry_current_music(autoplay, intent.position);
                         return;
                     }
                     Err(failure) => this.music_failure(failure),
@@ -1301,7 +1331,7 @@ impl Controller {
                                 .or(player.requested_position),
                         )
                     };
-                    self.request_music(autoplay, position);
+                    self.retry_current_music(autoplay, position);
                     return;
                 }
             }
