@@ -229,8 +229,12 @@ and the native remote pipeline hold this fence through their requests.
 A validated account can start network playback during a pending protected
 sign-in save or retry. The current account retains the network refusal
 fence. The credential barrier continues to block cache reads and fills
-and to withhold cold restore until the protected save is confirmed. A newly verified publication can be used in the
-current process while a remote pipeline is active. The response latch stops
+and to withhold cold restore until the protected save is confirmed. If the
+save changes the shared budget generation before GStreamer takes the source,
+the refusal guard can use the current budget generation. The original owner,
+account, audio-cache generation and lifetime still govern that handoff.
+A newly verified publication can be used in the current process while a
+remote pipeline is active. The response latch stops
 new opens at confirmed denial or a native response prohibiting reuse.
 A durable header attribute, or withdrawal
 of the canonical policy sidecar on a filesystem without attributes, preserves
@@ -557,6 +561,6 @@ remain available in the 0.8.3 source tree.
 | --- | --- |
 | Token lifetime and durable account data | The earlier flow could treat a local clock expiry like confirmed refusal of the current session. Keep separate outcomes at the service boundary and check the account and generation before the GTK owner schedules cleanup. Revisit after a provider-supported refresh or revocation mechanism is available. The loopback catalog and native persistence fixtures exercise expiry, refusal and retired replies. Local decision `e049f63`. |
 | Playback intent and desktop state | Ordinary Play, Retry and Restore now share data-only selection and continuation rules. This preserves one queue and engine, exact occurrence identity through source changes and the version 1 snapshot format. Headless playback-intent tests and native Retry and MPRIS fixtures exercise the rule and effect boundaries. Local decisions `ef52dc3`, `c09800b`, `11050d0`, `31fa3eb`. |
-| Playback during protected sign-in save | The protected save barrier previously blocked manual network Play. Preserve the refusal fence for the current validated account and keep cache admission and cold restore behind the credential barrier. The native process-restart fixture holds the save while starting and seeking a stream. Local decision `0562093`. |
+| Playback during protected sign-in save | The protected save barrier previously blocked manual network Play. Preserve the refusal fence for the current validated account and keep cache admission and cold restore behind the credential barrier. The native process-restart fixture holds the save while starting and seeking a stream. The resolver-to-engine regression covers completion before preparation and source retirement on logout. Local decisions `0562093` and `dfa7505`. |
 | Saved account label | Karin 1.0.0 saved its placeholder as display text. Rendering either known placeholder in the current locale keeps the saved-profile format intact. The compatibility test checks that reading and presenting a record leaves its bytes intact. Local decision `9a33500`. |
 | Offline continuation | A filtered offline restore used to replace the durable queue on quit. The GTK continuation owner holds the version 1 snapshot and uses a playable view. An explicit queue edit can supersede it. A surviving selected occurrence still updates its position and paused state. The persistence fixture covers a missing current occurrence, quit and online restore. Local decision `8a407d4`. |
