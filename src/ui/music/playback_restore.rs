@@ -20,10 +20,9 @@ struct OfflineProjection {
     original_occurrence: Option<crate::queue::OccurrenceId>,
 }
 
-enum ContinuationWrite {
-    KeepSaved,
-    Replace(Option<PlaybackSnapshot>),
-}
+// An absent write keeps storage untouched. A write without a snapshot
+// removes the continuation.
+struct ContinuationWrite(Option<PlaybackSnapshot>);
 
 pub(super) struct State {
     store: Option<PlaybackSessionStore>,
@@ -550,7 +549,7 @@ impl Controller {
         }
     }
 
-    fn snapshot_for_save(&self) -> Result<ContinuationWrite, ()> {
+    fn snapshot_for_save(&self) -> Result<Option<ContinuationWrite>, ()> {
         let model = self.model.borrow();
         let snapshot = self.music_snapshot();
         let actual = snapshot.as_ref().and_then(|snapshot| snapshot.position);
@@ -576,13 +575,13 @@ impl Controller {
                 return projection
                     .durable
                     .with_position(position)
-                    .map(|saved| ContinuationWrite::Replace(Some(saved.with_playing_state(false))))
+                    .map(|saved| Some(ContinuationWrite(Some(saved.with_playing_state(false)))))
                     .map_err(|_| ());
             }
-            return Ok(ContinuationWrite::KeepSaved);
+            return Ok(None);
         }
         PlaybackSnapshot::capture(&model.queue, position)
-            .map(ContinuationWrite::Replace)
+            .map(|snapshot| Some(ContinuationWrite(snapshot)))
             .map_err(|_| ())
     }
 
@@ -592,8 +591,8 @@ impl Controller {
         }
         let offline_startup = self.offline_startup_pending();
         let snapshot = match self.snapshot_for_save() {
-            Ok(ContinuationWrite::Replace(snapshot)) => snapshot,
-            Ok(ContinuationWrite::KeepSaved) => return,
+            Ok(Some(ContinuationWrite(snapshot))) => snapshot,
+            Ok(None) => return,
             Err(()) => {
                 self.persistence.borrow_mut().playback.message =
                     Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
@@ -684,7 +683,7 @@ impl Controller {
             let Some(scope) = p.scope.clone() else {
                 return;
             };
-            let Ok(ContinuationWrite::Replace(snapshot)) = continuation else {
+            let Ok(Some(ContinuationWrite(snapshot))) = continuation else {
                 return;
             };
             let snapshot = snapshot.map(|snapshot| snapshot.with_playing_state(playing));

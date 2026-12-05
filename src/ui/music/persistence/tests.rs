@@ -220,8 +220,7 @@ impl Api {
                                     &media,
                                     &fail_account,
                                     &allow_queue_restore,
-                                    &liked_requests,
-                                    &liked_reply,
+                                    (&liked_requests, &liked_reply),
                                     &media_requests,
                                 );
                             }));
@@ -263,8 +262,7 @@ fn serve(
     media: &[u8],
     fail_account: &AtomicBool,
     allow_queue_restore: &AtomicBool,
-    liked_requests: &AtomicUsize,
-    liked_reply: &Mutex<Option<LikedReply>>,
+    liked: (&AtomicUsize, &Mutex<Option<LikedReply>>),
     media_requests: &AtomicUsize,
 ) {
     stream
@@ -331,6 +329,7 @@ fn serve(
     }
     let mut status = 200;
     if url.path() == "/users/1234/likes/tracks" {
+        let (liked_requests, liked_reply) = liked;
         liked_requests.fetch_add(1, Ordering::AcqRel);
         let held = liked_reply.lock().unwrap().take();
         if let Some(held) = held {
