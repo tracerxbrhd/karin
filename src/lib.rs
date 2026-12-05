@@ -24,6 +24,7 @@ pub mod music;
 pub mod oauth;
 pub mod platform;
 pub mod playback;
+mod playback_intent;
 pub(crate) mod playback_session;
 pub mod queue;
 pub mod session;

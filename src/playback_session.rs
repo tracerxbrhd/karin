@@ -8,6 +8,7 @@
 use crate::{
     cache::AccountScope,
     music::Track,
+    playback_intent::restored_start,
     queue::{MusicQueue, PlaybackOrigin, QueueSnapshot},
 };
 use ring::{
@@ -94,16 +95,9 @@ impl PlaybackSnapshot {
             .queue
             .restore(normalized)
             .map_err(|_| SnapshotError::InvalidSnapshot)?;
-        let mut position = if result.current_changed {
-            Duration::ZERO
-        } else {
-            self.position()
-        };
-        if let Some(duration) = result.queue.current().and_then(|track| track.duration_ms) {
-            position = position.min(Duration::from_millis(duration.saturating_sub(250)));
-        }
-        let resume_playing =
-            self.resume_playing && !result.current_changed && result.queue.current().is_some();
+        let original = result.queue.current().filter(|_| !result.current_changed);
+        let (position, resume_playing) =
+            restored_start(original, self.position(), self.resume_playing);
         Ok(RestoreOutcome {
             queue: result.queue,
             position,

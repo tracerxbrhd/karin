@@ -15,6 +15,7 @@ use crate::{
         PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackSource,
         PlaybackState,
     },
+    playback_intent::{Action as PlaybackAction, PlaybackPlan},
     queue::{OccurrenceId, PlaybackContext},
     stream::{DeliveryCancellation, DeliveryCategory, DeliveryReport, StreamResolver},
 };
@@ -88,15 +89,8 @@ struct Intent {
     session: u64,
     track: String,
     occurrence: OccurrenceId,
-    autoplay: bool,
-    position: Option<Duration>,
+    playback: PlaybackPlan,
     force_online: bool,
-}
-
-#[derive(Clone, Copy)]
-enum RequestKind {
-    PlayNew,
-    RetryCurrent,
 }
 
 #[derive(Clone, Copy)]
@@ -418,7 +412,7 @@ impl Controller {
             let mut player = self.player.borrow_mut();
             player.play_intent = true;
             if let Some(intent) = &mut player.pending {
-                intent.autoplay = true;
+                intent.playback.autoplay = true;
             }
             if let Some((autoplay, _)) = &mut player.preparing {
                 *autoplay = true;
@@ -554,16 +548,16 @@ impl Controller {
     }
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
-        self.request_music_with_intent(RequestKind::PlayNew, autoplay, position);
+        self.request_music_with_intent(PlaybackAction::PlayNew, autoplay, position);
     }
 
     pub(super) fn retry_current_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
-        self.request_music_with_intent(RequestKind::RetryCurrent, autoplay, position);
+        self.request_music_with_intent(PlaybackAction::RetryCurrent, autoplay, position);
     }
 
     fn request_music_with_intent(
         self: &Rc<Self>,
-        kind: RequestKind,
+        action: PlaybackAction,
         autoplay: bool,
         position: Option<Duration>,
     ) {
@@ -599,12 +593,18 @@ impl Controller {
             }
             (model.generation, track.id.clone(), occurrence.clone())
         };
-        let quality = if matches!(kind, RequestKind::RetryCurrent)
-            && self.music_matches_occurrence(Some(&occurrence))
-        {
-            self.player.borrow().source_quality
-        } else {
-            self.persistence.borrow().values.audio_quality
+        let playback = {
+            let player = self.player.borrow();
+            action.plan(
+                &occurrence,
+                player
+                    .source_occurrence
+                    .as_ref()
+                    .map(|source| (source, player.source_quality)),
+                self.persistence.borrow().values.audio_quality,
+                autoplay,
+                position,
+            )
         };
         self.allow_playback_continuation();
         self.stop_music_engine();
@@ -615,16 +615,15 @@ impl Controller {
             player.serial = player.serial.wrapping_add(1);
             player.track = Some(track.clone());
             player.source_occurrence = Some(occurrence.clone());
-            player.source_quality = quality;
-            player.play_intent = autoplay;
-            player.requested_position = position;
+            player.source_quality = playback.quality;
+            player.play_intent = playback.autoplay;
+            player.requested_position = playback.position;
             player.pending = Some(Intent {
                 serial: player.serial,
                 session,
                 track,
                 occurrence,
-                autoplay,
-                position,
+                playback,
                 force_online: false,
             });
             player.requested = true;
@@ -636,7 +635,7 @@ impl Controller {
     }
 
     fn begin_music_resolution(self: &Rc<Self>) {
-        let (intent, cancellation, retired, quality) = {
+        let (intent, cancellation, retired) = {
             let mut player = self.player.borrow_mut();
             if player.resolving {
                 return;
@@ -647,12 +646,7 @@ impl Controller {
             let cancellation = DeliveryCancellation::new();
             player.cancellation = Some(cancellation.clone());
             player.resolving = true;
-            (
-                intent,
-                cancellation,
-                player.retired.clone(),
-                player.source_quality,
-            )
+            (intent, cancellation, player.retired.clone())
         };
         let (Some(app), Some(token)) = (self.app.upgrade(), self.model.borrow().token.clone())
         else {
@@ -675,6 +669,7 @@ impl Controller {
         let hold = app.hold();
         let weak = Rc::downgrade(self);
         let track = intent.track.clone();
+        let playback = intent.playback;
         glib::spawn_future_local(async move {
             let _hold_until_work_finishes = hold;
             let result = gio::spawn_blocking(move || {
@@ -704,7 +699,7 @@ impl Controller {
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
                 crate::audio_cache::bridge::resolve_with_policy(
-                    resolver.with_audio_quality(quality),
+                    resolver.with_audio_quality(playback.quality),
                     &service,
                     &token,
                     &track,
@@ -744,7 +739,7 @@ impl Controller {
                     Ok(selection) => {
                         let source = selection.source.admit_cache_or_online();
                         if source.cache_needs_online_resolution()
-                            && this.retry_cached_music_online(intent.position)
+                            && this.retry_cached_music_online(playback.position)
                         {
                             crate::audio_cache::diagnostic::report(
                                 crate::audio_cache::diagnostic::Event::Stale,
@@ -766,8 +761,8 @@ impl Controller {
                                 let mut player = this.player.borrow_mut();
                                 player.controller = Some(controller);
                                 player.source_requested_offline = offline;
-                                let autoplay = intent.autoplay || player.play_intent;
-                                player.preparing = Some((autoplay, intent.position));
+                                let autoplay = playback.autoplay || player.play_intent;
+                                player.preparing = Some((autoplay, playback.position));
                                 player.failure = None;
                                 player.ended_handled = false;
                                 drop(player);
@@ -785,8 +780,8 @@ impl Controller {
                         }
                     }
                     Err(Failure::Delivery(report)) if this.delivery_lost_connectivity(report) => {
-                        let autoplay = intent.autoplay || this.player.borrow().play_intent;
-                        this.retry_current_music(autoplay, intent.position);
+                        let autoplay = playback.autoplay || this.player.borrow().play_intent;
+                        this.retry_current_music(autoplay, playback.position);
                         return;
                     }
                     Err(failure) => this.music_failure(failure),
@@ -849,8 +844,11 @@ impl Controller {
             session: model.generation,
             track: track.id.clone(),
             occurrence,
-            autoplay,
-            position,
+            playback: PlaybackPlan {
+                quality: player.source_quality,
+                autoplay,
+                position,
+            },
             force_online: true,
         });
         player.requested = true;
@@ -895,7 +893,10 @@ impl Controller {
         let interrupted = self.interrupted_source_renewal().or_else(|| {
             let player = self.player.borrow();
             if let Some(intent) = &player.pending {
-                Some((player.play_intent || intent.autoplay, intent.position))
+                Some((
+                    player.play_intent || intent.playback.autoplay,
+                    intent.playback.position,
+                ))
             } else if let Some(preparation) = player.preparing {
                 Some(preparation)
             } else if player.resolving && player.requested {
