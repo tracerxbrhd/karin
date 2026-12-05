@@ -305,10 +305,12 @@ pub(crate) fn resolve_with_policy(
                     reason,
                     Reason::NoStore | Reason::ContentRestricted | Reason::AccessDenied
                 );
-                if matches!(reason, Reason::ContentRestricted | Reason::AccessDenied)
-                    && let Some(network) = &network
-                {
-                    network.deny();
+                if let Some(network) = &network {
+                    match reason {
+                        Reason::NoStore => network.prohibit_reuse(),
+                        Reason::ContentRestricted | Reason::AccessDenied => network.deny(),
+                        _ => {}
+                    }
                 }
                 let corrupt = reason == Reason::Integrity;
                 preserve_record = !corrupt;
@@ -612,10 +614,12 @@ impl Fill {
                 })
                 .or(earlier_refusal)
         {
-            if reason != Reason::NoStore
-                && let Some(network) = network.as_ref()
-            {
-                network.deny();
+            if let Some(network) = network.as_ref() {
+                if reason == Reason::NoStore {
+                    network.prohibit_reuse();
+                } else {
+                    network.deny();
+                }
             }
             self.retire_refused_record();
             rejection = Some(reason);

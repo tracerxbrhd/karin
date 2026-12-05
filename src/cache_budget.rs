@@ -63,6 +63,14 @@ pub struct Reservation {
     id: u64,
     generation: u64,
     upper: u64,
+    kind: ReservationKind,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReservationKind {
+    New,
+    ReplaceAudio,
+    UpdateSidecar,
+    RestoreSidecar,
 }
 struct Record {
     path: PathBuf,
@@ -136,7 +144,7 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(category, path, upper, false, false)
+        self.reserve_locked(category, path, upper, ReservationKind::New)
     }
     /// Reserve a whole audio response while protecting a completed target
     /// throughout the download. Replacement staging counts in full alongside
@@ -146,7 +154,7 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(Category::Audio, path, upper, true, false)
+        self.reserve_locked(Category::Audio, path, upper, ReservationKind::ReplaceAudio)
     }
     /// Opportunistic replacement of an existing audio HTTP sidecar. Reserve
     /// only its bounded temporary bytes, while retaining the completed record
@@ -167,19 +175,45 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.try_lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(category, path, upper, true, true)
+        self.reserve_locked(category, path, upper, ReservationKind::UpdateSidecar)
     }
+
+    /// Return the policy bytes temporarily withdrawn from an existing audio
+    /// record. This can settle a clean network fence during Disable. It cannot
+    /// create a media record or evict another download to restore the sidecar.
+    pub(crate) fn reserve_sidecar_restore(
+        self: &Arc<Self>,
+        path: &Path,
+        upper: u64,
+    ) -> Result<Option<Reservation>> {
+        if upper == 0 || upper > 8192 || !self.record_path(Category::Audio, path) {
+            return Err(BudgetError::InvalidInput);
+        }
+        let _io = match self.io.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(BudgetError::Unavailable),
+        };
+        self.reserve_locked(
+            Category::Audio,
+            path,
+            upper,
+            ReservationKind::RestoreSidecar,
+        )
+        .map(Some)
+    }
+
     fn reserve_locked(
         self: &Arc<Self>,
         category: Category,
         path: &Path,
         upper: u64,
-        protect_existing: bool,
-        require_existing: bool,
+        kind: ReservationKind,
     ) -> Result<Reservation> {
-        let (generation, limit, pending) = {
+        let restoring = kind == ReservationKind::RestoreSidecar;
+        let (generation, limit, mut pending) = {
             let s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-            if !s.enabled {
+            if !s.enabled && !restoring {
                 return Err(BudgetError::Disabled);
             }
             (
@@ -197,62 +231,71 @@ impl CacheBudget {
             .ok_or(BudgetError::Limit)?;
         self.disk_room(reserved)?;
         let mut scan = self.scan()?;
-        if require_existing
-            && !scan
-                .records
-                .iter()
-                .any(|record| record.path == path && record.category == category)
+        if matches!(
+            kind,
+            ReservationKind::UpdateSidecar | ReservationKind::RestoreSidecar
+        ) && !scan
+            .records
+            .iter()
+            .any(|record| record.path == path && record.category == category)
         {
             return Err(BudgetError::Unavailable);
         }
-        // Large in-flight audio must leave admission room for small metadata.
-        // This is a protected floor inside the ONE quota, never a second quota.
-        let floor = if category == Category::Audio
-            || pending.iter().any(|p| p.category == Category::Audio)
-        {
-            limit.map_or(0, |n| (n / 8).min(8 * MIB))
+        if restoring {
+            if let Some(limit) = limit
+                && total(&scan)?.saturating_add(reserved) > limit
+            {
+                return Err(BudgetError::Limit);
+            }
         } else {
-            0
-        };
-        let small = scan
-            .records
-            .iter()
-            .filter(|r| r.category == Category::Metadata)
-            .map(|r| r.bytes)
-            .sum::<u64>()
-            .saturating_add(
-                pending
-                    .iter()
-                    .filter(|p| p.category == Category::Metadata)
-                    .map(|p| p.bytes)
-                    .sum::<u64>(),
-            )
-            .saturating_add(if category == Category::Metadata {
-                upper
+            // Large in-flight audio must leave admission room for small metadata.
+            // This is a protected floor inside the ONE quota, never a second quota.
+            let floor = if category == Category::Audio
+                || pending.iter().any(|p| p.category == Category::Audio)
+            {
+                limit.map_or(0, |n| (n / 8).min(8 * MIB))
             } else {
                 0
-            });
-        let held_floor = floor.saturating_sub(small);
-        let mut protected = pending;
-        if protect_existing {
-            // The new ticket is installed only after eviction succeeds. Its
-            // target must nevertheless already be protected during this scan.
-            // Zero bytes avoids counting the staged sidecar reservation twice.
-            protected.push(Pending {
-                path: path.to_owned(),
-                bytes: 0,
-                category,
-            });
+            };
+            let small = scan
+                .records
+                .iter()
+                .filter(|r| r.category == Category::Metadata)
+                .map(|r| r.bytes)
+                .sum::<u64>()
+                .saturating_add(
+                    pending
+                        .iter()
+                        .filter(|p| p.category == Category::Metadata)
+                        .map(|p| p.bytes)
+                        .sum::<u64>(),
+                )
+                .saturating_add(if category == Category::Metadata {
+                    upper
+                } else {
+                    0
+                });
+            let held_floor = floor.saturating_sub(small);
+            if kind != ReservationKind::New {
+                // The new ticket is installed only after eviction succeeds. Its
+                // target must nevertheless already be protected during this scan.
+                // Zero bytes avoids counting the staged sidecar reservation twice.
+                pending.push(Pending {
+                    path: path.to_owned(),
+                    bytes: 0,
+                    category,
+                });
+            }
+            self.evict(
+                &mut scan,
+                limit,
+                reserved.saturating_add(held_floor),
+                &pending,
+                Some(category),
+            )?;
         }
-        self.evict(
-            &mut scan,
-            limit,
-            reserved.saturating_add(held_floor),
-            &protected,
-            Some(category),
-        )?;
         let mut s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-        if !s.enabled || s.generation != generation {
+        if (!s.enabled && !restoring) || s.generation != generation {
             return Err(BudgetError::Cancelled);
         }
         s.serial = s.serial.checked_add(1).ok_or(BudgetError::Limit)?;
@@ -270,8 +313,10 @@ impl CacheBudget {
             id,
             generation,
             upper,
+            kind,
         })
     }
+
     /// Actual completed and recognized staging bytes; no invented Unlimited size.
     pub fn usage(&self) -> Result<crate::cache::CacheStats> {
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
@@ -607,20 +652,36 @@ impl Reservation {
     /// Check publication without releasing target protection. Atomic audio
     /// replacement retains this ticket through final fences and rollback.
     pub(crate) fn validate(&self, actual: u64) -> Result<()> {
-        if actual > self.upper || actual == 0 {
-            return Err(BudgetError::InvalidInput);
-        }
         let _io = self
             .budget
             .io
             .lock()
             .map_err(|_| BudgetError::Unavailable)?;
+        self.validate_locked(actual)
+    }
+
+    pub(crate) fn try_validate(&self, actual: u64) -> Result<bool> {
+        let _io = match self.budget.io.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(BudgetError::Unavailable),
+        };
+        self.validate_locked(actual).map(|()| true)
+    }
+
+    fn validate_locked(&self, actual: u64) -> Result<()> {
+        if actual > self.upper || actual == 0 {
+            return Err(BudgetError::InvalidInput);
+        }
         let s = self
             .budget
             .state
             .lock()
             .map_err(|_| BudgetError::Unavailable)?;
-        if !s.enabled || s.generation != self.generation || !s.pending.contains_key(&self.id) {
+        if (!s.enabled && self.kind != ReservationKind::RestoreSidecar)
+            || s.generation != self.generation
+            || !s.pending.contains_key(&self.id)
+        {
             return Err(BudgetError::Cancelled);
         }
         Ok(())

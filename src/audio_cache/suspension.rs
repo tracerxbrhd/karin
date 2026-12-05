@@ -6,13 +6,24 @@ use std::os::unix::fs::MetadataExt;
 
 pub(super) struct ActiveNetwork {
     serial: u64,
-    generation: u64,
-    budget_generation: u64,
+    lifetime: Arc<()>,
     users: usize,
     denied: Arc<AtomicBool>,
     retain_fence: bool,
-    published: bool,
+    publication: Option<(u64, u64)>,
     sidecar: Option<SavedSidecar>,
+}
+
+impl State {
+    pub(super) fn retire_network_lifetime(&mut self) {
+        self.network_lifetime = Arc::new(());
+        self.network_checks.retain(|_, active| active.users != 0);
+    }
+
+    fn can_settle_network(&self, active: &ActiveNetwork) -> bool {
+        Arc::ptr_eq(&active.lifetime, &self.network_lifetime)
+            && (!self.clearing || matches!(self.retirement, diagnostic::Cause::Shutdown))
+    }
 }
 
 pub(super) struct SavedSidecar {
@@ -47,7 +58,6 @@ impl NetworkFence {
 /// the last request. A crash leaves the on-disk refusal marker intact.
 pub(crate) struct NetworkGuard {
     cache: AudioCache,
-    lease: Lease,
     identity: ResourceIdentity,
     serial: u64,
     denied: Arc<AtomicBool>,
@@ -56,6 +66,15 @@ pub(crate) struct NetworkGuard {
 impl NetworkGuard {
     pub(crate) fn deny(&self) {
         self.denied.store(true, Ordering::Release);
+    }
+
+    pub(super) fn prohibit_reuse(&self) {
+        if let Ok(mut state) = self.cache.0.state.lock()
+            && let Some(active) = state.network_checks.get_mut(&self.identity.key())
+            && active.serial == self.serial
+        {
+            active.retain_fence = true;
+        }
     }
 
     pub(crate) fn denial_signal(&self) -> Arc<AtomicBool> {
@@ -173,14 +192,14 @@ impl AudioCache {
         }
         let identity = self.identity(lease, track)?;
         let key = identity.key();
-        let _io = self.network_io()?;
+        let io = self.network_io()?;
+        self.settle_idle_network_checks();
         let (serial, denied, first) = {
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
             self.lease_scope_current_locked(lease, &state)?;
+            let lifetime = state.network_lifetime.clone();
             if let Some(active) = state.network_checks.get_mut(&key) {
-                if (active.generation, active.budget_generation)
-                    != (lease.generation, lease.budget_generation)
-                {
+                if !Arc::ptr_eq(&active.lifetime, &lifetime) {
                     return Err(CacheError::Busy);
                 }
                 active.users = active.users.checked_add(1).ok_or(CacheError::Limit)?;
@@ -200,12 +219,11 @@ impl AudioCache {
                     key,
                     ActiveNetwork {
                         serial,
-                        generation: lease.generation,
-                        budget_generation: lease.budget_generation,
+                        lifetime,
                         users: 1,
                         denied: denied.clone(),
                         retain_fence: false,
-                        published: false,
+                        publication: None,
                         sidecar: None,
                     },
                 );
@@ -224,10 +242,6 @@ impl AudioCache {
                 suspend(&path, &marker(serial, self.0.admission_nonce))
             })();
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-            if let Err(error) = self.lease_scope_current_locked(lease, &state) {
-                state.network_checks.remove(&key);
-                return Err(error);
-            }
             match protected {
                 Ok(sidecar) => {
                     state
@@ -243,23 +257,29 @@ impl AudioCache {
             }
         }
 
-        Ok(Some(NetworkGuard {
+        let guard = NetworkGuard {
             cache: self.clone(),
-            lease: lease.clone(),
             identity,
             serial,
             denied,
-        }))
+        };
+        // Settings can change during the durable step. A stale request must
+        // stay off the network, but the worker still owns its clean fence.
+        let current = {
+            let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            self.lease_scope_current_locked(lease, &state)
+        };
+        drop(io);
+        current?;
+        Ok(Some(guard))
     }
 
     fn finish_network(&self, guard: &NetworkGuard) {
         let key = guard.identity.key();
-        let disk = self.network_io();
-        let active = {
+        {
             let Ok(mut state) = self.0.state.lock() else {
                 return;
             };
-            let current = self.lease_can_retire_network(&guard.lease, &state);
             let Some(active) = state.network_checks.get_mut(&key) else {
                 return;
             };
@@ -270,46 +290,103 @@ impl AudioCache {
             if active.users != 0 {
                 return;
             }
-            let active = state.network_checks.remove(&key).unwrap();
-            if !current {
+            let active = &state.network_checks[&key];
+            if !state.can_settle_network(active) {
+                state.network_checks.remove(&key);
                 return;
             }
             if active.denied.load(Ordering::Acquire) {
                 state.offline_readers.remove(&key);
                 self.0.authority.revoke_playback(&guard.identity);
+                state.network_checks.remove(&key);
                 return;
             }
             if active.retain_fence || state.offline_retiring.contains_key(&key) {
                 state.offline_readers.remove(&key);
+                state.network_checks.remove(&key);
                 return;
+            }
+        }
+
+        // Release both cache gates between retries. A clean idle check remains
+        // available to the next network or trim worker if the deadline expires.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let result = self.io().and_then(|_io| self.settle_network_check(key));
+            if !matches!(result, Err(CacheError::Busy | CacheError::Cancelled))
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Call with the audio cache I/O gate held.
+    pub(super) fn settle_idle_network_checks(&self) {
+        let keys = match self.0.state.lock() {
+            Ok(state) => state
+                .network_checks
+                .iter()
+                .filter_map(|(key, active)| (active.users == 0).then_some(*key))
+                .collect::<Vec<_>>(),
+            Err(_) => return,
+        };
+        for key in keys {
+            let _ = self.settle_network_check(key);
+        }
+    }
+
+    fn settle_network_check(&self, key: Key) -> Result<()> {
+        let active = {
+            let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            if state
+                .network_checks
+                .get(&key)
+                .is_none_or(|active| active.users != 0)
+            {
+                return Ok(());
+            }
+            let active = state.network_checks.remove(&key).unwrap();
+            if active.retain_fence
+                || !state.can_settle_network(&active)
+                || state.offline_retiring.contains_key(&key)
+            {
+                return Ok(());
             }
             active
         };
-
-        if let Ok(_io) = disk {
-            let _ = self.resume_record(&guard.lease, key, active);
+        let result = self.resume_record(key, &active);
+        if matches!(result, Err(CacheError::Busy | CacheError::Cancelled))
+            && let Ok(mut state) = self.0.state.lock()
+            && state.can_settle_network(&active)
+            && !state.offline_retiring.contains_key(&key)
+            && !active.denied.load(Ordering::Acquire)
+        {
+            state.network_checks.insert(key, active);
+            return result;
         }
+        Ok(())
     }
 
-    fn lease_can_retire_network(&self, lease: &Lease, state: &State) -> bool {
-        if self.lease_same_scope_locked(lease, state).is_err() {
-            return false;
-        }
-        if state.clearing {
-            matches!(state.retirement, diagnostic::Cause::Shutdown)
-                && lease.generation.checked_add(1) == Some(state.generation)
-        } else {
-            lease.generation == state.generation
-        }
-    }
-
-    fn resume_record(&self, lease: &Lease, key: Key, active: ActiveNetwork) -> Result<()> {
+    fn resume_record(&self, key: Key, active: &ActiveNetwork) -> Result<()> {
+        let current = || {
+            let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            if !state.can_settle_network(active)
+                || state.offline_retiring.contains_key(&key)
+                || active.denied.load(Ordering::Acquire)
+            {
+                return Err(CacheError::Cancelled);
+            }
+            Ok(())
+        };
+        current()?;
         let path = self.path(key);
         if record_absent(&path)? {
             return Ok(());
         }
         let header = open_private(&path.join("header"))?;
-        if let Some(sidecar) = active.sidecar {
+        if let Some(sidecar) = &active.sidecar {
             let metadata = header.metadata().map_err(|_| CacheError::Unavailable)?;
             if (metadata.dev(), metadata.ino()) == sidecar.inode
                 && record_absent(&path.join("http"))?
@@ -321,18 +398,27 @@ impl AudioCache {
                     .as_ref()
                     .map(|budget| {
                         budget
-                            .reserve_update(crate::cache_budget::Category::Audio, &path, size)
+                            .reserve_sidecar_restore(&path, size)
                             .map_err(budget_error)
+                            .and_then(|ticket| ticket.ok_or(CacheError::Busy))
                     })
                     .transpose()?;
-                if reservation.is_none() {
-                    let used = self.scan()?.iter().try_fold(size, |used, entry| {
+                let standalone_used = if reservation.is_none() {
+                    Some(self.scan()?.iter().try_fold(size, |used, entry| {
                         used.checked_add(entry.bytes).ok_or(CacheError::Limit)
-                    })?;
-                    if used > self.0.budget.load(Ordering::Acquire) {
+                    })?)
+                } else {
+                    None
+                };
+                let within_quota = || {
+                    if standalone_used
+                        .is_some_and(|used| used > self.0.budget.load(Ordering::Acquire))
+                    {
                         return Err(CacheError::Limit);
                     }
-                }
+                    Ok(())
+                };
+                within_quota()?;
                 // A failed or interrupted restore leaves the canonical name
                 // missing. Never truncate a previously installed policy.
                 let stage = self
@@ -348,14 +434,12 @@ impl AudioCache {
                 let result = (|| {
                     write_private(&staged, &sidecar.bytes)?;
                     sync_dir(&stage)?;
+                    current()?;
+                    within_quota()?;
+                    if let Some(reservation) = &reservation
+                        && !reservation.try_validate(size).map_err(budget_error)?
                     {
-                        let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-                        if !self.lease_can_retire_network(lease, &state) {
-                            return Err(CacheError::Cancelled);
-                        }
-                    }
-                    if let Some(reservation) = &reservation {
-                        reservation.validate(size).map_err(budget_error)?;
+                        return Err(CacheError::Busy);
                     }
                     fs::rename(&staged, path.join("http")).map_err(|_| CacheError::Unavailable)?;
                     sync_dir(&path)
@@ -365,6 +449,7 @@ impl AudioCache {
             }
         }
         if marker_matches(&header, &marker(active.serial, self.0.admission_nonce))? {
+            current()?;
             rustix::fs::fremovexattr(&header, super::offline::REFUSED)
                 .map_err(|_| CacheError::Unavailable)?;
             header.sync_all().map_err(|_| CacheError::Unavailable)?;
@@ -381,24 +466,33 @@ impl AudioCache {
     ) -> Result<Option<SavedSidecar>> {
         let active = {
             let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-            state
-                .network_checks
-                .get(&key)
-                .map(|active| (active.serial, active.denied.load(Ordering::Acquire)))
+            state.network_checks.get(&key).map(|active| {
+                (
+                    active.serial,
+                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime),
+                    active.retain_fence || active.denied.load(Ordering::Acquire),
+                )
+            })
         };
         match active {
-            Some((_, true)) => Err(CacheError::Revoked),
-            Some((serial, false)) => suspend(stage, &marker(serial, self.0.admission_nonce)),
+            Some((_, false, _)) => Err(CacheError::Cancelled),
+            Some((_, true, true)) => Err(CacheError::Revoked),
+            Some((serial, true, false)) => suspend(stage, &marker(serial, self.0.admission_nonce)),
             None => Ok(None),
         }
     }
 
-    pub(super) fn published_suspension(&self, key: Key, sidecar: Option<SavedSidecar>) {
+    pub(super) fn published_suspension(
+        &self,
+        key: Key,
+        lease: &Lease,
+        sidecar: Option<SavedSidecar>,
+    ) {
         if let Ok(mut state) = self.0.state.lock()
             && let Some(active) = state.network_checks.get_mut(&key)
         {
             active.sidecar = sidecar;
-            active.published = true;
+            active.publication = Some((lease.generation, lease.budget_generation));
         }
     }
 
@@ -408,7 +502,11 @@ impl AudioCache {
             state
                 .network_checks
                 .get(&key)
-                .filter(|active| !active.denied.load(Ordering::Acquire) && !active.retain_fence)
+                .filter(|active| {
+                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
+                        && !active.denied.load(Ordering::Acquire)
+                        && !active.retain_fence
+                })
                 .map(|active| active.serial)
         };
         match serial {
@@ -432,7 +530,11 @@ impl AudioCache {
             state
                 .network_checks
                 .get(&key)
-                .filter(|active| !active.denied.load(Ordering::Acquire) && !active.retain_fence)
+                .filter(|active| {
+                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
+                        && !active.denied.load(Ordering::Acquire)
+                        && !active.retain_fence
+                })
                 .and_then(|active| {
                     active
                         .sidecar
@@ -456,9 +558,8 @@ impl AudioCache {
 
     pub(super) fn network_blocks_offline(state: &State, lease: &Lease, key: Key) -> bool {
         state.network_checks.get(&key).is_some_and(|active| {
-            (active.generation, active.budget_generation)
-                != (lease.generation, lease.budget_generation)
-                || !active.published
+            active.publication != Some((lease.generation, lease.budget_generation))
+                || !Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
                 || active.denied.load(Ordering::Acquire)
                 || active.retain_fence
         })

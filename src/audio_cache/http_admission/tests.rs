@@ -6,8 +6,10 @@ use crate::audio_cache::{
     http_policy::ResourceBinding,
     http_policy::ResponsePolicy,
     presence::Presence,
+    suspension::NetworkGuard,
     test_support::{SyntheticAudio, account, structural_mp3},
 };
+use crate::cache_budget::CacheBudget;
 use std::time::SystemTime;
 
 fn fixture() -> (Arc<Sandbox>, AudioCache, Lease, ResourceKey) {
@@ -84,6 +86,48 @@ fn application_binding() -> ResourceBinding {
         path: [5; 32],
         variant: [6; 32],
     }
+}
+
+fn private_http_authority() -> Arc<OnlineStreamAuthority> {
+    Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+        PrivateHttpCachePolicy,
+    )))
+}
+
+fn seed_offline_record(cache: &AudioCache, lease: &Lease, track: ResourceKey) {
+    let check = cache.begin_online_check(lease, track).unwrap();
+    cache.observe_verified_online(lease, check).unwrap();
+    publish_http_record(
+        cache,
+        lease,
+        track,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+}
+
+fn shared_http_fixture() -> (Arc<Sandbox>, Arc<CacheBudget>, AudioCache) {
+    let sandbox = Sandbox::create(&std::env::temp_dir()).unwrap();
+    let path = sandbox.path.join("audio");
+    let budget = CacheBudget::new(sandbox.path.join("metadata"), path.clone(), true, None).unwrap();
+    let cache = AudioCache::open_with_budget(
+        path,
+        private_http_authority(),
+        CachePolicy::default(),
+        budget.clone(),
+    )
+    .unwrap();
+    (sandbox, budget, cache)
+}
+
+fn exercise_sidecar(cache: &AudioCache, lease: &Lease, track: ResourceKey, request: &NetworkGuard) {
+    let path = cache.path(cache.identity(lease, track).unwrap().key());
+    if path.join("http").is_file() {
+        // On systems without xattrs, begin_network already withdrew it.
+        cache.exercise_sidecar_fallback(request);
+    }
+    assert!(!path.join("http").exists());
 }
 
 #[test]
@@ -468,6 +512,180 @@ fn normal_shutdown_releases_only_a_clean_temporary_suspension() {
             denied || !normal_shutdown
         );
     }
+}
+
+#[test]
+fn shared_cache_policy_changes_preserve_clean_but_not_refused_offline_records() {
+    // Keep an active request across a limit change or Disable/Re-enable.
+    // The disabled case also starts a network-only request while disabled
+    // and lets its temporary barrier settle during normal shutdown.
+    for (starts_disabled, toggle) in [(false, false), (false, true), (true, false)] {
+        for sidecar in [false, true] {
+            let (sandbox, budget, cache) = shared_http_fixture();
+            let allowed = ResourceKey::track("101").unwrap();
+            let refused = ResourceKey::track("102").unwrap();
+            let no_store = ResourceKey::track("103").unwrap();
+            let mut lease = cache.bind(Some(account(1))).unwrap().unwrap();
+            for track in [allowed, refused, no_store] {
+                seed_offline_record(&cache, &lease, track);
+                assert!(cache.offline_availability(&lease, track).unwrap());
+            }
+            if starts_disabled {
+                budget.configure(false, None).unwrap();
+                lease = cache.bind(Some(account(1))).unwrap().unwrap();
+                assert!(matches!(
+                    cache.begin_online_check(&lease, allowed),
+                    Err(CacheError::Cancelled)
+                ));
+            }
+            let allowed_request = cache.begin_network(&lease, allowed).unwrap().unwrap();
+            let refused_request = cache.begin_network(&lease, refused).unwrap().unwrap();
+            let no_store_request = cache.begin_network(&lease, no_store).unwrap().unwrap();
+            if sidecar {
+                exercise_sidecar(&cache, &lease, allowed, &allowed_request);
+                exercise_sidecar(&cache, &lease, refused, &refused_request);
+                exercise_sidecar(&cache, &lease, no_store, &no_store_request);
+            }
+            if !starts_disabled {
+                let new_limit = Some(1024 * 1024);
+                if toggle {
+                    budget.configure(false, new_limit).unwrap();
+                    cache.bind(Some(account(1))).unwrap();
+                }
+                budget.configure(true, new_limit).unwrap();
+                let rebound = cache.bind(Some(account(1))).unwrap().unwrap();
+                assert!(matches!(
+                    cache.begin_online_check(&lease, allowed),
+                    Err(CacheError::Cancelled)
+                ));
+                assert!(!cache.offline_availability(&rebound, allowed).unwrap());
+            }
+            refused_request.deny();
+            no_store_request.prohibit_reuse();
+            cache.fence_for_shutdown().unwrap();
+            drop(refused_request);
+            drop(no_store_request);
+            drop(allowed_request);
+            drop(cache);
+
+            if starts_disabled {
+                budget.configure(true, None).unwrap();
+            }
+            let reopened = AudioCache::open_with_budget(
+                sandbox.path.join("audio"),
+                private_http_authority(),
+                CachePolicy::default(),
+                budget,
+            )
+            .unwrap();
+            let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+            let hit = reopened.get_offline(&lease, allowed);
+            assert!(
+                matches!(hit, Ok(Some(_))),
+                "clean grant missing (disabled={starts_disabled}, toggle={toggle}, sidecar={sidecar}): {hit:?}"
+            );
+            let hit = hit.unwrap().unwrap();
+            assert_eq!(hit.admit().unwrap().as_ref(), structural_mp3());
+            assert!(!reopened.offline_availability(&lease, refused).unwrap());
+            assert!(!reopened.offline_availability(&lease, no_store).unwrap());
+        }
+    }
+}
+
+#[test]
+fn shared_limit_blocks_sidecar_restoration_when_the_saved_policy_no_longer_fits() {
+    let (_sandbox, budget, cache) = shared_http_fixture();
+    let track = ResourceKey::track("101").unwrap();
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    seed_offline_record(&cache, &lease, track);
+    let request = cache.begin_network(&lease, track).unwrap().unwrap();
+    exercise_sidecar(&cache, &lease, track, &request);
+    let limit = cache.stats().unwrap().bytes;
+    budget.configure(true, Some(limit)).unwrap();
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    drop(request);
+    let path = cache.path(cache.identity(&lease, track).unwrap().key());
+    assert!(path.join("media.bin").is_file());
+    assert!(!path.join("http").exists());
+    assert!(!cache.offline_availability(&lease, track).unwrap());
+}
+
+#[test]
+fn an_old_request_cannot_restore_a_fence_after_returning_to_the_same_account() {
+    for sidecar in [false, true] {
+        let (_sandbox, cache, lease, track) = fixture();
+        seed_offline_record(&cache, &lease, track);
+        let request = cache.begin_network(&lease, track).unwrap().unwrap();
+        if sidecar {
+            exercise_sidecar(&cache, &lease, track, &request);
+        }
+        cache.bind(Some(account(2))).unwrap();
+        let rebound = cache.bind(Some(account(1))).unwrap().unwrap();
+        drop(request);
+        assert!(!cache.offline_availability(&rebound, track).unwrap());
+    }
+}
+
+#[test]
+fn abrupt_process_kill_keeps_the_durable_refusal() {
+    use std::os::unix::process::ExitStatusExt;
+
+    const CHILD: &str = "KARIN_TEST_CRASH_AUDIO_NAMESPACE";
+    let refused = ResourceKey::track("101").unwrap();
+    let neighbor = ResourceKey::track("102").unwrap();
+    if let Some(path) = std::env::var_os(CHILD) {
+        let cache = AudioCache::open_namespace(
+            Sandbox::reopen(path.into()).unwrap(),
+            private_http_authority(),
+            1,
+            100_000,
+        )
+        .unwrap();
+        let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+        let request = cache.begin_network(&lease, refused).unwrap().unwrap();
+        let path = cache.path(cache.identity(&lease, refused).unwrap().key());
+        assert!(path.join("media.bin").is_file());
+        assert!(
+            super::super::offline::persisted_refusal(&path).unwrap() || !path.join("http").exists()
+        );
+        request.deny();
+        // Kill before either the guard or cache owner can run its destructor.
+        use rustix::process::{Signal, getpid, kill_process};
+        kill_process(getpid(), Signal::KILL).unwrap();
+        unreachable!("SIGKILL returned");
+    }
+
+    let (sandbox, cache, lease, _) = fixture();
+    for track in [refused, neighbor] {
+        seed_offline_record(&cache, &lease, track);
+    }
+    let other = cache.bind(Some(account(2))).unwrap().unwrap();
+    seed_offline_record(&cache, &other, refused);
+    drop(cache);
+    let module = module_path!().split_once("::").unwrap().1;
+    let selector = format!("{module}::abrupt_process_kill_keeps_the_durable_refusal");
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &selector, "--test-threads=1"])
+        .env(CHILD, &sandbox.path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.signal(),
+        Some(libc::SIGKILL),
+        "child failed before the crash boundary: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+
+    let reopened =
+        AudioCache::open_namespace(sandbox, private_http_authority(), 1, 100_000).unwrap();
+    let lease = reopened.bind(Some(account(1))).unwrap().unwrap();
+    assert!(matches!(
+        reopened.get_offline(&lease, refused),
+        Ok(None) | Err(CacheError::Revoked)
+    ));
+    assert!(reopened.offline_availability(&lease, neighbor).unwrap());
+    let other = reopened.bind(Some(account(2))).unwrap().unwrap();
+    assert!(reopened.offline_availability(&other, refused).unwrap());
 }
 
 #[test]

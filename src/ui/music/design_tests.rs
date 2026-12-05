@@ -2255,16 +2255,29 @@ fn native_design_matched_matrix_and_populated_surfaces() {
         vec!["Очень длинное синтетическое имя исполнителя и приглашённые музыканты".into()];
     unusual[0].cover = None;
     unusual[1].available = false;
-    let partial = Page {
-        items: unusual.clone(),
-        has_more: true,
-    };
-    let context = PlaybackContext::new(ContextKind::LikedTracks, None, unusual, 0, true).unwrap();
-    this.model.borrow_mut().queue.replace_context(context);
-    this.follow_current_occurrence();
-    this.render_queue();
-    this.render_liked(Ok(partial), 0);
+    let previous_occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    this.render_liked(
+        Ok(Page {
+            items: unusual,
+            has_more: true,
+        }),
+        0,
+    );
     resize(&ui, 900, 650);
+    let first = this.widgets.library_rows.row_at_index(0).unwrap();
+    native_click(&ui, &first);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == crate::playback::PlaybackState::Playing)
+    });
+    let occurrence = this.model.borrow().queue.current_occurrence_id().cloned();
+    assert!(occurrence.is_some() && occurrence != previous_occurrence);
+    native_click(&ui, &this.widgets.play);
+    pump(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.state == crate::playback::PlaybackState::Paused)
+            && this.widgets.player_revealer.is_child_revealed()
+    });
     evidence(&ui, "surface-long-metadata-missing-art-unavailable-partial");
     set_panel(&ui, workspace::PanelMode::TrackInfo);
     evidence(&ui, "surface-long-metadata-information");

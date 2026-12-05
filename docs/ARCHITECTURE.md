@@ -215,6 +215,13 @@ active suspension carries the same protection. A request waits for the
 durable step before network I/O. If the step fails, the request can be retried
 after storage recovers. A completed check without a refusal can remove
 its own temporary marker or restore its withdrawn sidecar within quota.
+A cache setting change invalidates old read and write leases. A worker can
+still settle a clean fence for the same account lifetime and record, including
+during normal shutdown. If caching is disabled, that settlement can return
+only the existing record's withdrawn policy bytes under the current quota and
+disk reserve. Clear, logout and account changes retire settlement ownership.
+A confirmed response that prohibits storage keeps the fence even when a
+setting change has already invalidated the request's write lease.
 A confirmed refusal or interrupted process needs fresh revalidation or a
 verified replacement. Independently licensed
 exact bytes can use their own offline grant.

@@ -364,6 +364,7 @@ struct State {
     offline_revision: u64,
     offline_retiring: BTreeMap<Key, u64>,
     offline_readers: BTreeMap<Key, Weak<()>>,
+    network_lifetime: Arc<()>,
     network_checks: BTreeMap<Key, suspension::ActiveNetwork>,
 }
 struct Inner {
@@ -865,6 +866,7 @@ impl AudioCache {
                 offline_revision: 0,
                 offline_retiring: BTreeMap::new(),
                 offline_readers: BTreeMap::new(),
+                network_lifetime: Arc::new(()),
                 network_checks: BTreeMap::new(),
             }),
             io: Mutex::new(()),
@@ -898,8 +900,13 @@ impl AudioCache {
         let account = account.map(|scope| scope.audio_cache_key());
         let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        if state.account != account {
+            state.retire_network_lifetime();
+        }
         state.account = account;
-        state.retirement = diagnostic::Cause::AccountChanged;
+        if !state.clearing {
+            state.retirement = diagnostic::Cause::AccountChanged;
+        }
         state.pending.clear();
         state.downloading.clear();
         Ok(account.map(|account| Lease {
@@ -1017,6 +1024,7 @@ impl AudioCache {
         state.retirement = if shutdown && !state.clearing {
             diagnostic::Cause::Shutdown
         } else {
+            state.retire_network_lifetime();
             diagnostic::Cause::CacheCleared
         };
         state.clearing = true;
@@ -1033,13 +1041,16 @@ impl AudioCache {
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
         state.pending.clear();
         state.downloading.clear();
-        state.retirement = diagnostic::Cause::PolicyChanged;
+        if !state.clearing {
+            state.retirement = diagnostic::Cause::PolicyChanged;
+        }
         self.0.budget.store(policy.max_bytes, Ordering::Release);
         // A budget change cannot clear a failed/in-flight cleanup fence.
         Ok(())
     }
     pub fn trim(&self) -> Result<Stats> {
         let _io = self.io()?;
+        self.settle_idle_network_checks();
         // Recover retired staging before the shared budget chooses victims;
         // counted orphans must not evict otherwise useful completed media.
         let entries = self.scan()?;
@@ -1312,6 +1323,7 @@ impl AudioCache {
             return Ok(false);
         }
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        state.retire_network_lifetime();
         state.clearing = true;
         state.retirement = diagnostic::Cause::AdmissionRevoked;
         state.pending.clear();
@@ -1673,17 +1685,15 @@ impl AudioCache {
                 // Do not erase the only retained original if rollback itself
                 // fails. Explicit Clear/Retry owns recovery of this fenced stage.
                 std::mem::forget(guard);
-                self.0
-                    .state
-                    .lock()
-                    .map_err(|_| CacheError::Unavailable)?
-                    .clearing = true;
+                let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+                state.retire_network_lifetime();
+                state.clearing = true;
                 return Err(CacheError::Unavailable);
             }
             return Err(error);
         }
         if request.permit.basis == AdmissionBasis::PrivateHttpCandidate {
-            self.published_suspension(key, sidecar);
+            self.published_suspension(key, &request.lease, sidecar);
         }
         if replacing {
             remove_record(&temporary)?;
@@ -1833,6 +1843,7 @@ impl AudioCache {
         let (generation, active) = {
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
             state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+            state.retire_network_lifetime();
             state.clearing = true;
             state.retirement = diagnostic::Cause::CacheCleared;
             state.pending.clear();
