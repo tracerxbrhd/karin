@@ -207,8 +207,10 @@ impl AudioCache {
                         }
                     }
                     let path = self.path(ticket.key);
-                    if !path.exists() {
-                        break Ok(());
+                    match record_absent(&path) {
+                        Ok(true) => break sync_dir(&self.0.sandbox.path),
+                        Ok(false) => {}
+                        Err(error) => break Err(error),
                     }
                     let marked = (|| {
                         let header = open_private(&path.join("header"))?;

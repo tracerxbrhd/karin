@@ -251,6 +251,36 @@ fn refused_private_http_records_are_fenced_before_worker_and_across_reopen() {
 }
 
 #[test]
+fn uncertain_record_location_leaves_the_resource_fenced() {
+    let (_sandbox, cache, lease, track) = fixture();
+    publish_http_record(
+        &cache,
+        &lease,
+        track,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+    let identity = cache.identity(&lease, track).unwrap();
+    let path = cache.path(identity.key());
+    let saved = path.with_extension("fixture-original");
+    fs::rename(&path, &saved).unwrap();
+    std::os::unix::fs::symlink(path.file_name().unwrap(), &path).unwrap();
+
+    let ticket = cache.fence_playback_refusal(&lease, track).unwrap();
+    assert_eq!(
+        cache.retire_playback_refusal(ticket),
+        Err(CacheError::Unavailable)
+    );
+    fs::remove_file(&path).unwrap();
+    fs::rename(saved, &path).unwrap();
+    assert_eq!(
+        cache.get_offline(&lease, track).unwrap_err(),
+        CacheError::Revoked
+    );
+}
+
+#[test]
 fn disabled_budget_still_remembers_network_only_provider_refusal_for_its_account() {
     let sandbox = Sandbox::create(&std::env::temp_dir()).unwrap();
     let audio_root = sandbox.path.join("audio");

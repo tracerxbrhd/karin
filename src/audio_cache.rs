@@ -2268,8 +2268,15 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| CacheError::Unavailable)
 }
+fn record_absent(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(_) => Err(CacheError::Unavailable),
+    }
+}
 fn remove_record(path: &Path) -> Result<()> {
-    if !path.exists() {
+    if record_absent(path)? {
         return Ok(());
     }
     private_dir(path)?;
