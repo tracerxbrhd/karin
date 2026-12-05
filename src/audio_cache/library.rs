@@ -45,7 +45,7 @@ pub(super) fn write(header: &Path, fingerprint: &[u8], description: Option<&[u8]
 }
 
 fn attribute_size(file: &File) -> usize {
-    rustix::fs::fgetxattr(file, ATTRIBUTE, &mut [0u8; 0]).unwrap_or(0)
+    rustix::fs::fgetxattr_query(file, ATTRIBUTE).unwrap_or(0)
 }
 
 pub(crate) fn size(header: &Path) -> u64 {

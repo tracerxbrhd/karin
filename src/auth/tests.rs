@@ -765,6 +765,10 @@ fn rejection_reasons_are_fixed_and_do_not_change_navigation_policy() {
         ),
         ("about:blank", RejectionReason::ServiceDocument),
         ("javascript:synthetic", RejectionReason::UnsupportedScheme),
+        (
+            "blob:https://passport.yandex.ru/fixture-object",
+            RejectionReason::UnsupportedScheme,
+        ),
     ] {
         assert!(matches!(
             attempt.navigation(uri),
