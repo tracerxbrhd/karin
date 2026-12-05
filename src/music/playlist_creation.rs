@@ -66,7 +66,7 @@ impl MusicService {
             .and_then(|body| decode_created(&body));
         // An accepted write must not be allowed to repopulate a logged-out or
         // replaced session even if the network response arrives afterward.
-        self.check_search_binding(token, &binding)?;
+        self.check_search_outcome(token, &binding, response.as_ref().err().copied())?;
         let wire = match response {
             Err(MusicError::Http(409)) => return Err(InteractionError::Conflict),
             Err(
@@ -100,9 +100,9 @@ impl MusicService {
                 None,
             )
             .and_then(read_body)
-            .and_then(|body| decode_created(&body))
-            .map_err(confirmation_error)?;
-        self.check_search_binding(token, &binding)?;
+            .and_then(|body| decode_created(&body));
+        self.check_search_outcome(token, &binding, confirmed.as_ref().err().copied())?;
+        let confirmed = confirmed.map_err(confirmation_error)?;
         match confirmed.visibility.as_deref() {
             None => return Err(InteractionError::ConfirmationUnavailable),
             Some(value) if value != visibility.as_str() => {

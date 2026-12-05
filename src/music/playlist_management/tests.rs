@@ -767,6 +767,52 @@ fn access_loss_never_confirms_or_replays_a_playlist_change() {
 }
 
 #[test]
+fn current_playlist_write_refusal_survives_local_expiry_without_retry() {
+    for superseded in [false, true] {
+        let token = AccessToken::for_test(TOKEN, Duration::from_secs(2));
+        let probe = token.clone();
+        let before = state(7, &[("42", "9")]);
+        let (service, server, listener) = fixture_with_response(
+            vec![
+                (200, ACCOUNT.into()),
+                (200, before.clone()),
+                (200, before),
+                (401, "{}".into()),
+            ],
+            superseded.then_some(3),
+            move |request, body| {
+                if request.starts_with("POST ") {
+                    let until = Instant::now() + Duration::from_secs(3);
+                    while !probe.lifetime_elapsed() && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(probe.lifetime_elapsed());
+                }
+                body
+            },
+        );
+        let snapshot = authenticated_snapshot(&service, &token);
+        let outcome =
+            service.edit_playlist(&token, &snapshot, PlaylistChange::Remove { position: 0 });
+        assert_eq!(
+            outcome.unwrap_err(),
+            InteractionError::Music(if superseded {
+                MusicError::Unauthenticated
+            } else {
+                MusicError::AccessDenied
+            })
+        );
+        assert_eq!(
+            complete(server, listener)
+                .iter()
+                .filter(|request| request.starts_with("POST "))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
 fn delete_without_an_explicit_positive_receipt_stays_unknown_even_when_absent() {
     for ack in [
         json!({"result":false}),

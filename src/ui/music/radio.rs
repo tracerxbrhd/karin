@@ -1231,7 +1231,9 @@ fn event_capacity(queued: usize, additional: usize) -> bool {
 fn classify(error: WaveError) -> RadioFailure {
     if let Some(error) = error.music_error() {
         return match error {
-            MusicError::Unauthenticated | MusicError::AccessDenied => RadioFailure::Authentication,
+            MusicError::Unauthenticated | MusicError::SessionExpired | MusicError::AccessDenied => {
+                RadioFailure::Authentication
+            }
             MusicError::Forbidden => RadioFailure::Forbidden,
             MusicError::Restricted => RadioFailure::Restricted,
             MusicError::RateLimited => RadioFailure::RateLimited,

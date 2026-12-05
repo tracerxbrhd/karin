@@ -408,11 +408,17 @@ impl MusicService {
             .request_response(token, &path, &[], Some(form))
             .and_then(read_body)
             .and_then(|body| intended.acknowledge(&body, current));
-        self.check_search_binding(token, &current.binding)?;
+        let write_error = acknowledgement.as_ref().err().copied();
+        self.check_search_outcome(token, &current.binding, write_error)?;
         // Even a lost response may follow an accepted write. Reconcile with
         // reads only, while preserving the uncertainty of the write receipt.
         let observed = self.reconcile_bound(token, &current.playlist.id, &current.binding);
-        self.check_search_binding(token, &current.binding)?;
+        let refusal = write_error.filter(|error| error.confirms_access_refusal());
+        let latest_error = match observed.as_ref() {
+            Err(InteractionError::Music(error)) => Some(*error),
+            _ => None,
+        };
+        self.check_search_outcome(token, &current.binding, refusal.or(latest_error))?;
         let acknowledged_revision = match acknowledgement {
             Ok(revision) => revision,
             Err(
@@ -497,14 +503,16 @@ impl MusicService {
     ) -> Result<EditablePlaylist, InteractionError> {
         validate_owned(id, binding)?;
         self.check_search_binding(token, binding)?;
-        let response = self.request_response(
-            token,
-            &["users", &id.owner, "playlists", &id.kind],
-            &[("richTracks", if rich_tracks { "true" } else { "false" })],
-            None,
-        )?;
-        let body = read_body(response)?;
-        self.check_search_binding(token, binding)?;
+        let body = self
+            .request_response(
+                token,
+                &["users", &id.owner, "playlists", &id.kind],
+                &[("richTracks", if rich_tracks { "true" } else { "false" })],
+                None,
+            )
+            .and_then(read_body);
+        self.check_search_outcome(token, binding, body.as_ref().err().copied())?;
+        let body = body?;
         decode_state(&body, id, binding.clone()).map_err(Into::into)
     }
 
