@@ -51,6 +51,26 @@ impl AuthWebView {
         on_loading: Rc<dyn Fn(bool)>,
         on_origin: Rc<dyn Fn(&str)>,
     ) -> Self {
+        Self::with_context(
+            None,
+            attempt,
+            on_redirect,
+            on_session,
+            on_error,
+            on_loading,
+            on_origin,
+        )
+    }
+
+    fn with_context(
+        context: Option<&webkit6::WebContext>,
+        attempt: Arc<AuthAttempt>,
+        on_redirect: Rc<dyn Fn(AuthorizationCode)>,
+        on_session: Rc<dyn Fn(SessionCookies)>,
+        on_error: Rc<dyn Fn(AuthError)>,
+        on_loading: Rc<dyn Fn(bool)>,
+        on_origin: Rc<dyn Fn(&str)>,
+    ) -> Self {
         let session = webkit6::NetworkSession::new_ephemeral();
         session.set_persistent_credential_storage_enabled(false);
         session.set_tls_errors_policy(webkit6::TLSErrorsPolicy::Fail);
@@ -60,10 +80,13 @@ impl AuthWebView {
         settings.set_javascript_can_access_clipboard(false);
         settings.set_javascript_can_open_windows_automatically(false);
         settings.set_enable_media(false);
-        let view = webkit6::WebView::builder()
+        let builder = webkit6::WebView::builder()
             .network_session(&session)
-            .settings(&settings)
-            .build();
+            .settings(&settings);
+        let view = match context {
+            Some(context) => builder.web_context(context).build(),
+            None => builder.build(),
+        };
         view.set_hexpand(true);
         view.set_vexpand(true);
         let inner = Rc::new(Browser {
