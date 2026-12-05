@@ -123,11 +123,6 @@ Platform 50. The candidate uses a local origin and shares the stable App ID.
 
 PR CI also uploads `karin-native-acceptance-<commit>`. For either package, confirm the tested
 revision with `--version` and record live desktop or service checks separately from CI.
-The offline-cache fixture takes the deployed ELF as its first argument. With an
-isolated `FLATPAK_USER_DIR` and a private X display, pass
-`$(flatpak info --user --show-location "$karin_ref")/files/bin/karin` as the ELF
-and add `--flatpak-ref "$karin_ref" --offline-cache-acceptance`. Use a fresh
-output directory and the expected source revision.
 
 For the tray check, use a desktop with a StatusNotifier host such as KDE Plasma.
 Enable closing to the tray in Karin's settings and close the main window. Click the tray icon to
@@ -144,15 +139,23 @@ and Last-Modified, with no explicit freshness lifetime.
 ```sh
 dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
   python3 scripts/test-application-fixture.py target/debug/karin \
-  --offline-cache-acceptance --out /tmp/karin-native-offline-proof
+  --offline-cache-acceptance --expected-revision "$(git rev-parse HEAD)" \
+  --out /tmp/karin-native-offline-proof
 ```
 
 For Flatpak, install the candidate bundle in a separate user installation
 using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Repeat the command
-with the installed candidate executable as the first argument and add
-`--flatpak-ref io.github.tracerxbrhd.Karin/x86_64/master` (use the actual
-architecture and branch). Keep the isolated installation variables set for
-both installation and testing.
+with the ELF from the isolated installation. Use the actual architecture and
+branch in `karin_ref`, and keep the isolated installation variables set.
+
+```sh
+karin_ref=io.github.tracerxbrhd.Karin/x86_64/master
+karin_deployment=$(flatpak info --user --show-location "$karin_ref")
+xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
+  python3 scripts/test-application-fixture.py "$karin_deployment/files/bin/karin" \
+  --flatpak-ref "$karin_ref" --offline-cache-acceptance \
+  --expected-revision "$(git rev-parse HEAD)" --out /tmp/karin-flatpak-offline-proof
+```
 
 The seed run signs in, saves the recording through the normal HTTP cache and
 closes. The next process runs in a separate Linux network namespace with no
