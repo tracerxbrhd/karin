@@ -89,8 +89,10 @@ pub(crate) fn resolve_with_policy(
         .and_then(|(cache, lease)| {
             ResourceKey::track(track)
                 .ok()
-                .map(|key| NetworkFence::new(cache.clone(), lease.clone(), key))
-        });
+                .map(|key| NetworkFence::new(cache.clone(), lease, key))
+        })
+        .transpose()
+        .map_err(|_| unavailable_cache())?;
     let mut network = begin_network(fence.as_ref())?;
     // Permission/integrity work overlaps the lightweight authenticated offer.
     let (check, refusal) = start_check(&binding, track, reuse);

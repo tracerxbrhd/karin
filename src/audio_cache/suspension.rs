@@ -37,20 +37,49 @@ pub(super) struct SavedSidecar {
 pub(crate) struct NetworkFence {
     cache: AudioCache,
     lease: Lease,
+    lifetime: Arc<()>,
     track: ResourceKey,
 }
 
 impl NetworkFence {
-    pub(crate) fn new(cache: AudioCache, lease: Lease, track: ResourceKey) -> Self {
-        Self {
+    pub(crate) fn new(cache: AudioCache, lease: &Lease, track: ResourceKey) -> Result<Self> {
+        let lifetime = {
+            let state = cache.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            cache.lease_scope_current_locked(lease, &state)?;
+            state.network_lifetime.clone()
+        };
+        Ok(Self {
             cache,
-            lease,
+            lease: lease.clone(),
+            lifetime,
             track,
-        }
+        })
     }
 
     pub(crate) fn begin(&self) -> Result<Option<NetworkGuard>> {
-        self.cache.begin_network(&self.lease, self.track)
+        // A protected save can finish after resolution. Refresh only the
+        // budget epoch for this refusal guard. The original owner, account,
+        // cache generation and lifetime still govern admission.
+        let mut lease = self.lease.clone();
+        {
+            let state = self
+                .cache
+                .0
+                .state
+                .lock()
+                .map_err(|_| CacheError::Unavailable)?;
+            if !Arc::ptr_eq(&self.lifetime, &state.network_lifetime) {
+                return Err(CacheError::Cancelled);
+            }
+            lease.budget_generation = self
+                .cache
+                .0
+                .shared
+                .as_ref()
+                .map_or(0, |budget| budget.generation());
+            self.cache.lease_scope_current_locked(&lease, &state)?;
+        }
+        self.cache.begin_network(&lease, self.track)
     }
 }
 
