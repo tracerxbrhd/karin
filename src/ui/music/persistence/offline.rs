@@ -243,7 +243,7 @@ impl Controller {
         self.bind_home_account(account.scope.clone(), settings);
         self.bind_playback_account(account.scope.clone());
         self.apply_persistence_policy();
-        self.widgets.account.set_text(&account.display_name);
+        self.widgets.account.set_text(account.display_name());
         self.reset_status();
         self.dismiss_login();
         self.offline_mode_changed();
@@ -335,7 +335,7 @@ impl Controller {
                     restored
                 };
                 this.can_create_playlist.set(true);
-                this.widgets.account.set_text(&account.display_name);
+                this.widgets.account.set_text(account.display_name());
                 this.offline_mode_changed();
                 this.render_controls();
                 this.render_persistence();

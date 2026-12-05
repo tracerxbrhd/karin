@@ -108,10 +108,25 @@ impl fmt::Debug for Cancellation {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SavedAccount {
     pub(crate) scope: AccountScope,
-    pub(crate) display_name: String,
+    display_name: String,
 }
 
 impl SavedAccount {
+    // The v1 record stored the rendered placeholder alongside real names.
+    const FALLBACK_RU: &str = "Аккаунт Яндекс Музыки";
+    const FALLBACK_EN: &str = "Yandex Music Account";
+
+    pub(crate) fn fallback_name() -> &'static str {
+        crate::i18n::tr!(Self::FALLBACK_RU, Self::FALLBACK_EN)
+    }
+
+    pub(crate) fn display_name(&self) -> &str {
+        match self.display_name.as_str() {
+            Self::FALLBACK_RU | Self::FALLBACK_EN => Self::fallback_name(),
+            name => name,
+        }
+    }
+
     pub(crate) fn new(scope: AccountScope, display_name: &str) -> Self {
         let display_name = display_name
             .chars()
@@ -121,7 +136,7 @@ impl SavedAccount {
         Self {
             scope,
             display_name: if display_name.trim().is_empty() {
-                crate::i18n::tr!("Аккаунт Яндекс Музыки", "Yandex Music Account").into()
+                Self::FALLBACK_RU.into()
             } else {
                 display_name
             },

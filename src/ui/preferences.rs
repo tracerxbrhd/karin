@@ -707,7 +707,7 @@ impl PreferencesView {
         self.cache_enabled.set_subtitle(if snapshot.values.cache_enabled {
             tr!("Повторно использует загруженные данные в пределах общего лимита.", "Reuse downloaded data within the total size limit.")
         } else {
-            tr!("Чтение и новые записи выключены. Сохранённые данные остаются до явной очистки кеша.", "Cache reading and writing are off. Saved data stays until you clear it.")
+            tr!("Чтение и новые записи выключены. Отключение кеша сохраняет существующие данные.", "Cache reading and writing are off. Turning off the cache keeps existing data.")
         });
         self.cache_limit
             .set_value(f64::from(snapshot.values.cache_limit.index()));

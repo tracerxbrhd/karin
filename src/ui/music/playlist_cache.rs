@@ -259,7 +259,9 @@ fn store_collection(
 
 fn result_text(result: Result<Summary, Failure>) -> String {
     match result {
-        Ok(Summary { total: 0, .. }) => tr!("Здесь пока нет треков.", "There are no tracks here yet.").into(),
+        Ok(Summary { total: 0, .. }) => {
+            tr!("Здесь пока нет треков.", "There are no tracks here yet.").into()
+        }
         Ok(Summary {
             total,
             stored,
@@ -267,29 +269,44 @@ fn result_text(result: Result<Summary, Failure>) -> String {
             truncated,
         }) => {
             let coverage = if truncated {
-                tr!("Обработана доступная часть списка.", "The available part of the list was processed.")
+                tr!(
+                    "Обработана доступная часть списка.",
+                    "The available part of the list was processed."
+                )
             } else {
                 tr!("Список обработан.", "The list was processed.")
             };
             tr_format!(
-                "{coverage} Проверено позиций: {total}. Треков в кеше: {stored}. Доступно без сети: {offline}.", "{coverage} Items checked: {total}. Tracks cached: {stored}. Available offline: {offline}."
+                "{coverage} Проверено позиций: {total}. Треков в кеше: {stored}. Доступно без сети: {offline}.",
+                "{coverage} Items checked: {total}. Tracks cached: {stored}. Available offline: {offline}."
             )
         }
         Err(Failure::Stopped) => tr!("Сохранение остановлено.", "Download stopped.").into(),
-        Err(Failure::Catalog) => {
-            tr!("Не удалось получить список треков. Повторите при доступе к сети.", "Could not load the track list. Try again when online.").into()
-        }
-        Err(Failure::NotInCollection) => tr!("Добавьте плейлист в «Мою коллекцию» и повторите.", "Add the playlist to My Collection and try again.").into(),
-        Err(Failure::Service) => {
-            tr!("Сервис прервал сохранение. Попробуйте позже. Уже сохранённые треки остались в кеше.", "The service interrupted the download. Try again later. Downloaded tracks remain in the cache.")
-                .into()
-        }
-        Err(Failure::WriterBusy) => {
-            tr!("Кеш занят другим сохранением. Повторите попытку, когда оно закончится.", "Another download is using the cache. Try again when it finishes.").into()
-        }
-        Err(Failure::Storage) => {
-            tr!("Не удалось завершить сохранение. Проверьте кеш в настройках.", "Could not finish the download. Check Cache in Preferences.").into()
-        }
+        Err(Failure::Catalog) => tr!(
+            "Не удалось получить список треков. Повторите при доступе к сети.",
+            "Could not load the track list. Try again when online."
+        )
+        .into(),
+        Err(Failure::NotInCollection) => tr!(
+            "Добавьте плейлист в «Мою коллекцию» и повторите.",
+            "Add the playlist to My Collection and try again."
+        )
+        .into(),
+        Err(Failure::Service) => tr!(
+            "Скачивание прервалось. Повторите попытку позже.",
+            "The download was interrupted. Try again later."
+        )
+        .into(),
+        Err(Failure::WriterBusy) => tr!(
+            "Кеш занят другим сохранением. Повторите попытку, когда оно закончится.",
+            "Another download is using the cache. Try again when it finishes."
+        )
+        .into(),
+        Err(Failure::Storage) => tr!(
+            "Не удалось завершить сохранение. Проверьте кеш в настройках.",
+            "Could not finish the download. Check Cache in Preferences."
+        )
+        .into(),
     }
 }
 

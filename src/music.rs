@@ -652,9 +652,7 @@ impl MusicService {
                     .display_name
                     .or(status.account.full_name)
                     .or(status.account.login)
-                    .unwrap_or_else(|| {
-                        crate::i18n::tr!("Аккаунт Яндекс Музыки", "Yandex Music Account").into()
-                    }),
+                    .unwrap_or_else(|| crate::credentials::SavedAccount::fallback_name().into()),
             )?;
             Ok((uid, name))
         })();
