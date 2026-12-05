@@ -329,7 +329,19 @@ fn main() -> glib::ExitCode {
             ui::build_with_options(app, service.clone(), experimental)
         };
         if application_fixture {
-            ui.window.set_title(Some("Karin — original local acceptance fixture"));
+            let title = "Karin — original local acceptance fixture";
+            let title = match std::env::var("KARIN_ACCEPTANCE_RUN_ID") {
+                Ok(nonce)
+                    if nonce.len() == 32
+                        && nonce
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+                {
+                    format!("{title} {nonce}")
+                }
+                _ => title.to_owned(),
+            };
+            ui.window.set_title(Some(&title));
             ui.window.set_default_size(1440, 900);
         }
         if delivery_diagnostic {
