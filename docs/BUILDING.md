@@ -10,7 +10,7 @@ with `Cargo.lock`. Packaging helpers require Python 3.11+ and Git.
 
 ```sh
 sudo dnf install git gcc gcc-c++ make pkgconf-pkg-config python3 \
-  gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+  glib2-devel gtk4-devel libadwaita-devel webkitgtk6.0-devel \
   gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good \
   openssl-devel dbus-devel dbus-tools libsecret-devel
@@ -23,7 +23,8 @@ rustup toolchain install stable --profile minimal --component rustfmt --componen
 rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
 ```
 
-Install [rustup](https://rustup.rs/) first. Generated MP3 fixtures also need `lamemp3enc`
+Install [rustup](https://rustup.rs/) first. The minimum Rust version is 1.98.
+Release packages use Rust 1.98.1. `glib2-devel` supplies `glib-compile-resources`. Generated MP3 fixtures also need `lamemp3enc`
 and `xingmux`. Fedora KDE Plasma on Wayland with PipeWire is the reference desktop.
 For native Wayland tray placement, install `gtk4-layer-shell-devel` (1.3+) before
 building. The linked library is then required at runtime. A native build with
@@ -35,6 +36,12 @@ X11 support can also place Karin Mini on X11 or Xwayland, when available.
 cargo +stable build --release --locked
 ./target/release/karin
 ```
+
+For a vendored release source archive, extract it with its included
+`.cargo/config.toml`, vendor directory and notices intact, then run
+`cargo +1.98.1 build --release --offline --locked --no-default-features --features browser-session-auth`.
+A checkout uses the locked registry dependencies unless you run the source
+preparation described below.
 
 For the packaged build, extract the archive from [GitHub Releases](https://github.com/tracerxbrhd/karin/releases/latest)
 and launch `./run-karin`. Check the revision and package with `--version` or About.
