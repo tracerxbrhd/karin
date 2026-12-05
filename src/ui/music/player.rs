@@ -304,11 +304,12 @@ impl Controller {
             );
             return;
         }
-        {
+        let changed_selection = {
             let mut model = self.model.borrow_mut();
             if model.closed || !model.account_valid {
                 return;
             }
+            let before = model.queue.current_index();
             if model
                 .queue
                 .items()
@@ -317,9 +318,13 @@ impl Controller {
             {
                 return;
             }
+            let changed = before != Some(index);
             model.queue.select(index);
+            changed
+        };
+        if changed_selection {
+            self.note_playback_queue_edit();
         }
-        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
         self.render_queue();
@@ -345,11 +350,12 @@ impl Controller {
                 .set_title("Сервис пометил трек как недоступный.");
             return;
         }
-        {
+        let changed_selection = {
             let mut model = self.model.borrow_mut();
             if model.closed || !model.account_valid {
                 return;
             }
+            let before = model.queue.current_index();
             // Prefer the already queued occurrence; never clear the user's queue.
             let index = model
                 .queue
@@ -370,9 +376,13 @@ impl Controller {
                     index
                 }
             };
+            let changed = before != Some(index);
             model.queue.select(index);
+            changed
+        };
+        if changed_selection {
+            self.note_playback_queue_edit();
         }
-        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
         self.render_queue();

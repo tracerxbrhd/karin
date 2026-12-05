@@ -1747,6 +1747,14 @@ fn native_persistent_session_restore_settings_forget_and_close() {
         Some(Duration::ZERO)
     );
     assert!(local.music_snapshot().is_none());
+    // Re-selecting the same visible fallback is a transport action.
+    local.play_music_queue(0);
+    pump_until(|| {
+        local.music_snapshot().is_some_and(|snapshot| {
+            snapshot.state == PlaybackState::Playing
+                && snapshot.source_kind == crate::playback::PlaybackSourceKind::CachedFile
+        })
+    });
     local.flush_playback_for_test();
     mixed_ui.window.close();
     assert_eq!(saved_playback(&playback_store, &scope), mixed);
