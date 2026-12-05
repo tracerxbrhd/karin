@@ -430,7 +430,14 @@ impl MusicService {
                 | MusicError::RateLimited),
             ) => return Err(error.into()),
             Err(MusicError::Http(409 | 412)) => return Err(InteractionError::Conflict),
-            Err(_) => return Err(InteractionError::WriteOutcomeUnknown),
+            Err(_) => {
+                // A failed receipt leaves the write uncertain. An independent
+                // denial still establishes the current session's access state.
+                return Err(match latest_error {
+                    Some(error) if error.confirms_access_refusal() => error.into(),
+                    _ => InteractionError::WriteOutcomeUnknown,
+                });
+            }
         };
         let observed = observed.map_err(confirmation_error)?;
         match (intended.deleted, observed) {
