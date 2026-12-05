@@ -346,6 +346,20 @@ impl State {
             && !self.audio_purge_pending
             && !self.closed
     }
+    fn audio_network_scope(&self) -> Option<&AccountScope> {
+        // A live validated account can stream while its credential is being
+        // saved. Keep the scope for recording network refusals, while the
+        // credential barrier and shared budget still block cache reuse and fills.
+        self.scope.as_ref().filter(|_| {
+            self.ready
+                && !self.closed
+                && !self.audio_purge_pending
+                && (!self.values.forget_pending
+                    || self.phase == Phase::Save
+                    || self.retry == Retry::Save)
+        })
+    }
+
     fn audio_policy(&self) -> AudioPolicy {
         // The shared coordinator owns the byte budget. This fallback policy
         // exists only for isolated standalone stores used by diagnostics.
@@ -1368,7 +1382,7 @@ impl Controller {
         p.audio_cache = Some(cache);
     }
     pub(super) fn audio_cache_binding(&self) -> Option<(AudioCache, AudioLease)> {
-        if !self.persistence.borrow().values.cache_enabled {
+        if !self.persistence.borrow().cache_admission_enabled() {
             return None;
         }
         self.audio_cache_scope_binding()
@@ -1377,14 +1391,10 @@ impl Controller {
     /// Keep confirmed-denial retirement scoped even while cache reuse is disabled.
     pub(super) fn audio_cache_scope_binding(&self) -> Option<(AudioCache, AudioLease)> {
         let p = self.persistence.borrow();
-        if p.closed || !p.ready || p.values.forget_pending || p.audio_purge_pending {
-            return None;
-        }
+        let scope = p.audio_network_scope()?;
         let cache = p.audio_cache.clone()?;
         let lease = cache.lease()?;
-        lease
-            .matches_scope(p.scope.as_ref()?)
-            .then_some((cache, lease))
+        lease.matches_scope(scope).then_some((cache, lease))
     }
     fn apply_persistence_policy(&self) {
         let p = self.persistence.borrow();
@@ -1406,16 +1416,15 @@ impl Controller {
                 // request_audio_purge owns this fence. Reapplying appearance
                 // or other preferences must not refence a completed worker
                 // before GTK receives its successful cleanup result.
-            } else if !p.ready || p.values.forget_pending {
-                let _ = cache.bind(None);
             } else {
-                let current = match (cache.lease(), p.scope.as_ref()) {
+                let scope = p.audio_network_scope();
+                let current = match (cache.lease(), scope) {
                     (Some(lease), Some(scope)) => lease.matches_scope(scope),
                     (None, None) => true,
                     _ => false,
                 };
                 if !current {
-                    let _ = cache.bind(p.scope.clone());
+                    let _ = cache.bind(scope.cloned());
                 }
             }
         }
@@ -1608,10 +1617,7 @@ impl Controller {
                 if !p.audio_purge_pending
                     && let Some(audio) = &p.audio_cache
                 {
-                    let scope = (!p.values.forget_pending)
-                        .then(|| p.scope.clone())
-                        .flatten();
-                    let _ = audio.bind(scope);
+                    let _ = audio.bind(p.audio_network_scope().cloned());
                 }
             }
             (
