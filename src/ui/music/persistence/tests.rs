@@ -1852,7 +1852,15 @@ fn native_persistent_session_restore_settings_forget_and_close() {
 fn native_catalog_expiry_preserves_saved_account_but_confirmed_refusal_purges() {
     gtk::init().unwrap();
     adw::init().unwrap();
-    for (status, supersede) in [(200, false), (401, false), (401, true)] {
+    for (status, offline_first, supersede) in [
+        (200, false, false),
+        (200, true, false),
+        (403, true, false),
+        (401, false, false),
+        (401, true, false),
+        (401, false, true),
+        (401, true, true),
+    ] {
         let directory = Directory::new();
         let api = Api::new(&directory.0);
         let settings = SettingsStore::at_directory(directory.0.join("settings")).unwrap();
@@ -1861,7 +1869,11 @@ fn native_catalog_expiry_preserves_saved_account_but_confirmed_refusal_purges() 
         let cache = Cache::new(directory.0.join("cache"), CachePolicy::default()).unwrap();
         let (_app, ui) = window_with_connectivity(&api, &settings, &backend, &cache, Some(false));
         let this = &ui.music.controller;
-        pump_until(|| this.model.borrow().account_valid && settled(this));
+        pump_until(|| {
+            this.model.borrow().account_valid
+                && settled(this)
+                && !this.requests.borrow().occupied(Operation::InitialLibrary)
+        });
         let scope = AccountScope::from_account_id("1234").unwrap();
         let cache_key = CacheKey::new(EntryKind::LikedTracks, "liked", 0).unwrap();
         let saved_page = crate::music::cache_codec::encode(
@@ -1895,14 +1907,35 @@ fn native_catalog_expiry_preserves_saved_account_but_confirmed_refusal_purges() 
             entered |= waiting.try_recv().is_ok();
             entered
         });
-        if supersede {
-            this.authenticate(token());
-        }
         pump_until(|| expiring.lifetime_elapsed());
+        if offline_first {
+            assert!(this.retain_expired_local_account());
+            assert!(this.offline_session());
+            assert!(this.offline_scope_matches(&scope));
+            assert!(backend.identity.lock().unwrap().is_some());
+        }
+        if supersede {
+            let replacement = token();
+            this.authenticate(replacement.clone());
+            pump_until(|| this.model.borrow().account_valid && settled(this));
+            assert!(!this.offline_session());
+            assert!(
+                this.model
+                    .borrow()
+                    .token
+                    .as_ref()
+                    .unwrap()
+                    .same_lifecycle(&replacement)
+            );
+        }
         release.send(()).unwrap();
+        pump_until(|| !this.requests.borrow().occupied(Operation::InitialLibrary));
         if status == 401 && !supersede {
             pump_until(|| !this.model.borrow().account_valid && settled(this));
+            assert!(!this.enter_offline(false));
+            assert!(!this.offline_session());
             assert!(backend.value.lock().unwrap().is_none());
+            assert!(backend.identity.lock().unwrap().is_none());
             assert_eq!(cache.usage().unwrap().entries, 0);
             ui.window.close();
             continue;
@@ -1910,6 +1943,7 @@ fn native_catalog_expiry_preserves_saved_account_but_confirmed_refusal_purges() 
         if supersede {
             pump_until(|| this.model.borrow().account_valid && settled(this));
             assert!(!this.offline_session());
+            assert!(this.offline_scope_matches(&scope));
             assert!(backend.identity.lock().unwrap().is_some());
             ui.window.close();
             continue;

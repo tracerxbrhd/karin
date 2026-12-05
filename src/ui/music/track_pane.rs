@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native track information. Playback and catalog work stay in the controller.
 
+use crate::i18n::{tr, tr_format};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -115,7 +116,10 @@ impl TrackPane {
         header.set_margin_start(12);
         header.set_margin_end(12);
         header.add_css_class("karin-track-pane-header");
-        let back_info = button("karin-chevron-left-symbolic", "Назад к сведениям о треке");
+        let back_info = button(
+            "karin-chevron-left-symbolic",
+            tr!("Назад к сведениям о треке", "Back to Track Info"),
+        );
         back_info.set_widget_name("music-lyrics-back-info");
         back_info.add_css_class("flat");
         back_info.add_css_class("circular");
@@ -125,14 +129,17 @@ impl TrackPane {
             move |_| (state.action)(PaneAction::BackInfo)
         });
         header.set_start_widget(Some(&back_info));
-        let heading = gtk::Label::new(Some("О треке"));
+        let heading = gtk::Label::new(Some(tr!("О треке", "Track Info")));
         heading.set_widget_name("music-panel-heading");
         heading.add_css_class("heading");
         heading.set_xalign(0.5);
         heading.set_margin_start(8);
         heading.set_margin_end(8);
         header.set_center_widget(Some(&heading));
-        let close = button("karin-x-symbolic", "Закрыть сведения о треке");
+        let close = button(
+            "karin-x-symbolic",
+            tr!("Закрыть сведения о треке", "Close Track Info"),
+        );
         close.set_widget_name("music-panel-close");
         close.add_css_class("flat");
         close.add_css_class("circular");
@@ -152,7 +159,7 @@ impl TrackPane {
         icon.add_css_class("dim-label");
         icon.set_halign(gtk::Align::Center);
         empty.append(&icon);
-        let empty_title = label("Выберите трек", "title-2");
+        let empty_title = label(tr!("Выберите трек", "Choose a track"), "title-2");
         empty_title.set_xalign(0.5);
         empty.append(&empty_title);
         body.append(&empty);
@@ -198,7 +205,10 @@ impl TrackPane {
         transport.set_halign(gtk::Align::Center);
         transport.set_widget_name("music-track-pane-actions");
         transport.add_css_class("karin-track-pane-actions");
-        let play = button("karin-player-play-symbolic", "Воспроизвести трек");
+        let play = button(
+            "karin-player-play-symbolic",
+            tr!("Воспроизвести трек", "Play Track"),
+        );
         play.set_widget_name("music-track-pane-play");
         play.add_css_class("suggested-action");
         play.add_css_class("circular");
@@ -214,7 +224,10 @@ impl TrackPane {
             }
         });
         transport.append(&play);
-        let enqueue = button("karin-plus-symbolic", "Добавить трек в очередь");
+        let enqueue = button(
+            "karin-plus-symbolic",
+            tr!("Добавить трек в очередь", "Add Track to Queue"),
+        );
         enqueue.set_widget_name("music-track-pane-enqueue");
         enqueue.set_sensitive(false);
         enqueue.add_css_class("flat");
@@ -233,8 +246,11 @@ impl TrackPane {
             .icon_name("karin-dots-vertical-symbolic")
             .build();
         menu.set_widget_name("music-track-pane-menu");
-        menu.set_tooltip_text(Some("Действия с треком"));
-        menu.update_property(&[gtk::accessible::Property::Label("Действия с треком")]);
+        menu.set_tooltip_text(Some(tr!("Действия с треком", "Track Actions")));
+        menu.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Действия с треком",
+            "Track Actions"
+        ))]);
         menu.add_css_class("flat");
         menu.add_css_class("circular");
         menu.set_sensitive(false);
@@ -397,9 +413,9 @@ impl TrackPane {
         self.transition.cancel();
         self.back_info.set_visible(mode == PanelMode::Lyrics);
         self.heading.set_text(match mode {
-            PanelMode::Lyrics => "Текст песни",
-            PanelMode::Queue => "Очередь",
-            PanelMode::Closed | PanelMode::TrackInfo => "О треке",
+            PanelMode::Lyrics => tr!("Текст песни", "Lyrics"),
+            PanelMode::Queue => tr!("Очередь", "Queue"),
+            PanelMode::Closed | PanelMode::TrackInfo => tr!("О треке", "Track Info"),
         });
         self.pages.set_visible_child_full(
             match mode {
@@ -512,9 +528,9 @@ impl TrackPane {
             "karin-x-symbolic"
         });
         let label = if use_back {
-            "Назад к музыке"
+            tr!("Назад к музыке", "Back to Music")
         } else {
-            "Закрыть правую панель"
+            tr!("Закрыть правую панель", "Close Side Panel")
         };
         self.close.set_tooltip_text(Some(label));
         self.close
@@ -618,13 +634,18 @@ impl TrackPane {
             .set_visible(track.album_id.is_none() && track.album_title.is_some());
         self.album.set_visible(track.album_id.is_some());
         if track.album_id.is_some() {
-            let title = track.album_title.as_deref().unwrap_or("Открыть альбом");
+            let title = track
+                .album_title
+                .as_deref()
+                .unwrap_or(tr!("Открыть альбом", "Open Album"));
             let row = link_row("karin-disc-symbolic", title);
             self.album.set_child(Some(&row));
-            self.album.set_tooltip_text(Some("Открыть альбом"));
             self.album
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Открыть альбом: {title}"
+                .set_tooltip_text(Some(tr!("Открыть альбом", "Open Album")));
+            self.album
+                .update_property(&[gtk::accessible::Property::Label(&tr_format!(
+                    "Открыть альбом: {title}",
+                    "Open Album: {title}"
                 ))]);
         }
     }
@@ -711,10 +732,10 @@ impl TrackPane {
         }
         let text = match format {
             Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Selected(kbps)))) => {
-                format!("MP3 · {kbps} кбит/с")
+                tr_format!("MP3 · {kbps} кбит/с", "MP3 · {kbps} kbps")
             }
             Some(PlaybackFormat::Mp3(Some(PlaybackBitrate::Approximate(kbps)))) => {
-                format!("MP3 · ≈{kbps} кбит/с")
+                tr_format!("MP3 · ≈{kbps} кбит/с", "MP3 · ≈{kbps} kbps")
             }
             Some(PlaybackFormat::Mp3(None)) => "MP3".into(),
             None => String::new(),
@@ -825,9 +846,10 @@ impl TrackPane {
                 button.add_css_class("flat");
                 button.add_css_class("karin-track-pane-artist-link");
                 button.set_valign(gtk::Align::Center);
-                button.set_tooltip_text(Some("Открыть исполнителя"));
-                button.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Открыть исполнителя: {name}"
+                button.set_tooltip_text(Some(tr!("Открыть исполнителя", "Open Artist")));
+                button.update_property(&[gtk::accessible::Property::Label(&tr_format!(
+                    "Открыть исполнителя: {name}",
+                    "Open Artist: {name}"
                 ))]);
                 button.set_sensitive(self.state.navigation_enabled.get());
                 let state = Rc::clone(&self.state);
@@ -900,21 +922,36 @@ fn menu_model(delivery: bool, queue_available: bool) -> gio::Menu {
     let menu = gio::Menu::new();
     let queue = gio::Menu::new();
     queue.append(
-        Some(super::radio::TRACK_WAVE_LABEL),
+        Some(super::radio::TRACK_WAVE_LABEL.get()),
         Some("track-pane.wave"),
     );
     if queue_available {
-        queue.append(Some("Воспроизвести следующим"), Some("track-pane.next"));
-        queue.append(Some("Добавить в очередь"), Some("track-pane.enqueue"));
+        queue.append(
+            Some(tr!("Воспроизвести следующим", "Play Next")),
+            Some("track-pane.next"),
+        );
+        queue.append(
+            Some(tr!("Добавить в очередь", "Add to Queue")),
+            Some("track-pane.enqueue"),
+        );
     }
-    queue.append(Some("Добавить в плейлист"), Some("track-pane.playlist"));
+    queue.append(
+        Some(tr!("Добавить в плейлист", "Add to Playlist")),
+        Some("track-pane.playlist"),
+    );
     menu.append_section(None, &queue);
     let information = gio::Menu::new();
-    information.append(Some("Копировать ссылку"), Some("track-pane.copy-link"));
-    information.append(Some("Показать текст песни"), Some("track-pane.lyrics"));
+    information.append(
+        Some(tr!("Копировать ссылку", "Copy Link")),
+        Some("track-pane.copy-link"),
+    );
+    information.append(
+        Some(tr!("Показать текст песни", "Show Lyrics")),
+        Some("track-pane.lyrics"),
+    );
     if delivery {
         information.append(
-            Some("Проверить доставку аудио"),
+            Some(tr!("Проверить доставку аудио", "Check Audio Delivery")),
             Some("track-pane.delivery"),
         );
     }

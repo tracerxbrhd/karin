@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Adaptive playlist tiles. The controller remains the source of catalog truth.
 
+use crate::i18n::{tr, tr_format, track_count};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -73,7 +74,7 @@ impl PlaylistGrid {
         message.set_width_chars(1);
         message.add_css_class("dim-label");
         feedback.append(&message);
-        let retry = gtk::Button::with_label("Повторить загрузку");
+        let retry = gtk::Button::with_label(tr!("Повторить загрузку", "Retry Loading"));
         retry.set_widget_name("music-playlist-grid-retry");
         retry.set_halign(gtk::Align::Start);
         retry.set_visible(false);
@@ -140,9 +141,12 @@ impl PlaylistGrid {
         self.feedback.set_visible(playlists.is_empty());
         if playlists.is_empty() {
             self.message.set_text(if allow_create {
-                "Плейлистов пока нет. Создайте первую подборку."
+                tr!(
+                    "Плейлистов пока нет. Создайте первую подборку.",
+                    "There are no playlists yet. Create your first playlist."
+                )
             } else {
-                "Плейлистов пока нет."
+                tr!("Плейлистов пока нет.", "There are no playlists yet.")
             });
         }
     }
@@ -150,7 +154,8 @@ impl PlaylistGrid {
     pub fn set_loading(&self) {
         self.reset();
         self.feedback.set_visible(true);
-        self.message.set_text("Загрузка плейлистов…");
+        self.message
+            .set_text(tr!("Загрузка плейлистов…", "Loading playlists…"));
         self.spinner.set_visible(true);
         self.spinner.set_spinning(true);
     }
@@ -158,8 +163,10 @@ impl PlaylistGrid {
     pub fn set_error(&self) {
         self.reset();
         self.feedback.set_visible(true);
-        self.message
-            .set_text("Не удалось загрузить плейлисты. Попробуйте ещё раз.");
+        self.message.set_text(tr!(
+            "Не удалось загрузить плейлисты. Попробуйте ещё раз.",
+            "Could not load playlists. Try again."
+        ));
         self.retry.set_visible(true);
     }
 
@@ -184,7 +191,8 @@ impl PlaylistGrid {
         if self.tiles.first_child().is_none() {
             self.tiles.set_visible(false);
             self.feedback.set_visible(true);
-            self.message.set_text("Плейлистов пока нет.");
+            self.message
+                .set_text(tr!("Плейлистов пока нет.", "There are no playlists yet."));
         }
     }
 
@@ -217,7 +225,7 @@ impl PlaylistGrid {
         let size = self.cover_size.get();
         let button = tile_button("music-playlist-tile", size);
         let title = if playlist.title.trim().is_empty() {
-            "Плейлист"
+            tr!("Плейлист", "Playlist")
         } else {
             &playlist.title
         };
@@ -240,8 +248,9 @@ impl PlaylistGrid {
         subtitle.add_css_class("dim-label");
         content.append(&subtitle);
         button.set_child(Some(&content));
-        button.update_property(&[gtk::accessible::Property::Label(&format!(
+        button.update_property(&[gtk::accessible::Property::Label(&tr_format!(
             "Открыть плейлист: {} · {count}",
+            "Open Playlist: {} · {count}",
             title
         ))]);
         let playlist = playlist.clone();
@@ -258,8 +267,11 @@ impl PlaylistGrid {
         let size = self.cover_size.get();
         let button = tile_button("music-playlist-create", size);
         button.add_css_class("karin-playlist-create");
-        button.set_tooltip_text(Some("Создать плейлист"));
-        button.update_property(&[gtk::accessible::Property::Label("Создать плейлист")]);
+        button.set_tooltip_text(Some(tr!("Создать плейлист", "Create Playlist")));
+        button.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Создать плейлист",
+            "Create Playlist"
+        ))]);
         let content = tile_content();
         let icon = gtk::Image::from_icon_name("karin-plus-symbolic");
         icon.set_pixel_size(40);
@@ -268,7 +280,10 @@ impl PlaylistGrid {
         icon.set_halign(gtk::Align::Center);
         icon.add_css_class("accent");
         content.append(&icon);
-        content.append(&tile_title("Создать плейлист", size));
+        content.append(&tile_title(
+            tr!("Создать плейлист", "Create Playlist"),
+            size,
+        ));
         button.set_child(Some(&content));
         let state = Rc::clone(&self.state);
         button.connect_clicked(move |_| {
@@ -370,19 +385,6 @@ fn tile_title(title: &str, size: i32) -> adw::Clamp {
         .build();
     clamp.set_widget_name("music-playlist-title-clamp");
     clamp
-}
-
-fn track_count(count: u64) -> String {
-    let word = if (11..=14).contains(&(count % 100)) {
-        "треков"
-    } else {
-        match count % 10 {
-            1 => "трек",
-            2..=4 => "трека",
-            _ => "треков",
-        }
-    };
-    format!("{count} {word}")
 }
 
 #[cfg(test)]

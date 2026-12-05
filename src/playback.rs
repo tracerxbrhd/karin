@@ -351,6 +351,7 @@ pub struct RemotePlaybackSource {
     #[cfg(test)]
     test_age: Arc<AtomicU64>,
     http_resource: Option<Arc<crate::stream::HttpResourceIdentity>>,
+    cache_fence: Option<crate::audio_cache::NetworkFence>,
     loopback_composition: bool,
     #[cfg(test)]
     ca_file: Option<PathBuf>,
@@ -412,10 +413,19 @@ impl RemotePlaybackSource {
             #[cfg(test)]
             test_age: Arc::new(AtomicU64::new(0)),
             http_resource: None,
+            cache_fence: None,
             loopback_composition: false,
             #[cfg(test)]
             ca_file: None,
         })
+    }
+
+    pub(crate) fn with_cache_fence(
+        mut self,
+        fence: Option<crate::audio_cache::NetworkFence>,
+    ) -> Self {
+        self.cache_fence = fence;
+        self
     }
 
     pub fn is_expired(&self) -> bool {
@@ -716,6 +726,7 @@ struct ActivePipeline {
     element: gst::Element,
     bus: gst::Bus,
     transport_refused: Option<Arc<AtomicBool>>,
+    cache_guard: Option<crate::audio_cache::NetworkGuard>,
     audio_tap: visualization::AudioTap,
 }
 
@@ -724,7 +735,15 @@ impl Drop for ActivePipeline {
         // Native calls stay on the playback worker, including stop/replacement,
         // decoder error, EOS and application shutdown.
         self.audio_tap.set_playing(&self.element, false);
-        let _ = self.element.set_state(gst::State::Null);
+        let stopped = self.element.set_state(gst::State::Null).is_ok()
+            && self.element.current_state() == gst::State::Null;
+        if let Some(guard) = self.cache_guard.take() {
+            if !stopped {
+                guard.deny();
+            }
+            self.bus.unset_sync_handler();
+            drop(guard);
+        }
     }
 }
 
@@ -1109,6 +1128,27 @@ impl Worker {
             .build()
             .map_err(|_| PlaybackError::Pipeline)?;
         let bus = element.bus().ok_or(PlaybackError::Pipeline)?;
+        let cache_guard = source
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.cache_fence.as_ref())
+            .map(crate::audio_cache::NetworkFence::begin)
+            .transpose()
+            .map_err(|_| PlaybackError::SourceUnavailable)?
+            .flatten();
+        if let Some(guard) = &cache_guard {
+            let denied = guard.denial_signal();
+            bus.set_sync_handler(move |_, message| {
+                // Capture terminal CDN refusal at publication, even if a
+                // concurrent Stop replaces the pipeline before its next poll.
+                if let gst::MessageView::Error(error) = message.view()
+                    && matches!(remote::error_http_status(error), Some(401 | 403 | 451))
+                {
+                    denied.store(true, Ordering::Release);
+                }
+                gst::BusSyncReply::Pass
+            });
+        }
         // Audio-only: local media must never create an unrequested video window.
         element.set_property_from_str("flags", "audio+soft-volume");
         let transport_refused = if let Some(remote) = &source.remote {
@@ -1145,6 +1185,7 @@ impl Worker {
             element,
             bus,
             transport_refused,
+            cache_guard,
             audio_tap: visualization::AudioTap::new(self.shared.visualization.clone()),
         });
         {
@@ -2233,6 +2274,7 @@ mod tests {
                 element,
                 bus,
                 transport_refused: None,
+                cache_guard: None,
                 audio_tap: visualization::AudioTap::new(shared.visualization.clone()),
             }),
             // Paused was deliberately never requested: this real playbin stays

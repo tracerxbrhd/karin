@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Account-bound continuation of the ordinary queue. This never prepares audio.
 use super::*;
+use crate::i18n::tr;
 use crate::{
     audio_cache::{AudioCache, Lease as AudioLease, ResourceKey},
     cache::{AccountScope, CacheLease},
@@ -148,7 +149,7 @@ fn offline_tracks(
         });
         let mut track = description.unwrap_or_else(|| Track {
             id: id.clone(),
-            title: "Сохранённый трек".into(),
+            title: tr!("Сохранённый трек", "Saved Track").into(),
             artists: Vec::new(),
             artist_links: Vec::new(),
             album_id: None,
@@ -249,9 +250,10 @@ impl Controller {
             {
                 Ok(store) => store,
                 Err(_) => {
-                    p.playback.message = Some(
+                    p.playback.message = Some(tr!(
                         "Не удалось открыть сохранённую очередь. Текущий сеанс работает без восстановления.",
-                    );
+                        "Could not open the saved queue. You can continue without restoring it."
+                    ));
                     p.playback.retry = true;
                     drop(p);
                     self.render_persistence();
@@ -265,7 +267,10 @@ impl Controller {
             p.playback.cancellation = Some(cancellation.clone());
             p.playback.suppressed = false;
             p.playback.retry = false;
-            p.playback.message = Some("Проверяем сохранённую очередь…");
+            p.playback.message = Some(tr!(
+                "Проверяем сохранённую очередь…",
+                "Checking saved queue…"
+            ));
             (store, p.playback.generation, self.music_serial())
         };
         self.render_persistence();
@@ -332,23 +337,23 @@ impl Controller {
                             let resume_playing = restored.resume_playing;
                             let empty = restored.queue.items().is_empty();
                             p.playback.message = Some(if offline && empty {
-                                "Для сохранённой очереди нет доступных офлайн-треков. Она сохранена до подключения."
+                                tr!("Для сохранённой очереди нет доступных офлайн-треков. Она сохранена до подключения.", "The saved queue has no tracks available offline. Karin keeps it until you reconnect.")
                             } else if offline && restored.current_changed {
-                                "Прежний трек недоступен офлайн. Выбран другой сохранённый трек."
+                                tr!("Прежний трек недоступен офлайн. Выбран другой сохранённый трек.", "The previous track is unavailable offline. Karin selected another saved track.")
                             } else if offline && omitted != 0 {
-                                "Восстановлены доступные офлайн-треки из сохранённой очереди."
+                                tr!("Восстановлены доступные офлайн-треки из сохранённой очереди.", "Restored the saved queue's offline tracks.")
                             } else if empty {
-                                "Сохранённые треки больше недоступны. Выберите музыку заново."
+                                tr!("Сохранённые треки больше недоступны. Выберите музыку заново.", "The saved tracks are unavailable. Choose music to continue.")
                             } else if restored.current_changed {
-                                "Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком."
+                                tr!("Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком.", "The previous track is unavailable. Karin restored the saved queue and selected a different track.")
                             } else if omitted != 0 {
-                                "Восстановлена сохранённая очередь. Недоступные треки пропущены; состав исходного раздела мог измениться."
+                                tr!("Восстановлена сохранённая очередь. Недоступные треки пропущены; состав исходного раздела мог измениться.", "Restored the saved queue and skipped unavailable tracks. The original source may have changed.")
                             } else if resume_playing {
-                                "Восстановлена сохранённая очередь. Возобновляем воспроизведение."
+                                tr!("Восстановлена сохранённая очередь. Возобновляем воспроизведение.", "Restored the saved queue. Resuming playback.")
                             } else if collection {
-                                "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить; состав исходного раздела мог измениться."
+                                tr!("Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить; состав исходного раздела мог измениться.", "Restored the saved queue. Select Play to continue. The original source may have changed.")
                             } else {
-                                "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить."
+                                tr!("Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить.", "Restored the saved queue. Select Play to continue.")
                             });
                             drop(p);
                             if offline && empty {
@@ -366,12 +371,12 @@ impl Controller {
                         } else {
                             p.playback.last = None;
                             p.playback.message = (status == LoadStatus::RecoveredCorrupt).then_some(
-                                "Повреждённая сохранённая очередь пропущена. Текущий сеанс работает как обычно.");
+                                tr!("Повреждённая сохранённая очередь пропущена. Текущий сеанс работает как обычно.", "The saved queue was damaged. The current session continues."));
                         }
                     }
                     _ => {
                         let mut p = this.persistence.borrow_mut();
-                        p.playback.message = Some("Не удалось проверить сохранённую очередь. Повторите восстановление или выберите музыку заново.");
+                        p.playback.message = Some(tr!("Не удалось проверить сохранённую очередь. Повторите восстановление или выберите музыку заново.", "Could not check the saved queue. Retry restore or choose music."));
                         p.playback.retry = true;
                     }
                 }
@@ -491,9 +496,10 @@ impl Controller {
             Ok(None) => {}
             Err(()) => {
                 let mut p = self.persistence.borrow_mut();
-                p.playback.message = Some(
+                p.playback.message = Some(tr!(
                     "Не удалось удалить сохранённую позицию. Повторите очистку сохранённого входа в настройках.",
-                );
+                    "Could not remove the saved position. Retry clearing the saved sign-in in Preferences."
+                ));
                 p.playback.delete_retry = true;
                 p.playback.retry = true;
             }
@@ -521,8 +527,10 @@ impl Controller {
                 p.playback.write_retry = true;
             }
             if generation == p.playback.generation && result.is_err() {
-                p.playback.message =
-                    Some("Не удалось удалить сохранённую позицию. Повторите очистку.");
+                p.playback.message = Some(tr!(
+                    "Не удалось удалить сохранённую позицию. Повторите очистку.",
+                    "Could not remove the saved position. Retry the cleanup."
+                ));
                 p.playback.delete_retry = true;
                 p.playback.retry = true;
             }
@@ -594,8 +602,10 @@ impl Controller {
             Ok(Some(ContinuationWrite(snapshot))) => snapshot,
             Ok(None) => return,
             Err(()) => {
-                self.persistence.borrow_mut().playback.message =
-                    Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
+                self.persistence.borrow_mut().playback.message = Some(tr!(
+                    "Текущая очередь не может быть сохранена. Воспроизведение продолжается.",
+                    "Could not save the current queue. Playback continues."
+                ));
                 self.render_persistence();
                 return;
             }
@@ -650,7 +660,7 @@ impl Controller {
             if p.playback.generation != task.2 { return; }
             if !matches!(result, Ok(Ok(_))) {
                 p.playback.last = None;
-                p.playback.message = Some("Не удалось сохранить очередь. Воспроизведение продолжается; следующая попытка будет выполнена автоматически.");
+                p.playback.message = Some(tr!("Не удалось сохранить очередь. Воспроизведение продолжается; следующая попытка будет выполнена автоматически.", "Could not save the queue. Playback continues and Karin will retry automatically."));
             }
             drop(p);
             this.render_persistence();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The two navigation presentations occupy one naturally measured native stack.
+use crate::i18n::tr;
 use adw::prelude::*;
 use gtk::{glib, subclass::prelude::*};
 use std::cell::{Cell, OnceCell};
@@ -182,9 +183,9 @@ impl SearchHeader {
         let open = imp.open.get();
         let c = imp.children.get().unwrap();
         let label = if open {
-            "Закрыть поиск"
+            tr!("Закрыть поиск", "Close Search")
         } else {
-            "Поиск музыки"
+            tr!("Поиск музыки", "Search Music")
         };
         c.toggle.set_tooltip_text(Some(label));
         let icon = if open {
@@ -199,9 +200,9 @@ impl SearchHeader {
             icon.set_pixel_size(16);
             content.append(&icon);
             content.append(&gtk::Label::new(Some(if open {
-                "Закрыть"
+                tr!("Закрыть", "Close")
             } else {
-                "Поиск"
+                tr!("Поиск", "Search")
             })));
             c.toggle.set_child(Some(&content));
         } else {
@@ -245,7 +246,7 @@ pub(super) fn section_button(
 pub(in crate::ui) fn back_button_content() -> (gtk::Box, gtk::Label) {
     let icon = gtk::Image::from_icon_name("karin-chevron-left-symbolic");
     icon.set_pixel_size(18);
-    let label = gtk::Label::new(Some("Назад"));
+    let label = gtk::Label::new(Some(tr!("Назад", "Back")));
     label.set_widget_name("music-back-label");
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 4);

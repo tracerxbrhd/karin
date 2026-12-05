@@ -2,6 +2,7 @@
 //! Offline access is local and never installs a freshly validated Music session.
 
 use super::*;
+use crate::i18n::tr;
 use crate::{credentials::SavedAccount, session_lifecycle::PersistenceState};
 
 const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6);
@@ -178,9 +179,15 @@ impl Controller {
             p.phase = Phase::Idle;
             p.retry = Retry::Restore;
             p.status = if expired {
-                "Срок входа в Яндекс Музыку истёк. Сохранённая коллекция доступна."
+                tr!(
+                    "Срок входа в Яндекс Музыку истёк. Сохранённая коллекция доступна.",
+                    "Your Yandex Music sign-in expired. Your saved collection is available."
+                )
             } else {
-                "Нет подключения. Доступна сохранённая коллекция на этом устройстве."
+                tr!(
+                    "Нет подключения. Доступна сохранённая коллекция на этом устройстве.",
+                    "You are offline. Your saved collection is available on this device."
+                )
             }
             .into();
             if let Some(cache) = &p.cache
@@ -194,11 +201,19 @@ impl Controller {
         }
         {
             let mut model = self.model.borrow_mut();
+            model.suspended_generation = (!restoring).then_some(model.generation);
             model.generation = model.generation.wrapping_add(1);
             model.account_valid = true;
             model.offline = true;
             model.auth_busy = false;
             model.busy = false;
+        }
+        if let Some(service) = &self.service {
+            if restoring {
+                service.clear_session();
+            } else {
+                service.suspend_session();
+            }
         }
         self.requests.borrow_mut().invalidate_all();
         self.mutation_busy.set(false);
@@ -223,9 +238,6 @@ impl Controller {
             self.retire_playback_restore();
         } else {
             self.suspend_playback_restore_offline();
-        }
-        if let Some(service) = &self.service {
-            service.clear_session();
         }
         let settings = self.persistence.borrow().settings.clone();
         self.bind_home_account(account.scope.clone(), settings);
@@ -253,9 +265,11 @@ impl Controller {
             return;
         }
         if self.online_credential_expired() {
-            self.persistence.borrow_mut().status =
-                "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова."
-                    .into();
+            self.persistence.borrow_mut().status = tr!(
+                "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.",
+                "Your saved collection is available. Sign in to Yandex Music again to reconnect."
+            )
+            .into();
             self.render_controls();
             self.render_persistence();
             return;
@@ -271,7 +285,7 @@ impl Controller {
                 if result == Err(MusicError::SessionExpired) {
                     // A wall-clock expiry during the attempt is not a service refusal.
                     this.persistence.borrow_mut().status =
-                        "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.".into();
+                        tr!("Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.", "Your saved collection is available. Sign in to Yandex Music again to reconnect.").into();
                     this.render_controls();
                     this.render_persistence();
                     return;
@@ -288,7 +302,7 @@ impl Controller {
                     }
                     Err(_) => {
                         this.persistence.borrow_mut().status =
-                            "Не удалось восстановить подключение. Сохранённая коллекция остаётся доступной.".into();
+                            tr!("Не удалось восстановить подключение. Сохранённая коллекция остаётся доступной.", "Could not reconnect. Your saved collection is still available.").into();
                         this.render_persistence();
                         return;
                     }
@@ -305,6 +319,7 @@ impl Controller {
                 {
                     let mut model = this.model.borrow_mut();
                     model.offline = false;
+                    model.suspended_generation = None;
                     if let Some(token) = model.token.as_mut() {
                         token.set_saved_account(account.clone());
                     }
@@ -316,7 +331,7 @@ impl Controller {
                         manager.accept_restored(&ticket).is_ok()
                     });
                     p.retry = Retry::None;
-                    p.status = "Подключение восстановлено. Вход проверен Яндекс Музыкой.".into();
+                    p.status = tr!("Подключение восстановлено. Вход проверен Яндекс Музыкой.", "Connection restored. Yandex Music verified your sign-in.").into();
                     restored
                 };
                 this.can_create_playlist.set(true);

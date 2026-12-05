@@ -9,7 +9,7 @@ use std::{
     fmt,
     io::{Cursor, Read},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -383,6 +383,7 @@ impl<T> fmt::Debug for Page<T> {
 struct AccountCache {
     epoch: u64,
     validated: Option<([u8; 32], String)>,
+    suspended: bool,
     playlist_write: bool,
 }
 #[derive(Clone)]
@@ -396,6 +397,8 @@ struct SearchBinding {
 /// grant and contains no persistable catalog or playback identity.
 pub(crate) struct MusicSessionBinding(SearchBinding);
 
+pub(crate) struct MusicSessionRefusal(u64);
+
 impl fmt::Debug for MusicSessionBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MusicSessionBinding([redacted])")
@@ -405,6 +408,7 @@ impl AccountCache {
     fn invalidate(&mut self) -> u64 {
         self.epoch = self.epoch.wrapping_add(1);
         self.validated = None;
+        self.suspended = false;
         self.epoch
     }
 }
@@ -414,6 +418,7 @@ pub struct MusicService {
     origin: Url,
     account: Arc<Mutex<AccountCache>>,
     external_lyrics: Arc<Mutex<track_extras::ExternalHttpState>>,
+    refusal: Option<Arc<OnceLock<u64>>>,
 }
 impl fmt::Debug for MusicService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -459,6 +464,7 @@ impl MusicService {
             origin,
             account: Arc::new(Mutex::new(AccountCache::default())),
             external_lyrics: Arc::default(),
+            refusal: None,
         }
     }
     pub fn new() -> Result<Self, MusicError> {
@@ -475,6 +481,7 @@ impl MusicService {
             origin: Url::parse(ORIGIN).map_err(|_| MusicError::Configuration)?,
             account: Arc::new(Mutex::new(AccountCache::default())),
             external_lyrics: Arc::default(),
+            refusal: None,
         })
     }
     pub fn clear_session(&self) {
@@ -482,6 +489,42 @@ impl MusicService {
             account.invalidate();
         }
     }
+
+    /// Keep the binding available to check an already dispatched refusal.
+    /// Account revalidation or teardown still replaces the epoch.
+    pub(crate) fn suspend_session(&self) {
+        if let Ok(mut account) = self.account.lock() {
+            account.suspended = true;
+        }
+    }
+
+    /// Capture one authenticated HTTP 401 independently of a worker's
+    /// result shape. The receipt is local to this job and has no token data.
+    pub(crate) fn observe_session_refusal<R>(
+        mut self,
+        work: impl FnOnce(Self) -> R,
+    ) -> (R, Option<MusicSessionRefusal>) {
+        let refusal = Arc::new(OnceLock::new());
+        self.refusal = Some(refusal.clone());
+        let result = work(self);
+        (result, refusal.get().copied().map(MusicSessionRefusal))
+    }
+
+    pub(crate) fn confirms_session_refusal(
+        &self,
+        token: &AccessToken,
+        refusal: MusicSessionRefusal,
+    ) -> bool {
+        !token.is_invalidated()
+            && self.account.lock().is_ok_and(|cache| {
+                cache.epoch == refusal.0
+                    && cache
+                        .validated
+                        .as_ref()
+                        .is_some_and(|(key, _)| *key == Self::token_key(token))
+            })
+    }
+
     fn token_key(token: &AccessToken) -> [u8; 32] {
         digest(&SHA256, token.expose().as_bytes())
             .as_ref()
@@ -490,12 +533,11 @@ impl MusicService {
     }
     fn account_id(&self, token: &AccessToken) -> Result<String, MusicError> {
         check_token(token)?;
-        self.account
-            .lock()
-            .map_err(|_| MusicError::Configuration)?
+        let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
+        cache
             .validated
             .as_ref()
-            .filter(|(key, _)| *key == Self::token_key(token))
+            .filter(|(key, _)| !cache.suspended && *key == Self::token_key(token))
             .map(|(_, uid)| uid.clone())
             .ok_or(MusicError::Unauthenticated)
     }
@@ -541,7 +583,7 @@ impl MusicService {
         let (_, uid) = cache
             .validated
             .as_ref()
-            .filter(|(accepted, _)| *accepted == key)
+            .filter(|(accepted, _)| !cache.suspended && *accepted == key)
             .ok_or(MusicError::Unauthenticated)?;
         Ok(SearchBinding {
             epoch: cache.epoch,
@@ -565,6 +607,7 @@ impl MusicService {
         let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
         if token.is_invalidated()
             || cache.epoch != binding.epoch
+            || (cache.suspended && error != Some(MusicError::AccessDenied))
             || Self::token_key(token) != binding.token_key
             || !cache
                 .validated
@@ -1102,6 +1145,19 @@ impl MusicService {
         form: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<Response, MusicError> {
         check_token(token)?;
+        let epoch = {
+            let cache = self.account.lock().map_err(|_| MusicError::Configuration)?;
+            if cache.suspended {
+                return Err(MusicError::Unauthenticated);
+            }
+            self.refusal.as_ref().and_then(|_| {
+                cache
+                    .validated
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key == Self::token_key(token))
+                    .then_some(cache.epoch)
+            })
+        };
         let mut url = self.origin.clone();
         {
             let mut segments = url
@@ -1138,6 +1194,11 @@ impl MusicService {
         }
         let response = request.send().map_err(network_error)?;
         let status = response.status().as_u16();
+        if status == 401
+            && let (Some(refusal), Some(epoch)) = (&self.refusal, epoch)
+        {
+            let _ = refusal.set(epoch);
+        }
         if status == 403 {
             return Err(read_body(response)
                 .map(|body| forbidden_error(&body))

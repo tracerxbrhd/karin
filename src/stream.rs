@@ -217,7 +217,7 @@ pub struct DeliveryReport {
 }
 
 impl DeliveryReport {
-    fn new(category: DeliveryCategory, http_status: Option<u16>) -> Self {
+    pub(crate) fn new(category: DeliveryCategory, http_status: Option<u16>) -> Self {
         Self {
             stage: DeliveryStage::Info,
             category,

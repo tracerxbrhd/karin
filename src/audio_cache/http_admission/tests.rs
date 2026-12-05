@@ -251,6 +251,123 @@ fn refused_private_http_records_are_fenced_before_worker_and_across_reopen() {
 }
 
 #[test]
+fn durable_network_suspension_survives_retirement_io_failure_in_a_new_process() {
+    const CHILD: &str = "KARIN_TEST_SUSPENDED_AUDIO_NAMESPACE";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let cache = AudioCache::open_namespace(
+            Sandbox::reopen(path.into()).unwrap(),
+            Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+                PrivateHttpCachePolicy,
+            ))),
+            1,
+            100_000,
+        )
+        .unwrap();
+        let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+        let rejected = ResourceKey::track("101").unwrap();
+        let unaffected = ResourceKey::track("102").unwrap();
+        assert_eq!(
+            cache.get_offline(&lease, rejected).unwrap_err(),
+            CacheError::Revoked
+        );
+        assert!(!cache.offline_availability(&lease, rejected).unwrap());
+        assert_eq!(
+            cache
+                .get_offline(&lease, unaffected)
+                .unwrap()
+                .unwrap()
+                .admit()
+                .unwrap()
+                .as_ref(),
+            structural_mp3()
+        );
+        let lease = cache.bind(Some(account(2))).unwrap().unwrap();
+        assert!(cache.offline_availability(&lease, rejected).unwrap());
+        return;
+    }
+
+    let (sandbox, cache, original, rejected) = fixture();
+    let unaffected = ResourceKey::track("102").unwrap();
+    let second = cache.bind(Some(account(2))).unwrap().unwrap();
+    let check = cache.begin_online_check(&second, rejected).unwrap();
+    cache.observe_verified_online(&second, check).unwrap();
+    publish_http_record(
+        &cache,
+        &second,
+        rejected,
+        "private",
+        Some(application_binding()),
+        1,
+    );
+    let lease = cache.bind(Some(account(1))).unwrap().unwrap();
+    assert!(matches!(
+        cache.begin_network(&original, rejected),
+        Err(CacheError::Cancelled)
+    ));
+    for resource in [rejected, unaffected] {
+        let check = cache.begin_online_check(&lease, resource).unwrap();
+        cache.observe_verified_online(&lease, check).unwrap();
+        publish_http_record(
+            &cache,
+            &lease,
+            resource,
+            "private",
+            Some(application_binding()),
+            1,
+        );
+    }
+    let old_hit = cache.get_offline(&lease, rejected).unwrap().unwrap();
+    let unaffected_hit = cache.get_offline(&lease, unaffected).unwrap().unwrap();
+    let first = cache.begin_network(&lease, rejected).unwrap().unwrap();
+    let overlapping = cache.begin_network(&lease, rejected).unwrap().unwrap();
+    assert_eq!(old_hit.admit_file().unwrap_err(), CacheError::Revoked);
+    assert!(unaffected_hit.admit_file().is_ok());
+    drop(first);
+    assert_eq!(
+        cache.get_offline(&lease, rejected).unwrap_err(),
+        CacheError::Revoked
+    );
+    drop(overlapping);
+    assert!(cache.offline_availability(&lease, rejected).unwrap());
+
+    let request = cache.begin_network(&lease, rejected).unwrap().unwrap();
+    let io = cache.io().unwrap();
+    request.deny();
+    let retirement = cache.fence_playback_refusal(&lease, rejected).unwrap();
+    assert_eq!(
+        cache.retire_playback_refusal(retirement),
+        Err(CacheError::Busy)
+    );
+    drop(request); // Its final disk slot stays held even after the bounded retry.
+    drop(io);
+    let path = cache.path(cache.identity(&lease, rejected).unwrap().key());
+    assert!(path.join("http").is_file() && path.join("media.bin").is_file());
+    assert!(crate::audio_cache::offline::persisted_refusal(&path).unwrap());
+    assert_eq!(
+        cache.get_offline(&lease, rejected).unwrap_err(),
+        CacheError::Revoked
+    );
+    drop(cache);
+
+    let module = module_path!().split_once("::").unwrap().1;
+    let selector = format!(
+        "{module}::durable_network_suspension_survives_retirement_io_failure_in_a_new_process"
+    );
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &selector, "--test-threads=1"])
+        .env(CHILD, &sandbox.path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "child status {:?}: {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
+#[test]
 fn uncertain_record_location_leaves_the_resource_fenced() {
     let (_sandbox, cache, lease, track) = fixture();
     publish_http_record(

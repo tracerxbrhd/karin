@@ -458,9 +458,9 @@ impl CacheBudget {
                     }
                     bytes = bytes.checked_add(m.len()).ok_or(BudgetError::Limit)?;
                     if name == "header" {
-                        bytes = bytes
-                            .checked_add(crate::audio_cache::audio_description_size(&child.path()))
-                            .ok_or(BudgetError::Limit)?;
+                        let description = crate::audio_cache::audio_description_size(&child.path())
+                            .map_err(|_| BudgetError::Unavailable)?;
+                        bytes = bytes.checked_add(description).ok_or(BudgetError::Limit)?;
                     }
                     count += 1;
                 }

@@ -3,6 +3,7 @@
 //! This is not a new playback cycle, player, radio session or saved resource.
 
 use super::*;
+use crate::i18n::tr;
 use crate::playback::PlaybackSourceKind;
 
 #[derive(Clone, Copy)]
@@ -266,7 +267,10 @@ impl Controller {
         };
         if position_unavailable {
             self.cancel_source_renewal();
-            let message = "Сохранённая позиция недоступна. Воспроизведение остаётся на паузе. Чтобы начать сначала, выберите трек в списке.";
+            let message = tr!(
+                "Сохранённая позиция недоступна. Воспроизведение остаётся на паузе. Чтобы начать сначала, выберите трек в списке.",
+                "The saved position is unavailable. Playback is paused. Select the track from the list to start again."
+            );
             let mut player = self.player.borrow_mut();
             player.failure = Some(Failure::Engine(PlaybackError::NotSeekable));
             player.owned_error = Some(message.to_owned());
@@ -276,9 +280,10 @@ impl Controller {
                 .and_then(|controller| controller.snapshot().last_error)
                 .map(|error| (player.serial, error));
             drop(player);
-            self.widgets
-                .status
-                .set_title("Не удалось продолжить с сохранённого места");
+            self.widgets.status.set_title(tr!(
+                "Не удалось продолжить с сохранённого места",
+                "Could not resume from the saved position"
+            ));
             self.widgets.status.set_subtitle(message);
             self.render_controls();
             return;
@@ -304,7 +309,7 @@ impl Controller {
         }
         self.widgets
             .status
-            .set_title("Возобновляем воспроизведение…");
+            .set_title(tr!("Возобновляем воспроизведение…", "Resuming playback…"));
         self.widgets.status.set_subtitle("");
         self.widgets.player_status.set_tooltip_text(None);
         self.begin_source_renewal();
@@ -582,12 +587,16 @@ impl Controller {
                 player.renewal = None;
                 player.requested = false;
                 player.reported_error = snapshot.last_error.map(|error| (player.serial, error));
-                let message = "Не удалось восстановить сохранённую позицию. Воспроизведение остаётся на паузе; источник не поддерживает эту перемотку.";
+                let message = tr!(
+                    "Не удалось восстановить сохранённую позицию. Воспроизведение остаётся на паузе; источник не поддерживает эту перемотку.",
+                    "The source cannot seek to the saved position. Playback is paused."
+                );
                 player.owned_error = Some(message.to_owned());
                 drop(player);
-                self.widgets
-                    .status
-                    .set_title("Не удалось продолжить с сохранённого места");
+                self.widgets.status.set_title(tr!(
+                    "Не удалось продолжить с сохранённого места",
+                    "Could not resume from the saved position"
+                ));
                 self.widgets.status.set_subtitle(message);
                 self.render_controls();
                 true

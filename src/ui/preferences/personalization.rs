@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::i18n::{Text, tr};
 use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
@@ -15,13 +16,31 @@ mod preview;
 
 use preview::Preview;
 
-const PRESETS: [(&str, AccentColor); 6] = [
-    ("Синий", AccentColor::new(0x35, 0x84, 0xe4)),
-    ("Бирюзовый", AccentColor::new(0x21, 0x9e, 0x9a)),
-    ("Зелёный", AccentColor::new(0x2e, 0xa0, 0x62)),
-    ("Оранжевый", AccentColor::new(0xca, 0x62, 0x26)),
-    ("Розовый", AccentColor::new(0xc1, 0x4d, 0x79)),
-    ("Фиолетовый", AccentColor::new(0x82, 0x57, 0xc9)),
+const PRESETS: [(Text, AccentColor); 6] = [
+    (
+        Text::new("Синий", "Blue"),
+        AccentColor::new(0x35, 0x84, 0xe4),
+    ),
+    (
+        Text::new("Бирюзовый", "Teal"),
+        AccentColor::new(0x21, 0x9e, 0x9a),
+    ),
+    (
+        Text::new("Зелёный", "Green"),
+        AccentColor::new(0x2e, 0xa0, 0x62),
+    ),
+    (
+        Text::new("Оранжевый", "Orange"),
+        AccentColor::new(0xca, 0x62, 0x26),
+    ),
+    (
+        Text::new("Розовый", "Pink"),
+        AccentColor::new(0xc1, 0x4d, 0x79),
+    ),
+    (
+        Text::new("Фиолетовый", "Purple"),
+        AccentColor::new(0x82, 0x57, 0xc9),
+    ),
 ];
 
 pub(super) struct PersonalizationPage {
@@ -51,18 +70,22 @@ impl PersonalizationPage {
             NowPlayingBackground, PlayerBarLayout,
         };
 
-        let mut page = Page::new("personalization", "Персонализация", "karin-sun-symbolic");
+        let mut page = Page::new(
+            "personalization",
+            tr!("Персонализация", "Personalization"),
+            "karin-sun-symbolic",
+        );
 
         let preview_context = Rc::new(Cell::new(state.values.borrow().personalization));
-        let appearance = group(&mut page, "appearance", "Оформление");
+        let appearance = group(&mut page, "appearance", tr!("Оформление", "Appearance"));
         let scheme = preview_choice(
             state,
             &preview_context,
-            ("appearance", "Цветовая схема"),
+            ("appearance", tr!("Цветовая схема", "Color Scheme")),
             &[
-                ("Системная", Appearance::System),
-                ("Светлая", Appearance::Light),
-                ("Тёмная", Appearance::Dark),
+                (tr!("Системная", "System"), Appearance::System),
+                (tr!("Светлая", "Light"), Appearance::Light),
+                (tr!("Тёмная", "Dark"), Appearance::Dark),
             ],
             Preview::Scheme,
             |values, selected| values.appearance = selected,
@@ -70,11 +93,11 @@ impl PersonalizationPage {
         let accent = preview_choice(
             state,
             &preview_context,
-            ("accent-mode", "Акцентный цвет"),
+            ("accent-mode", tr!("Акцентный цвет", "Accent Color")),
             &[
-                ("Системный", AccentMode::System),
-                ("По обложке", AccentMode::Adaptive),
-                ("Свой цвет", AccentMode::Custom),
+                (tr!("Системный", "System"), AccentMode::System),
+                (tr!("По обложке", "From Artwork"), AccentMode::Adaptive),
+                (tr!("Свой цвет", "Custom Color"), AccentMode::Custom),
             ],
             Preview::Accent,
             |values, selected| values.personalization.accent_mode = selected,
@@ -84,7 +107,7 @@ impl PersonalizationPage {
         let color_row = gtk::Box::new(gtk::Orientation::Vertical, 6);
         color_row.add_css_class("karin-preference-choice");
         let custom_title = gtk::Label::builder()
-            .label("Свой акцент")
+            .label(tr!("Свой акцент", "Custom Accent"))
             .xalign(0.0)
             .css_classes(["heading"])
             .build();
@@ -92,14 +115,17 @@ impl PersonalizationPage {
         color_row.set_widget_name("preferences-custom-accent-row");
         let color = gtk::ColorDialogButton::new(Some(
             gtk::ColorDialog::builder()
-                .title("Акцентный цвет")
+                .title(tr!("Акцентный цвет", "Accent Color"))
                 .with_alpha(false)
                 .modal(true)
                 .build(),
         ));
         color.set_widget_name("preferences-custom-accent");
         color.set_valign(gtk::Align::Center);
-        color.update_property(&[gtk::accessible::Property::Label("Выбрать акцентный цвет")]);
+        color.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Выбрать акцентный цвет",
+            "Choose Accent Color"
+        ))]);
         color.connect_rgba_notify({
             let state = Rc::clone(state);
             move |button| {
@@ -115,6 +141,7 @@ impl PersonalizationPage {
         });
         let mut preset_buttons = Vec::new();
         for (index, (name, value)) in PRESETS.into_iter().enumerate() {
+            let name = name.get();
             let button = accent_preset(state, index, name, value);
             button.set_group(preset_buttons.first());
             preset_buttons.push(button);
@@ -138,15 +165,18 @@ impl PersonalizationPage {
         appearance.add(&color_row);
         page.add("interface-style", styles);
 
-        let layout = group(&mut page, "layout", "Компоновка");
+        let layout = group(&mut page, "layout", tr!("Компоновка", "Layout"));
         let navigation = preview_choice(
             state,
             &preview_context,
-            ("navigation-position", "Где расположить навигацию"),
+            (
+                "navigation-position",
+                tr!("Где расположить навигацию", "Navigation Position"),
+            ),
             &[
-                ("Сверху", NavigationPosition::Top),
-                ("Слева", NavigationPosition::Left),
-                ("Справа", NavigationPosition::Right),
+                (tr!("Сверху", "Top"), NavigationPosition::Top),
+                (tr!("Слева", "Left"), NavigationPosition::Left),
+                (tr!("Справа", "Right"), NavigationPosition::Right),
             ],
             Preview::Navigation,
             |values, selected| values.personalization.navigation_position = selected,
@@ -154,11 +184,23 @@ impl PersonalizationPage {
         let labels = preview_choice(
             state,
             &preview_context,
-            ("navigation-presentation", "Отображение навигации"),
+            (
+                "navigation-presentation",
+                tr!("Отображение навигации", "Navigation Labels"),
+            ),
             &[
-                ("Автоматически", NavigationPresentation::Auto),
-                ("Только значки", NavigationPresentation::Icons),
-                ("Значки и подписи", NavigationPresentation::Labels),
+                (
+                    tr!("Автоматически", "Automatic"),
+                    NavigationPresentation::Auto,
+                ),
+                (
+                    tr!("Только значки", "Icons Only"),
+                    NavigationPresentation::Icons,
+                ),
+                (
+                    tr!("Значки и подписи", "Icons and Labels"),
+                    NavigationPresentation::Labels,
+                ),
             ],
             Preview::NavigationPresentation,
             |values, selected| values.personalization.navigation_presentation = selected,
@@ -166,10 +208,13 @@ impl PersonalizationPage {
         let info = preview_choice(
             state,
             &preview_context,
-            ("info-panel-position", "Информационная панель"),
+            (
+                "info-panel-position",
+                tr!("Информационная панель", "Information Panel"),
+            ),
             &[
-                ("Справа", InfoPanelPosition::Right),
-                ("Слева", InfoPanelPosition::Left),
+                (tr!("Справа", "Right"), InfoPanelPosition::Right),
+                (tr!("Слева", "Left"), InfoPanelPosition::Left),
             ],
             Preview::Info,
             |values, selected| values.personalization.info_panel_position = selected,
@@ -177,10 +222,10 @@ impl PersonalizationPage {
         let footer = preview_choice(
             state,
             &preview_context,
-            ("player-bar-layout", "Нижний плеер"),
+            ("player-bar-layout", tr!("Нижний плеер", "Bottom Player")),
             &[
-                ("Стандартный", PlayerBarLayout::Standard),
-                ("Компактный", PlayerBarLayout::Compact),
+                (tr!("Стандартный", "Standard"), PlayerBarLayout::Standard),
+                (tr!("Компактный", "Compact"), PlayerBarLayout::Compact),
             ],
             Preview::Footer,
             |values, selected| values.personalization.player_bar_layout = selected,
@@ -188,10 +233,13 @@ impl PersonalizationPage {
         let density = preview_choice(
             state,
             &preview_context,
-            ("interface-density", "Плотность интерфейса"),
+            (
+                "interface-density",
+                tr!("Плотность интерфейса", "Interface Density"),
+            ),
             &[
-                ("Стандартная", InterfaceDensity::Standard),
-                ("Компактная", InterfaceDensity::Compact),
+                (tr!("Стандартная", "Standard"), InterfaceDensity::Standard),
+                (tr!("Компактная", "Compact"), InterfaceDensity::Compact),
             ],
             Preview::Density,
             |values, selected| values.personalization.interface_density = selected,
@@ -201,7 +249,11 @@ impl PersonalizationPage {
             layout.add(&choice.row);
         }
 
-        let player = group(&mut page, "now-playing", "Сейчас играет");
+        let player = group(
+            &mut page,
+            "now-playing",
+            tr!("Сейчас играет", "Now Playing"),
+        );
         let player_controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
         player_controls.set_widget_name("preferences-now-playing-controls");
         // PreferencesGroup puts PreferencesRows in a separate list above
@@ -210,12 +262,21 @@ impl PersonalizationPage {
         let background = preview_choice(
             state,
             &preview_context,
-            ("now-playing-background", "Фон"),
+            ("now-playing-background", tr!("Фон", "Background")),
             &[
-                ("Системный", NowPlayingBackground::System),
-                ("Градиент по обложке", NowPlayingBackground::Gradient),
-                ("Мягкое свечение", NowPlayingBackground::Glow),
-                ("Цвета обложки", NowPlayingBackground::Atmosphere),
+                (tr!("Системный", "System"), NowPlayingBackground::System),
+                (
+                    tr!("Градиент по обложке", "Artwork Gradient"),
+                    NowPlayingBackground::Gradient,
+                ),
+                (
+                    tr!("Мягкое свечение", "Soft Glow"),
+                    NowPlayingBackground::Glow,
+                ),
+                (
+                    tr!("Цвета обложки", "Artwork Colors"),
+                    NowPlayingBackground::Atmosphere,
+                ),
             ],
             Preview::Background,
             |values, selected| values.personalization.now_playing_background = selected,
@@ -226,18 +287,29 @@ impl PersonalizationPage {
             (
                 "now-playing-visualization",
                 "visualization",
-                "Визуализация звука",
+                tr!("Визуализация звука", "Audio Visualization"),
             ),
             [
-                ("off", "Выключена", NowPlayingVisualization::Off),
-                ("wave", "Световая волна", NowPlayingVisualization::Wave),
-                ("spectrum", "Спектр", NowPlayingVisualization::Spectrum),
+                ("off", tr!("Выключена", "Off"), NowPlayingVisualization::Off),
+                (
+                    "wave",
+                    tr!("Световая волна", "Light Wave"),
+                    NowPlayingVisualization::Wave,
+                ),
+                (
+                    "spectrum",
+                    tr!("Спектр", "Spectrum"),
+                    NowPlayingVisualization::Spectrum,
+                ),
             ],
             |values, selected| values.personalization.now_playing_visualization = selected,
         );
         player_controls.append(&visualization.row);
         let mini_visualization = adw::SwitchRow::builder()
-            .title("Показывать спектр в Karin Mini")
+            .title(tr!(
+                "Показывать спектр в Karin Mini",
+                "Show Spectrum in Karin Mini"
+            ))
             .title_lines(0)
             .use_markup(false)
             .build();
@@ -259,10 +331,16 @@ impl PersonalizationPage {
         let now_playing = preview_choice(
             state,
             &preview_context,
-            ("now-playing-layout", "Размещение разделов"),
+            (
+                "now-playing-layout",
+                tr!("Размещение разделов", "Section Layout"),
+            ),
             &[
-                ("Автоматически", NowPlayingLayout::Auto),
-                ("Один раздел", NowPlayingLayout::Vertical),
+                (tr!("Автоматически", "Automatic"), NowPlayingLayout::Auto),
+                (
+                    tr!("Один раздел", "One Section"),
+                    NowPlayingLayout::Vertical,
+                ),
             ],
             Preview::NowPlaying,
             |values, selected| values.personalization.now_playing_layout = selected,
@@ -270,8 +348,11 @@ impl PersonalizationPage {
 
         player_controls.append(&now_playing.row);
 
-        let restore = group(&mut page, "restore", "Восстановление");
-        let reset = gtk::Button::with_label("Восстановить стандартное оформление");
+        let restore = group(&mut page, "restore", tr!("Восстановление", "Reset"));
+        let reset = gtk::Button::with_label(tr!(
+            "Восстановить стандартное оформление",
+            "Restore Default Appearance"
+        ));
         reset.set_widget_name("preferences-reset-appearance");
         reset.set_halign(gtk::Align::Start);
         reset.connect_clicked({
@@ -510,9 +591,17 @@ fn preview_choice<T: Copy + 'static>(
         content.append(&artwork);
         content.append(&caption);
         let hint = match example {
-            Preview::NavigationPresentation(NavigationPresentation::Auto) => Some("По ширине окна"),
-            Preview::NowPlaying(NowPlayingLayout::Auto) => Some("Боковая панель в широком окне"),
-            Preview::NowPlaying(NowPlayingLayout::Vertical) => Some("Текущий раздел на всю ширину"),
+            Preview::NavigationPresentation(NavigationPresentation::Auto) => {
+                Some(tr!("По ширине окна", "Fit to Window"))
+            }
+            Preview::NowPlaying(NowPlayingLayout::Auto) => Some(tr!(
+                "Боковая панель в широком окне",
+                "Side Panel in Wide Windows"
+            )),
+            Preview::NowPlaying(NowPlayingLayout::Vertical) => Some(tr!(
+                "Текущий раздел на всю ширину",
+                "Full-Width Active Section"
+            )),
             _ => None,
         };
         if let Some(hint) = hint {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linux StatusNotifierItem and its static DBusMenu.
 
+use crate::i18n::tr;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -688,8 +689,8 @@ fn menu_property(name: &str) -> glib::Variant {
 fn menu_properties(id: i32, names: &[String]) -> Option<Properties> {
     let (name, value) = match id {
         ROOT => ("children-display", "submenu"),
-        OPEN => ("label", "Открыть Karin"),
-        QUIT => ("label", "Выйти из Karin"),
+        OPEN => ("label", tr!("Открыть Karin", "Open Karin")),
+        QUIT => ("label", tr!("Выйти из Karin", "Quit Karin")),
         _ => return None,
     };
     let mut properties = Properties::new();

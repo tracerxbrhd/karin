@@ -2,6 +2,7 @@
 //! One deliberate native playlist write, with server confirmation and no replay.
 
 use super::*;
+use crate::i18n::tr;
 use crate::music::{interactions::InteractionError, playlist_creation::PlaylistVisibility};
 
 struct State {
@@ -52,7 +53,10 @@ impl Form {
         if !supported {
             self.state.uncertain.set(true);
             self.message(
-                "Создание плейлистов сейчас недоступно для этого аккаунта.",
+                tr!(
+                    "Создание плейлистов сейчас недоступно для этого аккаунта.",
+                    "Playlist creation is unavailable for this account."
+                ),
                 true,
             );
             if let Some(refresh) = self.refresh.upgrade() {
@@ -60,10 +64,13 @@ impl Form {
             }
         } else if other_busy {
             self.state.waiting_other.set(true);
-            self.message("Другая правка библиотеки ещё выполняется. Создание станет доступно после её завершения.",false);
+            self.message(tr!("Другая правка библиотеки ещё выполняется. Создание станет доступно после её завершения.", "Another library edit is in progress. You can create a playlist when it finishes."),false);
         } else if self.state.waiting_other.replace(false) && !self.state.uncertain.get() {
             self.message(
-                "Плейлист появится в вашей библиотеке после проверки результата.",
+                tr!(
+                    "Плейлист появится в вашей библиотеке после проверки результата.",
+                    "Your playlist appears in your library once Karin verifies it."
+                ),
                 false,
             );
         }
@@ -96,13 +103,14 @@ impl Form {
         }
         if let Some(cancel) = self.cancel.upgrade() {
             cancel.set_label(if busy {
-                "Закрыть"
+                tr!("Закрыть", "Close")
             } else {
-                "Отмена"
+                tr!("Отмена", "Cancel")
             });
-            cancel.set_tooltip_text(
-                busy.then_some("Создание уже началось. Закрытие окна не отменяет его."),
-            );
+            cancel.set_tooltip_text(busy.then_some(tr!(
+                "Создание уже началось. Закрытие окна не отменяет его.",
+                "Playlist creation has started and continues after you close this window."
+            )));
         }
     }
 
@@ -154,7 +162,7 @@ impl Controller {
             return;
         };
         let dialog = adw::Dialog::builder()
-            .title("Новый плейлист")
+            .title(tr!("Новый плейлист", "New Playlist"))
             .content_width(420)
             .content_height(360)
             .build();
@@ -163,9 +171,9 @@ impl Controller {
         let header = adw::HeaderBar::new();
         header.set_show_start_title_buttons(false);
         header.set_show_end_title_buttons(false);
-        let cancel = gtk::Button::with_label("Отмена");
+        let cancel = gtk::Button::with_label(tr!("Отмена", "Cancel"));
         cancel.set_widget_name("music-create-playlist-cancel");
-        let create = gtk::Button::with_label("Создать");
+        let create = gtk::Button::with_label(tr!("Создать", "Create"));
         create.set_widget_name("music-create-playlist-submit");
         create.add_css_class("suggested-action");
         create.set_sensitive(false);
@@ -177,22 +185,34 @@ impl Controller {
         super::super::margins(&body, 18);
         let group = adw::PreferencesGroup::new();
         let title = adw::EntryRow::new();
-        title.set_title("Название");
+        title.set_title(tr!("Название", "Name"));
         title.set_widget_name("music-create-playlist-title");
         group.add(&title);
         let visibility = adw::ComboRow::new();
         visibility.set_widget_name("music-create-playlist-visibility");
-        visibility.set_title("Доступ");
-        visibility.set_model(Some(&gtk::StringList::new(&["Только я", "Все"])));
+        visibility.set_title(tr!("Доступ", "Access"));
+        visibility.set_model(Some(&gtk::StringList::new(&[
+            tr!("Только я", "Only Me"),
+            tr!("Все", "All"),
+        ])));
         visibility.set_selected(0);
-        visibility.set_subtitle("Личный плейлист виден только вам.");
+        visibility.set_subtitle(tr!(
+            "Личный плейлист виден только вам.",
+            "Only you can see a private playlist."
+        ));
         visibility.set_title_lines(0);
         visibility.set_subtitle_lines(0);
         visibility.connect_selected_notify(|row| {
             row.set_subtitle(if row.selected() == 0 {
-                "Личный плейлист виден только вам."
+                tr!(
+                    "Личный плейлист виден только вам.",
+                    "Only you can see a private playlist."
+                )
             } else {
-                "Открытый плейлист доступен другим пользователям."
+                tr!(
+                    "Открытый плейлист доступен другим пользователям.",
+                    "Other users can see a public playlist."
+                )
             });
         });
         group.add(&visibility);
@@ -203,7 +223,10 @@ impl Controller {
         progress.set_visible(false);
         body.append(&progress);
         let message = text(
-            "Плейлист появится в вашей библиотеке после проверки результата.",
+            tr!(
+                "Плейлист появится в вашей библиотеке после проверки результата.",
+                "Your playlist appears in your library once Karin verifies it."
+            ),
             "dim-label",
         );
         message.set_widget_name("music-create-playlist-message");
@@ -212,7 +235,8 @@ impl Controller {
         message.set_width_chars(1);
         message.set_hexpand(true);
         body.append(&message);
-        let refresh = gtk::Button::with_label("Обновить мои плейлисты");
+        let refresh =
+            gtk::Button::with_label(tr!("Обновить мои плейлисты", "Refresh My Playlists"));
         refresh.set_widget_name("music-create-playlist-refresh");
         refresh.set_halign(gtk::Align::Start);
         refresh.set_visible(false);
@@ -251,12 +275,18 @@ impl Controller {
                 form.sync();
                 if !entry.text().is_empty() && !valid_title(&entry.text()) {
                     form.message(
-                        "Введите название от 1 до 200 символов без переносов строк.",
+                        tr!(
+                            "Введите название от 1 до 200 символов без переносов строк.",
+                            "Enter a name of 1–200 characters without line breaks."
+                        ),
                         true,
                     );
                 } else if !form.state.busy.get() && !form.state.uncertain.get() {
                     form.message(
-                        "Плейлист появится в вашей библиотеке после проверки результата.",
+                        tr!(
+                            "Плейлист появится в вашей библиотеке после проверки результата.",
+                            "Your playlist appears in your library once Karin verifies it."
+                        ),
                         false,
                     );
                 }
@@ -337,12 +367,18 @@ impl Controller {
             0 => PlaylistVisibility::Private,
             1 => PlaylistVisibility::Public,
             _ => {
-                form.message("Выберите, кому будет доступен плейлист.", true);
+                form.message(
+                    tr!(
+                        "Выберите, кому будет доступен плейлист.",
+                        "Choose who can access the playlist."
+                    ),
+                    true,
+                );
                 return;
             }
         };
         if self.mutation_busy.replace(true) {
-            form.message("Другая правка библиотеки ещё выполняется. Создание не началось; повторите действие после её завершения.", false);
+            form.message(tr!("Другая правка библиотеки ещё выполняется. Создание не началось; повторите действие после её завершения.", "Another library edit is in progress. Try creating the playlist when it finishes."), false);
             return;
         }
         let title = title.text().trim().to_owned();
@@ -351,7 +387,13 @@ impl Controller {
         let mode = self.widgets.library_mode.selected();
         self.invalidate_creation_reads();
         form.state.busy.set(true);
-        form.message("Создаём и проверяем плейлист…", false);
+        form.message(
+            tr!(
+                "Создаём и проверяем плейлист…",
+                "Creating and verifying playlist…"
+            ),
+            false,
+        );
         form.sync();
         let cache = self.persistent_cache();
         self.run(
@@ -453,22 +495,40 @@ fn valid_title(value: &str) -> bool {
 fn creation_message(error: InteractionError) -> &'static str {
     match error {
         InteractionError::WriteOutcomeUnknown => {
-            "Создание могло завершиться, но надёжный ответ не получен. Обновите мои плейлисты; повторно создавать плейлист автоматически не будем."
+            tr!(
+                "Создание могло завершиться, но надёжный ответ не получен. Обновите мои плейлисты; повторно создавать плейлист автоматически не будем.",
+                "The playlist may have been created. Refresh My Playlists. Karin won't repeat the creation request automatically."
+            )
         }
         InteractionError::ConfirmationUnavailable => {
-            "Плейлист отправлен на создание, но результат не удалось проверить. Обновите мои плейлисты, чтобы увидеть актуальное состояние."
+            tr!(
+                "Плейлист отправлен на создание, но результат не удалось проверить. Обновите мои плейлисты, чтобы увидеть актуальное состояние.",
+                "Karin sent the creation request but could not verify the result. Refresh My Playlists to see the current list."
+            )
         }
         InteractionError::ConfirmationMismatch => {
-            "Сервис не подтвердил ожидаемые название, доступ или владельца. Обновите мои плейлисты перед новой попыткой."
+            tr!(
+                "Сервис не подтвердил ожидаемые название, доступ или владельца. Обновите мои плейлисты перед новой попыткой.",
+                "The service could not verify the playlist name, access or owner. Refresh My Playlists before trying again."
+            )
         }
         InteractionError::Conflict => {
-            "Библиотека изменилась. Обновите мои плейлисты перед новой попыткой."
+            tr!(
+                "Библиотека изменилась. Обновите мои плейлисты перед новой попыткой.",
+                "The library changed. Refresh My Playlists before trying again."
+            )
         }
         InteractionError::Music(error) if matches!(error.http_status(), Some(403 | 451)) => {
-            "Создание плейлистов сейчас недоступно для этого аккаунта. Остальная библиотека продолжает работать."
+            tr!(
+                "Создание плейлистов сейчас недоступно для этого аккаунта. Остальная библиотека продолжает работать.",
+                "Playlist creation is unavailable for this account. The rest of your library remains available."
+            )
         }
         InteractionError::Music(MusicError::InvalidInput) => {
-            "Проверьте название: от 1 до 200 символов без переносов строк."
+            tr!(
+                "Проверьте название: от 1 до 200 символов без переносов строк.",
+                "Check the name. Use 1–200 characters without line breaks."
+            )
         }
         InteractionError::Music(error) => super::music_error_message(error).1,
     }

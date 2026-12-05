@@ -2,6 +2,7 @@
 //! Account-scoped music discovery. Catalog and transport use the shared routes.
 
 use super::{home::carousel::Rail, *};
+use crate::i18n::{Text, tr, tr_format};
 use crate::{
     music::{
         SearchPlaylist,
@@ -33,12 +34,24 @@ enum Source {
 impl Source {
     fn error(self) -> &'static str {
         match self {
-            Self::Landing => "Не удалось обновить подборки Яндекс Музыки.",
-            Self::Scenarios => "Не удалось обновить сценарии «Моей волны».",
-            Self::Chart => "Не удалось обновить чарт.",
-            Self::Mixes => "Не удалось обновить миксы.",
-            Self::Tracks => "Не удалось получить треки из ваших подборок.",
-            Self::PersonalReleases => "Не удалось обновить ваши новые релизы.",
+            Self::Landing => tr!(
+                "Не удалось обновить подборки Яндекс Музыки.",
+                "Could not refresh Yandex Music selections."
+            ),
+            Self::Scenarios => tr!(
+                "Не удалось обновить сценарии «Моей волны».",
+                "Could not refresh My Wave modes."
+            ),
+            Self::Chart => tr!("Не удалось обновить чарт.", "Could not refresh the chart."),
+            Self::Mixes => tr!("Не удалось обновить миксы.", "Could not refresh mixes."),
+            Self::Tracks => tr!(
+                "Не удалось получить треки из ваших подборок.",
+                "Could not load tracks from your selections."
+            ),
+            Self::PersonalReleases => tr!(
+                "Не удалось обновить ваши новые релизы.",
+                "Could not refresh your new releases."
+            ),
         }
     }
 }
@@ -75,8 +88,8 @@ impl Shelf {
         row.append(&heading(title, "title-3", 2));
         let rail = Rail::discovery_shelf(
             name,
-            &format!("{title}: прокрутить влево"),
-            &format!("{title}: прокрутить вправо"),
+            &tr_format!("{title}: прокрутить влево", "{title}: Scroll Left"),
+            &tr_format!("{title}: прокрутить вправо", "{title}: Scroll Right"),
         );
         for arrow in [&rail.backwards, &rail.forwards] {
             row.append(arrow);
@@ -92,18 +105,18 @@ impl Shelf {
             let title = item.title();
             let (action, subtitle) = match &item {
                 HomeRecommendation::Album { artists, .. } => (
-                    "Открыть альбом",
+                    tr!("Открыть альбом", "Open Album"),
                     if artists.is_empty() {
-                        "Новый релиз".into()
+                        tr!("Новый релиз", "New Release").into()
                     } else {
                         artists.join(", ")
                     },
                 ),
                 HomeRecommendation::Playlist(playlist) => (
-                    "Открыть плейлист",
+                    tr!("Открыть плейлист", "Open Playlist"),
                     playlist
                         .track_count
-                        .map_or_else(|| "Плейлист".into(), track_count_text),
+                        .map_or_else(|| tr!("Плейлист", "Playlist").into(), track_count_text),
                 ),
             };
             let tile = discovery_tile(this, item.cover(), title, &subtitle, action);
@@ -121,7 +134,13 @@ impl Shelf {
     fn render_mixes(&self, this: &Rc<Controller>, generation: u64, mixes: &[DiscoveryMix]) {
         self.rail.set_cards(mixes.len(), |index| {
             let mix = &mixes[index];
-            let tile = discovery_tile(this, Some(&mix.cover), &mix.title, "", "Открыть миксы");
+            let tile = discovery_tile(
+                this,
+                Some(&mix.cover),
+                &mix.title,
+                "",
+                tr!("Открыть миксы", "Open Mixes"),
+            );
             let title = mix.title.clone();
             let destination = mix.destination.clone();
             connect_card(this, generation, &tile, move |this| {
@@ -167,7 +186,7 @@ struct TrackShelf {
 }
 
 impl TrackShelf {
-    const TITLE: &str = "Треки из ваших подборок";
+    const TITLE: Text = Text::new("Треки из ваших подборок", "Tracks from Your Selections");
 
     fn new() -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -175,7 +194,7 @@ impl TrackShelf {
         widget.set_visible(false);
         widget.set_hexpand(true);
         let rows = list();
-        widget.append(&heading(Self::TITLE, "title-3", 2));
+        widget.append(&heading(Self::TITLE.get(), "title-3", 2));
         widget.append(&rows);
         Self { widget, rows }
     }
@@ -191,7 +210,7 @@ impl TrackShelf {
         else {
             return;
         };
-        let context = context.with_display_name(Some(Arc::from(Self::TITLE)));
+        let context = context.with_display_name(Some(Arc::from(Self::TITLE.get())));
         for (index, track) in tracks.into_iter().take(TRACK_PREVIEW).enumerate() {
             let selected = context.with_current_index(index);
             this.track_row_source(&self.rows, track, Rc::new(move || selected.clone()));
@@ -233,9 +252,9 @@ impl Chart {
         widget.set_widget_name("music-discovery-chart");
         widget.set_visible(false);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        header.append(&heading("Чарт", "title-3", 2));
+        header.append(&heading(tr!("Чарт", "Chart"), "title-3", 2));
         let open = gtk::Button::builder()
-            .label("Весь чарт")
+            .label(tr!("Весь чарт", "Full Chart"))
             .valign(gtk::Align::Center)
             .build();
         open.add_css_class("flat");
@@ -300,7 +319,12 @@ impl Chart {
         if let Some(context) = context {
             for (index, ranked) in chart.tracks.into_iter().take(CHART_PREVIEW).enumerate() {
                 let selected = context.with_current_index(index);
-                let title = format!("{} место: {}", ranked.position, ranked.track.title);
+                let title = tr_format!(
+                    "{} место: {}",
+                    "Rank {}: {}",
+                    ranked.position,
+                    ranked.track.title
+                );
                 let row = this.track_row_source(
                     &self.rows,
                     ranked.track,
@@ -328,10 +352,19 @@ fn rank_badge(position: usize, progress: Option<DiscoveryChartProgress>) -> gtk:
     badge.append(&label);
     if let Some(progress) = progress {
         let (icon, description) = match progress {
-            Up => ("go-up-symbolic", "Поднялся в чарте"),
-            Down => ("go-down-symbolic", "Опустился в чарте"),
-            Same => ("list-remove-symbolic", "Позиция не изменилась"),
-            New => ("starred-symbolic", "Впервые в чарте"),
+            Up => (
+                "go-up-symbolic",
+                tr!("Поднялся в чарте", "Moved Up in Chart"),
+            ),
+            Down => (
+                "go-down-symbolic",
+                tr!("Опустился в чарте", "Moved Down in Chart"),
+            ),
+            Same => (
+                "list-remove-symbolic",
+                tr!("Позиция не изменилась", "Chart Position Unchanged"),
+            ),
+            New => ("starred-symbolic", tr!("Впервые в чарте", "New to Chart")),
         };
         let marker = gtk::Image::from_icon_name(icon);
         marker.set_pixel_size(10);
@@ -369,14 +402,14 @@ impl Discovery {
     pub(super) fn new() -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 16);
         widget.set_widget_name("music-discovery");
-        let heading = heading("Что послушать", "title-1", 1);
+        let heading = heading(tr!("Что послушать", "Discover"), "title-1", 1);
         heading.add_css_class("music-discovery-title");
         widget.append(&heading);
 
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         tabs.set_halign(gtk::Align::Start);
-        let personal_tab = section_switch("Для вас", "music-discovery-for-you");
-        let trends_tab = section_switch("Тренды", "music-discovery-trends");
+        let personal_tab = section_switch(tr!("Для вас", "For You"), "music-discovery-for-you");
+        let trends_tab = section_switch(tr!("Тренды", "Trends"), "music-discovery-trends");
         trends_tab.set_group(Some(&personal_tab));
         personal_tab.set_active(true);
         tabs.append(&personal_tab);
@@ -390,13 +423,24 @@ impl Discovery {
             .build();
         let personal_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
         let trends_page = gtk::Box::new(gtk::Orientation::Vertical, 23);
-        let personal = Shelf::new("music-discovery-personal", "Подборки для вас");
+        let personal = Shelf::new(
+            "music-discovery-personal",
+            tr!("Подборки для вас", "Selections for You"),
+        );
         let tracks = TrackShelf::new();
-        let mixes = Shelf::new("music-discovery-mixes", "Миксы");
-        let releases = Shelf::new("music-discovery-releases", "Новые релизы");
-        let personal_releases =
-            Shelf::new("music-discovery-personal-releases", "Новые релизы для вас");
-        let editorial = Shelf::new("music-discovery-editorial", "Подборки Яндекс Музыки");
+        let mixes = Shelf::new("music-discovery-mixes", tr!("Миксы", "Mixes"));
+        let releases = Shelf::new(
+            "music-discovery-releases",
+            tr!("Новые релизы", "New Releases"),
+        );
+        let personal_releases = Shelf::new(
+            "music-discovery-personal-releases",
+            tr!("Новые релизы для вас", "New Releases for You"),
+        );
+        let editorial = Shelf::new(
+            "music-discovery-editorial",
+            tr!("Подборки Яндекс Музыки", "Yandex Music Selections"),
+        );
         let scenarios = scenarios::Scenarios::new();
         let chart = Chart::new();
         personal_page.append(&featured_shelves(&personal, &tracks));
@@ -416,7 +460,7 @@ impl Discovery {
         spinner.set_valign(gtk::Align::Center);
         let status = text("", "dim-label");
         status.set_widget_name("music-discovery-status");
-        let retry = gtk::Button::with_label("Повторить");
+        let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
         retry.set_widget_name("music-discovery-retry");
         retry.set_valign(gtk::Align::Center);
         feedback.append(&spinner);
@@ -685,7 +729,10 @@ impl Discovery {
             .copied()
             .filter_map(|source| match self.state(source).get() {
                 Load::Failed => Some(source.error()),
-                Load::Partial => Some("Часть сценариев «Моей волны» недоступна."),
+                Load::Partial => Some(tr!(
+                    "Часть сценариев «Моей волны» недоступна.",
+                    "Some My Wave modes are unavailable."
+                )),
                 _ => None,
             })
             .collect();
@@ -700,9 +747,13 @@ impl Discovery {
         let status = if !errors.is_empty() {
             errors.join(" ")
         } else if loading {
-            "Загружаем музыку…".into()
+            tr!("Загружаем музыку…", "Loading music…").into()
         } else if empty {
-            "Здесь пока нет подборок.".into()
+            tr!(
+                "Здесь пока нет подборок.",
+                "There are no selections here yet."
+            )
+            .into()
         } else {
             String::new()
         };
@@ -777,7 +828,7 @@ impl Controller {
                             playlist.cover.as_ref(),
                             &playlist.title,
                             &subtitle,
-                            "Открыть плейлист",
+                            tr!("Открыть плейлист", "Open Playlist"),
                         );
                         connect_card(self, generation, &tile, move |this| {
                             this.open_search_playlist(playlist.clone(), 0);
@@ -802,11 +853,17 @@ impl Controller {
             }
         };
         if !visible {
-            self.widgets
-                .detail
-                .append(&text("Здесь пока нет подборок.", "dim-label"));
+            self.widgets.detail.append(&text(
+                tr!(
+                    "Здесь пока нет подборок.",
+                    "There are no selections here yet."
+                ),
+                "dim-label",
+            ));
         }
-        self.widgets.status.set_title("Миксы Яндекс Музыки");
+        self.widgets
+            .status
+            .set_title(tr!("Миксы Яндекс Музыки", "Yandex Music Mixes"));
     }
 }
 

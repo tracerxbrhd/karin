@@ -2,6 +2,7 @@
 //! A bounded overview of the account's existing library views.
 
 use super::*;
+use crate::i18n::tr;
 
 mod marquee;
 pub(super) fn install_track_marquee(row: &gtk::ListBoxRow) {
@@ -49,7 +50,7 @@ impl CollectionOverview {
     ) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 28);
         widget.set_widget_name("music-collection-overview");
-        let heading = text("Моя коллекция", "title-1");
+        let heading = text(tr!("Моя коллекция", "My Collection"), "title-1");
         heading.set_margin_top(4);
         widget.append(&heading);
         let saved = collection_saved::CollectionSaved::new();
@@ -57,7 +58,7 @@ impl CollectionOverview {
 
         let liked = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let open_liked = section_link(
-            "Мне нравится",
+            tr!("Мне нравится", "Liked Tracks"),
             "karin-heart-symbolic",
             "music-collection-open-liked",
             Some("win.music-library"),
@@ -97,7 +98,7 @@ impl CollectionOverview {
         let liked_spinner = gtk::Spinner::new();
         liked_spinner.set_halign(gtk::Align::Start);
         liked_spinner.set_visible(false);
-        let liked_retry = gtk::Button::with_label("Повторить загрузку");
+        let liked_retry = gtk::Button::with_label(tr!("Повторить загрузку", "Retry Loading"));
         liked_retry.set_widget_name("music-collection-liked-retry");
         liked_retry.set_halign(gtk::Align::Start);
         liked_retry.set_visible(false);
@@ -109,7 +110,7 @@ impl CollectionOverview {
 
         let playlists = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let open_playlists = section_link(
-            "Мои плейлисты",
+            tr!("Мои плейлисты", "My Playlists"),
             "karin-playlist-symbolic",
             "music-collection-open-playlists",
             Some("win.music-playlists"),
@@ -118,9 +119,9 @@ impl CollectionOverview {
         let playlist_options = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         playlist_options.set_halign(gtk::Align::Start);
         playlist_options.add_css_class("linked");
-        let playlist_owned = gtk::ToggleButton::with_label("Созданные");
+        let playlist_owned = gtk::ToggleButton::with_label(tr!("Созданные", "Created"));
         playlist_owned.set_widget_name("music-collection-playlists-owned");
-        let playlist_liked = gtk::ToggleButton::with_label("Понравившиеся");
+        let playlist_liked = gtk::ToggleButton::with_label(tr!("Понравившиеся", "Liked"));
         playlist_liked.set_widget_name("music-collection-playlists-liked");
         playlist_liked.set_group(Some(&playlist_owned));
         playlist_owned.set_active(true);
@@ -174,8 +175,16 @@ fn preview_arrows(scroll: &gtk::ScrolledWindow) -> gtk::Box {
     controls.set_widget_name("music-collection-liked-arrows");
     controls.set_valign(gtk::Align::Center);
     controls.set_visible(false);
-    let left = preview_arrow("‹", "Прокрутить избранное влево", "left");
-    let right = preview_arrow("›", "Прокрутить избранное вправо", "right");
+    let left = preview_arrow(
+        "‹",
+        tr!("Прокрутить избранное влево", "Scroll Favorites Left"),
+        "left",
+    );
+    let right = preview_arrow(
+        "›",
+        tr!("Прокрутить избранное вправо", "Scroll Favorites Right"),
+        "right",
+    );
     controls.append(&left);
     controls.append(&right);
     let adjustment = scroll.hadjustment();
@@ -260,7 +269,10 @@ impl Controller {
         self.connect_collection_saved();
         self.collection_overview
             .open_liked
-            .set_tooltip_text(Some("Открыть все избранные треки"));
+            .set_tooltip_text(Some(tr!(
+                "Открыть все избранные треки",
+                "Open All Favorites"
+            )));
         let weak = Rc::downgrade(self);
         self.collection_overview
             .liked_retry
@@ -441,9 +453,15 @@ impl Controller {
             overview.liked_retry.set_visible(tracks == Section::Error);
             let status = match &tracks {
                 Section::Hidden => "",
-                Section::Loading => "Загрузка избранных треков…",
-                Section::Error => "Не удалось загрузить избранные треки.",
-                Section::Ready(page) if page.items.is_empty() => "В избранном пока нет треков.",
+                Section::Loading => tr!("Загрузка избранных треков…", "Loading favorites…"),
+                Section::Error => tr!(
+                    "Не удалось загрузить избранные треки.",
+                    "Could not load favorites."
+                ),
+                Section::Ready(page) if page.items.is_empty() => tr!(
+                    "В избранном пока нет треков.",
+                    "There are no favorite tracks yet."
+                ),
                 Section::Ready(_) => "",
             };
             overview.liked_status.set_text(status);

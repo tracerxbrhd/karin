@@ -2,6 +2,7 @@
 //! Confirmed account reactions and occurrence-bound use of the existing Next.
 
 use super::*;
+use crate::i18n::tr;
 use crate::music::interactions::{InteractionError, TrackReaction, TrackReactions};
 use interactions::{interaction_diagnostic, interaction_message, like_icon_name};
 
@@ -131,10 +132,10 @@ pub(super) enum ReactionRead {
 
 fn reaction_action(kind: TrackReaction, marked: bool) -> &'static str {
     match (kind, marked) {
-        (TrackReaction::Like, false) => "Поставить отметку «Нравится»",
-        (TrackReaction::Like, true) => "Убрать отметку «Нравится»",
-        (TrackReaction::Dislike, false) => "Поставить отметку «Не нравится»",
-        (TrackReaction::Dislike, true) => "Убрать отметку «Не нравится»",
+        (TrackReaction::Like, false) => tr!("Поставить отметку «Нравится»", "Like Track"),
+        (TrackReaction::Like, true) => tr!("Убрать отметку «Нравится»", "Remove Like"),
+        (TrackReaction::Dislike, false) => tr!("Поставить отметку «Не нравится»", "Dislike Track"),
+        (TrackReaction::Dislike, true) => tr!("Убрать отметку «Не нравится»", "Remove Dislike"),
     }
 }
 
@@ -169,11 +170,20 @@ impl ReactionView {
                 button.update_state(&[gtk::accessible::State::Pressed(
                     gtk::AccessibleTristate::Mixed,
                 )]);
-                button.set_tooltip_text(Some("Сначала обновите состояние отметок"));
+                button.set_tooltip_text(Some(tr!(
+                    "Сначала обновите состояние отметок",
+                    "Refresh reaction statuses first"
+                )));
                 button.update_property(&[gtk::accessible::Property::Label(if index == 0 {
-                    "Отметка «Нравится» не проверена"
+                    tr!(
+                        "Отметка «Нравится» не проверена",
+                        "This Like has yet to be verified"
+                    )
                 } else {
-                    "Отметка «Не нравится» не проверена"
+                    tr!(
+                        "Отметка «Не нравится» не проверена",
+                        "This Dislike has yet to be verified"
+                    )
                 })]);
                 if index == 1 {
                     // An unknown/refused Dislike contract never becomes an
@@ -214,7 +224,7 @@ impl ReactionView {
             feedback.set_visible(true);
         }
         if let Some(message) = self.message.upgrade() {
-            message.set_text("Отметка «Нравится» проверена. «Не нравится» сейчас недоступно. Можно проверить ещё раз; сохранённые отметки не угадываются.");
+            message.set_text(tr!("Отметка «Нравится» проверена. «Не нравится» сейчас недоступно. Можно проверить ещё раз; сохранённые отметки не угадываются.", "Karin verified the Like. Dislike is unavailable right now. You can check again."));
         }
     }
 
@@ -271,9 +281,15 @@ impl ReactionView {
         }
         if let Some(message) = self.message.upgrade() {
             message.set_text(if mutable {
-                "Обе отметки проверены в вашей библиотеке Яндекс Музыки."
+                tr!(
+                    "Обе отметки проверены в вашей библиотеке Яндекс Музыки.",
+                    "Karin verified both reactions in your Yandex Music library."
+                )
             } else {
-                "Другая правка библиотеки ещё выполняется. После завершения обновите отметки."
+                tr!(
+                    "Другая правка библиотеки ещё выполняется. После завершения обновите отметки.",
+                    "Another library edit is in progress. Refresh the reactions when it finishes."
+                )
             });
         }
     }
@@ -288,7 +304,10 @@ impl ReactionControls {
             initialized: Cell::new(false),
             supported: Cell::new(false),
             presentation: Cell::new(ReactionPresentation::Unknown {
-                message: "Проверяем отметки в вашей библиотеке…",
+                message: tr!(
+                    "Проверяем отметки в вашей библиотеке…",
+                    "Checking reactions in your library…"
+                ),
                 retry: false,
                 animate: false,
             }),
@@ -460,18 +479,25 @@ impl Controller {
         feedback.set_widget_name("music-current-like-feedback");
         feedback.set_direction(gtk::ArrowType::Up);
         feedback.add_css_class("flat");
-        feedback.update_property(&[gtk::accessible::Property::Label(
+        feedback.update_property(&[gtk::accessible::Property::Label(tr!(
             "Состояние отметок и повторная проверка",
-        )]);
+            "Reaction Status and Verification"
+        ))]);
         let popover = gtk::Popover::new();
         popover.set_position(gtk::PositionType::Top);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         super::super::margins(&content, 12);
         content.set_width_request(230);
-        let message = text("Проверяем отметки в вашей библиотеке…", "caption");
+        let message = text(
+            tr!(
+                "Проверяем отметки в вашей библиотеке…",
+                "Checking reactions in your library…"
+            ),
+            "caption",
+        );
         message.set_widget_name("music-like-message");
         message.set_max_width_chars(30);
-        let refresh = gtk::Button::with_label("Обновить отметки");
+        let refresh = gtk::Button::with_label(tr!("Обновить отметки", "Refresh Reactions"));
         refresh.set_widget_name("music-like-refresh");
         content.append(&message);
         content.append(&refresh);
@@ -560,12 +586,21 @@ impl Controller {
         }
         if self.mutation_busy.get() {
             widgets.unknown(
-                "Правка библиотеки ещё выполняется. Обновите отметки позже.",
+                tr!(
+                    "Правка библиотеки ещё выполняется. Обновите отметки позже.",
+                    "A library edit is in progress. Refresh reactions later."
+                ),
                 true,
             );
             return;
         }
-        widgets.unknown("Проверяем отметки в вашей библиотеке…", false);
+        widgets.unknown(
+            tr!(
+                "Проверяем отметки в вашей библиотеке…",
+                "Checking reactions in your library…"
+            ),
+            false,
+        );
         let id = widgets.id.clone();
         self.run(
             Operation::CurrentLikeRead,
@@ -633,7 +668,10 @@ impl Controller {
         };
         if self.mutation_busy.replace(true) {
             widgets.unknown(
-                "Другая правка ещё выполняется. Обновите отметки позже.",
+                tr!(
+                    "Другая правка ещё выполняется. Обновите отметки позже.",
+                    "Another edit is in progress. Refresh reactions later."
+                ),
                 true,
             );
             return;
@@ -642,7 +680,13 @@ impl Controller {
         let id = widgets.id.clone();
         let playback_target = self.reaction_playback_target();
         let detail_views = self.retire_detail_likes(&id);
-        widgets.unknown("Сохраняем и проверяем отметки…", false);
+        widgets.unknown(
+            tr!(
+                "Сохраняем и проверяем отметки…",
+                "Saving and checking reactions…"
+            ),
+            false,
+        );
         self.requests
             .borrow_mut()
             .invalidate(Operation::CurrentLikeRead);

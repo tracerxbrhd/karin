@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sign-in dialog lifecycle and Music account validation.
 
+use crate::i18n::{auth_error, tr, tr_format};
 use std::{rc::Rc, sync::Arc};
 
 use adw::prelude::*;
@@ -235,7 +236,7 @@ impl Controller {
         self.reset_status();
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
             dialog.shutdown();
-            dialog.loading("Подготовка входа…");
+            dialog.loading(tr!("Подготовка входа…", "Preparing sign-in…"));
         }
         self.render_controls();
         let provider = self.provider.clone();
@@ -429,7 +430,10 @@ impl Controller {
         }
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
             dialog.set_origin("");
-            dialog.loading("Проверка разрешения приложения…");
+            dialog.loading(tr!(
+                "Проверка разрешения приложения…",
+                "Checking app permissions…"
+            ));
         }
         let provider = self.provider.clone();
         self.run_auth_worker(generation, move || provider.exchange(&attempt, code));
@@ -444,7 +448,10 @@ impl Controller {
     ) {
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
             dialog.set_origin("");
-            dialog.loading("Получение разрешения Яндекс Музыки…");
+            dialog.loading(tr!(
+                "Получение разрешения Яндекс Музыки…",
+                "Requesting Yandex Music access…"
+            ));
         }
         let provider = self.provider.clone();
         self.run_auth_worker(generation, move || {
@@ -487,7 +494,7 @@ impl Controller {
 
     fn auth_failed(&self, error: AuthError) {
         if self.offline_session() {
-            self.show_offline_login_failure(&error.to_string());
+            self.show_offline_login_failure(&auth_error(error));
             return;
         }
         self.login_generation
@@ -514,7 +521,10 @@ impl Controller {
         }
         self.reset_status();
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
-            dialog.unavailable("Не удалось выполнить вход", &error.to_string());
+            dialog.unavailable(
+                tr!("Не удалось выполнить вход", "Could not sign in"),
+                &auth_error(error),
+            );
         }
         self.render_controls();
     }
@@ -559,7 +569,10 @@ impl Controller {
             return;
         }
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
-            dialog.loading("Проверка доступа к Яндекс Музыке…");
+            dialog.loading(tr!(
+                "Проверка доступа к Яндекс Музыке…",
+                "Checking access to Yandex Music…"
+            ));
         }
         self.run(
             Operation::Account,
@@ -580,7 +593,7 @@ impl Controller {
                     }
                     this.widgets.account.set_text(&account.display_name);
                     this.widgets.notice.set_text(
-                        "Аккаунт Яндекс Музыки проверен. Сохранением входа можно управлять в настройках.",
+                        tr!("Аккаунт Яндекс Музыки проверен. Сохранением входа можно управлять в настройках.", "Yandex Music account verified. Manage Remember Sign-In in Preferences."),
                     );
                     this.can_create_playlist.set(true);
                     this.widgets.stack.set_visible_child_name("home");
@@ -626,7 +639,7 @@ impl Controller {
                             .unwrap_or_default();
                         dialog.unavailable(
                             title,
-                            &format!("Шаг: проверка аккаунта Яндекс Музыки. {message}{status}"),
+                            &tr_format!("Шаг: проверка аккаунта Яндекс Музыки. {message}{status}", "Step: Verify Yandex Music account. {message}{status}"),
                         );
                     }
                     this.render_controls();
@@ -659,20 +672,29 @@ impl Controller {
     fn show_offline_login_failure(&self, message: &str) {
         self.reset_offline_login_attempt();
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
-            dialog.unavailable("Не удалось восстановить подключение", message);
+            dialog.unavailable(
+                tr!("Не удалось восстановить подключение", "Could not reconnect"),
+                message,
+            );
         }
         self.render_controls();
     }
 
     fn authenticate_offline(self: &Rc<Self>, token: AccessToken) {
         let Some(service) = self.service.clone() else {
-            self.show_offline_login_failure("Яндекс Музыка недоступна.");
+            self.show_offline_login_failure(tr!(
+                "Яндекс Музыка недоступна.",
+                "Yandex Music is unavailable."
+            ));
             return;
         };
         let generation = self.login_generation.get();
         self.offline_login_token.replace(Some(token.clone()));
         if let Some(dialog) = self.login_dialog.borrow().as_ref() {
-            dialog.loading("Проверка доступа к Яндекс Музыке…");
+            dialog.loading(tr!(
+                "Проверка доступа к Яндекс Музыке…",
+                "Checking access to Yandex Music…"
+            ));
         }
         self.persistence_job(
             move || {
@@ -687,7 +709,7 @@ impl Controller {
                 let (account, scope) = match result {
                     Ok(Ok((account, scope))) if this.offline_scope_matches(&scope) => (account, scope),
                     Ok(Ok(_)) => {
-                        this.show_offline_login_failure("Войдите в аккаунт сохранённой коллекции. Для смены аккаунта сначала выйдите из текущего.");
+                        this.show_offline_login_failure(tr!("Войдите в аккаунт сохранённой коллекции. Для смены аккаунта сначала выйдите из текущего.", "Sign in to the account that owns the saved collection. Sign out of the current account first if you need to switch accounts."));
                         return;
                     }
                     Ok(Err(error)) => {
@@ -695,16 +717,16 @@ impl Controller {
                         return;
                     }
                     Err(()) => {
-                        this.show_offline_login_failure("Проверка входа не завершилась. Повторите попытку.");
+                        this.show_offline_login_failure(tr!("Проверка входа не завершилась. Повторите попытку.", "Sign-in could not be verified. Try again."));
                         return;
                     }
                 };
                 if !this.offline_login_available() {
-                    this.show_offline_login_failure("Подключение потеряно. Сохранённая коллекция остаётся доступной.");
+                    this.show_offline_login_failure(tr!("Подключение потеряно. Сохранённая коллекция остаётся доступной.", "Connection lost. Your saved collection is still available."));
                     return;
                 }
                 if this.offline_login_token.borrow().as_ref().is_none_or(AccessToken::is_expired) {
-                    this.show_offline_login_failure("Срок нового входа истёк. Повторите попытку.");
+                    this.show_offline_login_failure(tr!("Срок нового входа истёк. Повторите попытку.", "The new sign-in expired. Try again."));
                     return;
                 }
                 let Some(token) = this.offline_login_token.borrow_mut().take() else { return };

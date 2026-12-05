@@ -3,6 +3,7 @@
 //! queue selection and media-system metadata remain owned by the existing player.
 
 use super::*;
+use crate::i18n::{Text, tr, tr_format};
 use crate::{
     music::wave::{
         WaveBatch, WaveBatchMarker, WaveCancellation, WaveCoordinator, WaveError, WaveEvent,
@@ -16,7 +17,7 @@ use std::{collections::VecDeque, fmt, time::Instant};
 const MAX_EVENTS: usize = 16;
 const KEEP_HISTORY: usize = 25;
 const MAX_BUFFERED: usize = 100;
-pub(super) const TRACK_WAVE_LABEL: &str = "Моя волна по треку";
+pub(super) const TRACK_WAVE_LABEL: Text = Text::new("Моя волна по треку", "My Wave from Track");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RadioStage {
@@ -364,7 +365,7 @@ impl Controller {
     ) -> gtk::Button {
         let source = WaveSource::from_track(track);
         let generation = self.model.borrow().generation;
-        let button = gtk::Button::with_label(TRACK_WAVE_LABEL);
+        let button = gtk::Button::with_label(TRACK_WAVE_LABEL.get());
         button.set_widget_name("music-track-wave");
         button.add_css_class("flat");
         button.set_sensitive(source.is_some());
@@ -496,12 +497,14 @@ impl Controller {
     }
     pub(super) fn wave_manual_append_allowed(&self) -> bool {
         if self.is_wave_queue() {
-            self.widgets
-                .status
-                .set_title("Волна использует очередь рекомендаций.");
-            self.widgets.status.set_subtitle(
+            self.widgets.status.set_title(tr!(
+                "Волна использует очередь рекомендаций.",
+                "My Wave uses a recommendation queue."
+            ));
+            self.widgets.status.set_subtitle(tr!(
                 "Выберите обычный трек или плейлист, затем добавьте нужные треки в очередь.",
-            );
+                "Choose a regular track or playlist, then add tracks to the queue."
+            ));
             self.render_controls();
             false
         } else {
@@ -821,8 +824,9 @@ impl Controller {
                 .and_downcast::<adw::ToastOverlay>()
         {
             let reason = super::home::failure_label(failure);
-            overlay.add_toast(adw::Toast::new(&format!(
-                "Не удалось запустить «Мою волну»: {reason}."
+            overlay.add_toast(adw::Toast::new(&tr_format!(
+                "Не удалось запустить «Мою волну»: {reason}.",
+                "Could not start My Wave: {reason}."
             )));
         }
         // Current audio is independent. It may finish, pause or resume; failed
@@ -1209,11 +1213,11 @@ fn wave_display_name(source: &WaveSource) -> Option<Arc<str>> {
     let label = match source {
         WaveSource::Personal => return None,
         WaveSource::Station(station) => station.title(),
-        WaveSource::Track(_) => "По треку",
-        WaveSource::Album(_) => "По альбому",
-        WaveSource::Artist(_) => "По исполнителю",
-        WaveSource::Playlist { .. } => "По плейлисту",
-        WaveSource::LikedCollection => "По «Мне нравится»",
+        WaveSource::Track(_) => tr!("По треку", "From Track"),
+        WaveSource::Album(_) => tr!("По альбому", "From Album"),
+        WaveSource::Artist(_) => tr!("По исполнителю", "By Artist"),
+        WaveSource::Playlist { .. } => tr!("По плейлисту", "From Playlist"),
+        WaveSource::LikedCollection => tr!("По «Мне нравится»", "From Liked Tracks"),
         WaveSource::TunedPersonal(tuning) => {
             let labels = tuning.selected_labels().collect::<Vec<_>>().join(" · ");
             return (!labels.is_empty()).then(|| Arc::from(labels));

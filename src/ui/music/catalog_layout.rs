@@ -2,6 +2,7 @@
 //! Native catalog presentation around the existing request and service contracts.
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::music::wave::WaveSource;
 
 mod row_arrival;
@@ -64,7 +65,7 @@ impl CatalogRow {
                 row.remove_css_class("music-current");
             }
             row.update_property(&[gtk::accessible::Property::Description(if selected {
-                "Текущий трек"
+                tr!("Текущий трек", "Current Track")
             } else {
                 ""
             })]);
@@ -645,9 +646,12 @@ impl Controller {
         let group = gtk::Box::new(gtk::Orientation::Vertical, 8);
         group.set_widget_name("music-search-error");
         group.add_css_class("music-inline-error");
-        group.append(&text("Не удалось выполнить поиск", "heading"));
+        group.append(&text(
+            tr!("Не удалось выполнить поиск", "Search failed"),
+            "heading",
+        ));
         group.append(&text(message, "dim-label"));
-        let retry = gtk::Button::with_label("Повторить");
+        let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
         retry.set_widget_name("music-search-retry");
         retry.set_halign(gtk::Align::Start);
         retry.add_css_class("suggested-action");
@@ -661,12 +665,14 @@ impl Controller {
         self.widgets.search_feedback.append(&group);
         // Diagnostics are explicitly disclosed, collapsed and independently
         // selectable. The everyday error contains no protocol vocabulary.
-        let details = gtk::Expander::new(Some("Сведения для диагностики"));
+        let details =
+            gtk::Expander::new(Some(tr!("Сведения для диагностики", "Diagnostic Details")));
         details.set_widget_name("music-search-diagnostics");
         details.set_expanded(false);
         let support = text(
-            &format!(
+            &tr_format!(
                 "Категория: {}\nЭтап: {}\nФорма: {}\nHTTP: {}",
+                "Category: {}\nStage: {}\nShape: {}\nHTTP: {}",
                 error.category(),
                 error.diagnostic_stage().unwrap_or("none"),
                 error.diagnostic_shape().unwrap_or("none"),
@@ -695,13 +701,16 @@ impl Controller {
         song_list(list);
         clear_list(list);
         if tracks.is_empty() {
-            set_empty(list, "Треков пока нет.");
+            set_empty(list, tr!("Треков пока нет.", "There are no tracks yet."));
             return;
         }
         let Ok(context) = PlaybackContext::new(kind, source, tracks, range.start, partial) else {
             set_empty(
                 list,
-                "Этот источник превышает размер очереди. Откройте отдельную страницу.",
+                tr!(
+                    "Этот источник превышает размер очереди. Откройте отдельную страницу.",
+                    "This source exceeds the queue limit. Open its own page."
+                ),
             );
             return;
         };
@@ -763,10 +772,17 @@ impl Controller {
         // The cover retains its original 12px separation from the metadata.
         body.set_spacing(6);
         let label = if track.available {
-            format!("Воспроизвести: {}", track.title)
+            tr_format!("Воспроизвести: {}", "Play: {}", track.title)
         } else {
-            row.set_tooltip_text(Some("Трек недоступен по данным сервиса"));
-            format!("{} · Трек недоступен", track.title)
+            row.set_tooltip_text(Some(tr!(
+                "Трек недоступен по данным сервиса",
+                "The service marked this track unavailable"
+            )));
+            tr_format!(
+                "{} · Трек недоступен",
+                "{} · Track unavailable",
+                track.title
+            )
         };
         row.update_property(&[gtk::accessible::Property::Label(&label)]);
         let cover = cover_widget(self.artwork.as_ref(), track.cover.as_ref(), 48);
@@ -776,8 +792,11 @@ impl Controller {
             let explicit = gtk::Label::new(Some("E"));
             explicit.add_css_class("caption");
             explicit.add_css_class("dim-label");
-            explicit.set_tooltip_text(Some("Ненормативная лексика"));
-            explicit.update_property(&[gtk::accessible::Property::Label("Ненормативная лексика")]);
+            explicit.set_tooltip_text(Some(tr!("Ненормативная лексика", "Explicit Lyrics")));
+            explicit.update_property(&[gtk::accessible::Property::Label(tr!(
+                "Ненормативная лексика",
+                "Explicit Lyrics"
+            ))]);
             body.append(&explicit);
         }
         if !track.available {
@@ -812,7 +831,7 @@ impl Controller {
         label.set_tooltip_text(Some(if track.duration_ms.is_some() {
             &duration
         } else {
-            "Длительность неизвестна"
+            tr!("Длительность неизвестна", "Unknown duration")
         }));
         body.append(&label);
         if !self.offline_session() {
@@ -914,9 +933,13 @@ impl Controller {
             self.requests.borrow_mut().invalidate(Operation::Delivery);
         }
         self.detail_header(title, "");
-        self.widgets.status.set_title("Загрузка выбранных данных…");
+        self.widgets
+            .status
+            .set_title(tr!("Загрузка выбранных данных…", "Loading selected data…"));
         self.widgets.status.set_subtitle("");
-        let loading = adw::StatusPage::builder().title("Загрузка…").build();
+        let loading = adw::StatusPage::builder()
+            .title(tr!("Загрузка…", "Loading…"))
+            .build();
         let spinner = gtk::Spinner::new();
         spinner.set_spinning(true);
         spinner.set_halign(gtk::Align::Center);
@@ -933,13 +956,13 @@ impl Controller {
         clear_box(&self.widgets.detail);
         let origin = self.model.borrow().detail_origin.clone();
         let label = match origin.as_str() {
-            "search" => "Назад к поиску",
-            "queue" => "Назад к очереди",
-            "home" => "На главную",
-            "collection" => "Назад в мою коллекцию",
-            "playlists" | "offline-playlists" => "Назад к плейлистам",
-            "discovery" => "Назад к разделу «Что послушать»",
-            _ => "Назад в библиотеку",
+            "search" => tr!("Назад к поиску", "Back to Search"),
+            "queue" => tr!("Назад к очереди", "Back to Queue"),
+            "home" => tr!("На главную", "Go to Home"),
+            "collection" => tr!("Назад в мою коллекцию", "Back to My Collection"),
+            "playlists" | "offline-playlists" => tr!("Назад к плейлистам", "Back to Playlists"),
+            "discovery" => tr!("Назад к разделу «Что послушать»", "Back to Discover"),
+            _ => tr!("Назад в библиотеку", "Back to Library"),
         };
         let back = icon_button("karin-chevron-left-symbolic", label);
         back.set_widget_name("music-detail-back");
@@ -1066,12 +1089,15 @@ impl Controller {
             .build();
         button.add_css_class("flat");
         button.set_valign(gtk::Align::Center);
-        button.set_tooltip_text(Some("Действия с треком"));
-        button.update_property(&[gtk::accessible::Property::Label("Действия с треком")]);
+        button.set_tooltip_text(Some(tr!("Действия с треком", "Track Actions")));
+        button.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Действия с треком",
+            "Track Actions"
+        ))]);
         let popover = gtk::Popover::new();
         let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         super::super::margins(&actions, 6);
-        let detail = gtk::Button::with_label("Открыть сведения о треке");
+        let detail = gtk::Button::with_label(tr!("Открыть сведения о треке", "Open Track Info"));
         detail.add_css_class("flat");
         let weak = Rc::downgrade(self);
         let close = popover.downgrade();
@@ -1096,7 +1122,7 @@ impl Controller {
             sharing::track_link(track),
             &popover,
         ));
-        let play = gtk::Button::with_label("Воспроизвести");
+        let play = gtk::Button::with_label(tr!("Воспроизвести", "Play"));
         play.add_css_class("flat");
         play.set_sensitive(track.available);
         let weak = Rc::downgrade(self);
@@ -1120,7 +1146,7 @@ impl Controller {
         });
         actions.append(&play);
         actions.append(&self.track_wave_menu_row(track, &popover));
-        let next = gtk::Button::with_label("Воспроизвести следующим");
+        let next = gtk::Button::with_label(tr!("Воспроизвести следующим", "Play Next"));
         next.add_css_class("flat");
         next.set_sensitive(track.available);
         let weak = Rc::downgrade(self);
@@ -1140,7 +1166,7 @@ impl Controller {
             }
         });
         actions.append(&next);
-        let add = gtk::Button::with_label("Добавить в очередь");
+        let add = gtk::Button::with_label(tr!("Добавить в очередь", "Add to Queue"));
         add.add_css_class("flat");
         let weak = Rc::downgrade(self);
         let close = popover.downgrade();
@@ -1166,7 +1192,7 @@ impl Controller {
                 .sync_create()
                 .build();
         }
-        let playlist = gtk::Button::with_label("Добавить в плейлист");
+        let playlist = gtk::Button::with_label(tr!("Добавить в плейлист", "Add to Playlist"));
         playlist.set_widget_name("music-track-add-playlist");
         playlist.add_css_class("flat");
         let weak = Rc::downgrade(self);
@@ -1190,7 +1216,7 @@ impl Controller {
             actions.append(&self.playlist_removal_button(&popover, removal));
         }
         if let Some(id) = &track.album_id {
-            let album = gtk::Button::with_label("Открыть альбом");
+            let album = gtk::Button::with_label(tr!("Открыть альбом", "Open Album"));
             album.add_css_class("flat");
             let weak = Rc::downgrade(self);
             let close = popover.downgrade();
@@ -1243,7 +1269,7 @@ impl Controller {
             .description(message)
             .icon_name("karin-alert-triangle-symbolic")
             .build();
-        let button = gtk::Button::with_label("Повторить");
+        let button = gtk::Button::with_label(tr!("Повторить", "Retry"));
         button.set_halign(gtk::Align::Center);
         button.add_css_class("suggested-action");
         let generation = self.model.borrow().generation;
@@ -1270,7 +1296,10 @@ impl Controller {
     }
 
     pub(super) fn open_album_policy(self: &Rc<Self>, id: String, force: bool, page: usize) {
-        self.detail_loading("Альбом", "Загрузка альбома…");
+        self.detail_loading(
+            tr!("Альбом", "Album"),
+            tr!("Загрузка альбома…", "Loading album…"),
+        );
         let refresh_id = id.clone();
         self.detail_refresh
             .replace(Some(Rc::new(move |this, force| {
@@ -1288,7 +1317,9 @@ impl Controller {
             move |this, result| match result {
                 Ok(album) => {
                     this.render_album(Rc::new(album), page);
-                    this.widgets.status.set_title("Альбом получен.");
+                    this.widgets
+                        .status
+                        .set_title(tr!("Альбом получен.", "Album loaded."));
                 }
                 Err(error) => this.detail_error(error, move |this| {
                     this.open_album_policy(retry_id.clone(), true, page)
@@ -1318,12 +1349,12 @@ impl Controller {
         );
         self.detail_actions_with_link(
             self.feed_play_button(&feed),
-            "Действия с альбомом",
+            tr!("Действия с альбомом", "Album Actions"),
             crate::music::public_links::album(&album.id),
         );
         self.append_detail_wave(
             WaveSource::from_album(&album),
-            "Моя волна по альбому",
+            tr!("Моя волна по альбому", "My Wave from Album"),
             &album.title,
         );
         self.request_track_feed(&feed, false);
@@ -1341,7 +1372,10 @@ impl Controller {
         _page: u32,
         force: bool,
     ) {
-        self.detail_loading(&playlist.title, "Загрузка плейлиста…");
+        self.detail_loading(
+            &playlist.title,
+            tr!("Загрузка плейлиста…", "Loading playlist…"),
+        );
         let refresh = playlist.clone();
         self.detail_refresh
             .replace(Some(Rc::new(move |this, force| {
@@ -1349,7 +1383,11 @@ impl Controller {
             })));
         self.detail_header(
             &playlist.title,
-            &format!("Плейлист · {}", track_count_text(playlist.track_count)),
+            &tr_format!(
+                "Плейлист · {}",
+                "Playlist · {}",
+                track_count_text(playlist.track_count)
+            ),
         );
         self.detail_cover(playlist.cover.as_ref());
         let rows = list();
@@ -1369,7 +1407,7 @@ impl Controller {
         self.append_playlist_management_action(&playlist_for_management);
         self.append_detail_wave(
             WaveSource::from_playlist(&playlist_for_management.id),
-            "Моя волна по плейлисту",
+            tr!("Моя волна по плейлисту", "My Wave from Playlist"),
             &playlist_for_management.title,
         );
         self.request_track_feed(&feed, force);
@@ -1384,18 +1422,21 @@ impl Controller {
     }
 
     pub(super) fn open_artist_policy(self: &Rc<Self>, artist: Artist, _page: u32, force: bool) {
-        self.detail_loading(&artist.name, "Загрузка исполнителя…");
+        self.detail_loading(
+            &artist.name,
+            tr!("Загрузка исполнителя…", "Loading artist…"),
+        );
         let refresh = artist.clone();
         self.detail_refresh
             .replace(Some(Rc::new(move |this, force| {
                 this.open_artist_policy(refresh.clone(), 0, force)
             })));
-        self.detail_header(&artist.name, "Исполнитель");
+        self.detail_header(&artist.name, tr!("Исполнитель", "Artist"));
         self.detail_cover(artist.cover.as_ref());
         let link = crate::music::public_links::artist(&artist.id);
         self.append_detail_wave(
             WaveSource::from_artist(&artist),
-            "Моя волна по исполнителю",
+            tr!("Моя волна по исполнителю", "My Wave from Artist"),
             &artist.name,
         );
         let rows = list();
@@ -1412,7 +1453,7 @@ impl Controller {
         );
         self.detail_actions_with_link(
             self.feed_play_button(&feed),
-            "Действия с исполнителем",
+            tr!("Действия с исполнителем", "Artist Actions"),
             link,
         );
         self.request_track_feed(&feed, force);

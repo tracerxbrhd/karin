@@ -77,6 +77,7 @@ fn fixture(responses: Vec<(u16, String)>) -> (MusicService, JoinHandle<Vec<Strin
         origin: Url::parse(&format!("http://{address}/")).unwrap(),
         account: Arc::new(Mutex::new(AccountCache::default())),
         external_lyrics: Arc::default(),
+        refusal: None,
     };
     (service, server, retained)
 }
@@ -886,6 +887,7 @@ fn wire_request_fixture<T>(
         origin: Url::parse(&format!("http://{address}/")).unwrap(),
         account: Arc::new(Mutex::new(AccountCache::default())),
         external_lyrics: Arc::default(),
+        refusal: None,
     };
     seed_search_account(&service);
     let result = operation(&service);
@@ -2216,6 +2218,7 @@ fn search_lookup_transport_failure_does_not_reuse_search_http_200() {
                 origin: Url::parse(&format!("http://{address}/")).unwrap(),
                 account: Arc::new(Mutex::new(AccountCache::default())),
                 external_lyrics: Arc::default(),
+                refusal: None,
             };
             seed_search_account(&service);
             let server = thread::spawn(move || {

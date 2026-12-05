@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Expanded presentation of the shared playback session.
 
+use crate::i18n::tr;
 use std::{rc::Rc, time::Duration};
 
 use adw::prelude::*;
@@ -41,10 +42,10 @@ impl Section {
 
     fn tab(self) -> (&'static str, &'static str) {
         match self {
-            Self::Player => ("player", "Плеер"),
-            Self::Info => ("info", "О треке"),
-            Self::Lyrics => ("lyrics", "Текст"),
-            Self::Queue => ("queue", "Очередь"),
+            Self::Player => ("player", tr!("Плеер", "Player")),
+            Self::Info => ("info", tr!("О треке", "Track Info")),
+            Self::Lyrics => ("lyrics", tr!("Текст", "Lyrics")),
+            Self::Queue => ("queue", tr!("Очередь", "Queue")),
         }
     }
 }
@@ -107,13 +108,13 @@ impl NowPlaying {
         let (back_content, _) = super::search_header::back_button_content();
         let back = gtk::Button::builder()
             .child(&back_content)
-            .tooltip_text("Вернуться к музыке")
+            .tooltip_text(tr!("Вернуться к музыке", "Return to Music"))
             .has_frame(false)
             .build();
         back.set_widget_name("music-now-playing-back");
         back.add_css_class("flat");
         back.add_css_class("music-back-button");
-        back.update_property(&[gtk::accessible::Property::Label("Назад")]);
+        back.update_property(&[gtk::accessible::Property::Label(tr!("Назад", "Back"))]);
         let start_controls = gtk::WindowControls::new(gtk::PackType::Start);
         start_controls.set_widget_name("music-now-playing-window-controls-start");
         super::super::bind_window_decoration_layout(&start_controls);
@@ -121,7 +122,7 @@ impl NowPlaying {
         start.append(&start_controls);
         start.append(&back);
         header.set_start_widget(Some(&start));
-        let heading = gtk::Label::new(Some("Сейчас играет"));
+        let heading = gtk::Label::new(Some(tr!("Сейчас играет", "Now Playing")));
         heading.add_css_class("heading");
         let source = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -202,7 +203,10 @@ impl NowPlaying {
             .visible(false)
             .build();
         artwork.set_widget_name("music-now-playing-artwork");
-        artwork.update_property(&[gtk::accessible::Property::Label("Обложка текущего трека")]);
+        artwork.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Обложка текущего трека",
+            "Current Track Artwork"
+        ))]);
         cover.add_overlay(&artwork);
         cover.set_measure_overlay(&artwork, false);
         let cover_frame = gtk::AspectFrame::new(0.5, 0.5, 1.0, false);
@@ -221,7 +225,10 @@ impl NowPlaying {
         let progress = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 1.0);
         progress.set_widget_name("music-now-playing-progress");
         progress.set_draw_value(false);
-        progress.update_property(&[gtk::accessible::Property::Label("Позиция воспроизведения")]);
+        progress.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Позиция воспроизведения",
+            "Playback Position"
+        ))]);
         let position = time_label("music-now-playing-position");
         let duration = time_label("music-now-playing-duration");
         let times = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -237,7 +244,7 @@ impl NowPlaying {
         let previous = transport_button(
             "music-now-playing-previous",
             "karin-player-skip-back-symbolic",
-            "Предыдущий трек",
+            tr!("Предыдущий трек", "Previous Track"),
         );
         let play = gtk::Button::new();
         play.set_widget_name("music-now-playing-play");
@@ -262,7 +269,7 @@ impl NowPlaying {
         let next = transport_button(
             "music-now-playing-next",
             "karin-player-skip-forward-symbolic",
-            "Следующий трек",
+            tr!("Следующий трек", "Next Track"),
         );
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_widget_name("music-now-playing-shuffle");
@@ -486,7 +493,10 @@ impl NowPlaying {
             .title
             .as_deref()
             .filter(|name| !name.is_empty())
-            .map_or(("Трек не выбран", true), |name| (name, false));
+            .map_or(
+                (tr!("Трек не выбран", "No track selected"), true),
+                |name| (name, false),
+            );
         if self.title.text() != title {
             self.title.set_text(title);
             self.title.set_tooltip_text((!missing).then_some(title));
@@ -507,13 +517,13 @@ impl NowPlaying {
 
         player_bar::set_play_presentation(&self.play, snapshot.playing(), snapshot.loading);
         let label = if snapshot.loading {
-            "Загрузка трека"
+            tr!("Загрузка трека", "Loading Track")
         } else if snapshot.playing() {
-            "Пауза"
+            tr!("Пауза", "Pause")
         } else if status.is_some() && snapshot.can_play_pause {
-            "Повторить воспроизведение"
+            tr!("Повторить воспроизведение", "Replay")
         } else {
-            "Воспроизвести"
+            tr!("Воспроизвести", "Play")
         };
         if self.play.tooltip_text().as_deref() != Some(label) {
             self.play.set_tooltip_text(Some(label));

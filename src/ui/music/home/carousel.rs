@@ -2,6 +2,7 @@
 //! Native rails for Wave presets and account-scoped catalog cards.
 
 use super::*;
+use crate::i18n::tr;
 use crate::music::{
     home_recommendations::HomeRecommendation,
     wave::{WaveSettingCategory, WaveSettingGroup, WaveTuning},
@@ -645,15 +646,15 @@ impl Carousel {
         let (name, title, previous, next) = match shelf {
             Shelf::WavePresets => (
                 "music-home-wave-presets",
-                "Варианты «Моей волны»",
-                "Предыдущие варианты волны",
-                "Следующие варианты волны",
+                tr!("Варианты «Моей волны»", "My Wave Modes"),
+                tr!("Предыдущие варианты волны", "Previous Wave Modes"),
+                tr!("Следующие варианты волны", "Next Wave Modes"),
             ),
             Shelf::Collections => (
                 "music-home-recommendations",
-                "Подборки",
-                "Предыдущие подборки",
-                "Следующие подборки",
+                tr!("Подборки", "Selections"),
+                tr!("Предыдущие подборки", "Previous Selections"),
+                tr!("Следующие подборки", "Next Selections"),
             ),
         };
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -685,7 +686,7 @@ impl Carousel {
         feedback.set_visible(false);
         widget.append(&feedback);
 
-        let retry = gtk::Button::with_label("Повторить");
+        let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
         retry.set_halign(gtk::Align::Start);
         retry.set_visible(false);
         widget.append(&retry);
@@ -735,9 +736,10 @@ impl Carousel {
                 let index = wave_source_index(position, count);
                 if current == Some(index) {
                     card.add_css_class(CURRENT_WAVE_CLASS);
-                    card.update_property(&[gtk::accessible::Property::Description(
+                    card.update_property(&[gtk::accessible::Property::Description(tr!(
                         "Текущий режим",
-                    )]);
+                        "Current Mode"
+                    ))]);
                 } else if previous == Some(index) {
                     card.remove_css_class(CURRENT_WAVE_CLASS);
                     card.reset_property(gtk::AccessibleProperty::Description);
@@ -768,7 +770,7 @@ impl Carousel {
         groups: Vec<WaveSettingGroup>,
     ) {
         let mut cards = vec![(
-            "Моя волна".to_owned(),
+            tr!("Моя волна", "My Wave").to_owned(),
             None,
             WaveSource::Personal,
             ("karin-waveform-symbolic", "wave-preset-accent"),
@@ -779,7 +781,7 @@ impl Carousel {
                 tuning.choose(&group, index + 1);
                 cards.push((
                     label.to_owned(),
-                    Some(group.label()),
+                    Some(super::super::wave_settings::setting_group_title(&group)),
                     tuning.into_source(),
                     preset_icon(group.category(), tag),
                 ));
@@ -850,7 +852,7 @@ impl Carousel {
         });
         self.feedback(
             if recommendations.is_empty() {
-                "Подборок пока нет."
+                tr!("Подборок пока нет.", "There are no selections yet.")
             } else {
                 ""
             },
@@ -1006,10 +1008,19 @@ impl Controller {
         parts.request.set(Request::Loading(serial));
         let (loading, failure) = match shelf {
             Shelf::WavePresets => (
-                "Загружаем варианты…",
-                "Не удалось загрузить варианты волны.",
+                tr!("Загружаем варианты…", "Loading modes…"),
+                tr!(
+                    "Не удалось загрузить варианты волны.",
+                    "Could not load Wave modes."
+                ),
             ),
-            Shelf::Collections => ("Загружаем подборки…", "Не удалось загрузить подборки."),
+            Shelf::Collections => (
+                tr!("Загружаем подборки…", "Loading selections…"),
+                tr!(
+                    "Не удалось загрузить подборки.",
+                    "Could not load selections."
+                ),
+            ),
         };
         parts.feedback(loading, true, false);
         self.render_catalog_refresh();

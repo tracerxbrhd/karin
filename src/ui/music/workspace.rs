@@ -3,6 +3,7 @@
 
 use super::sliding_panel::SlidingPanel;
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::playback::PlaybackState;
 use crate::settings::InfoPanelPosition;
 
@@ -349,15 +350,19 @@ impl Controller {
         });
         let playback = is_current.then(|| self.music_snapshot()).flatten();
         let status = if !is_current {
-            "Выбранный трек"
+            tr!("Выбранный трек", "Selected Track")
         } else {
             match playback.as_ref().map(|snapshot| snapshot.state) {
-                Some(PlaybackState::Playing) => "Сейчас играет",
-                Some(PlaybackState::Paused | PlaybackState::Ready) => "Пауза",
-                Some(PlaybackState::Loading) => "Подготовка воспроизведения…",
-                Some(PlaybackState::Error) => "Не удалось воспроизвести",
-                Some(PlaybackState::Ended) => "Воспроизведение завершено",
-                _ => "Остановлено",
+                Some(PlaybackState::Playing) => tr!("Сейчас играет", "Now Playing"),
+                Some(PlaybackState::Paused | PlaybackState::Ready) => tr!("Пауза", "Pause"),
+                Some(PlaybackState::Loading) => {
+                    tr!("Подготовка воспроизведения…", "Preparing playback…")
+                }
+                Some(PlaybackState::Error) => {
+                    tr!("Не удалось воспроизвести", "Could not play track")
+                }
+                Some(PlaybackState::Ended) => tr!("Воспроизведение завершено", "Playback ended"),
+                _ => tr!("Остановлено", "Stopped"),
             }
         };
         self.track_pane.set_playback(
@@ -383,21 +388,22 @@ impl Controller {
             .and_then(|selection| selection.context.as_ref())
             .map(|context| {
                 let source = match context.source_kind() {
-                    ContextKind::LikedTracks => "Понравившиеся треки",
-                    ContextKind::Album => "Альбом",
-                    ContextKind::Playlist => "Плейлист",
-                    ContextKind::Search => "Результаты поиска",
-                    ContextKind::Artist => "Исполнитель",
-                    ContextKind::Queue => "Очередь",
-                    ContextKind::SingleTrack => "Выбранный трек",
-                    ContextKind::Wave => "Моя волна",
+                    ContextKind::LikedTracks => tr!("Понравившиеся треки", "Liked Tracks"),
+                    ContextKind::Album => tr!("Альбом", "Album"),
+                    ContextKind::Playlist => tr!("Плейлист", "Playlist"),
+                    ContextKind::Search => tr!("Результаты поиска", "Search Results"),
+                    ContextKind::Artist => tr!("Исполнитель", "Artist"),
+                    ContextKind::Queue => tr!("Очередь", "Queue"),
+                    ContextKind::SingleTrack => tr!("Выбранный трек", "Selected Track"),
+                    ContextKind::Wave => tr!("Моя волна", "My Wave"),
                 };
-                format!(
+                tr_format!(
                     "{source} · {} из {}{}",
+                    "{source} · {} of {}{}",
                     context.current_index() + 1,
                     context.items().len(),
                     if context.is_partial() {
-                        " · загруженная часть"
+                        tr!(" · загруженная часть", " · loaded portion")
                     } else {
                         ""
                     }
@@ -492,19 +498,24 @@ impl Controller {
         self.widgets
             .lyrics
             .set_sensitive(ready && self.model.borrow().queue.current().is_some());
-        self.widgets.lyrics.set_tooltip_text(Some("Текст песни"));
         self.widgets
             .lyrics
-            .update_property(&[gtk::accessible::Property::Label("Текст песни")]);
+            .set_tooltip_text(Some(tr!("Текст песни", "Lyrics")));
+        self.widgets
+            .lyrics
+            .update_property(&[gtk::accessible::Property::Label(tr!(
+                "Текст песни",
+                "Lyrics"
+            ))]);
         if queue_active {
             self.widgets.queue.add_css_class("accent");
         } else {
             self.widgets.queue.remove_css_class("accent");
         }
         let queue_label = if queue_active {
-            "Закрыть очередь"
+            tr!("Закрыть очередь", "Close Queue")
         } else {
-            "Открыть очередь"
+            tr!("Открыть очередь", "Open Queue")
         };
         self.widgets.queue.set_tooltip_text(Some(queue_label));
         self.widgets
@@ -1087,7 +1098,9 @@ impl Controller {
         self.widgets.queue_reorder.clear_rows();
         clear_list(&self.widgets.queue_rows);
         self.widgets.queue_paging.set_visible(false);
-        self.widgets.queue_count.set_text("Очередь пуста");
+        self.widgets
+            .queue_count
+            .set_text(tr!("Очередь пуста", "Queue is empty"));
         self.playlist_grid.clear();
         self.liked_playlist_grid.clear();
         self.widgets.cache_notice.set_revealed(false);

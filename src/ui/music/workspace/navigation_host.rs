@@ -2,6 +2,7 @@
 //! Place the existing navigation and search without replacing their actions or state.
 
 use super::*;
+use crate::i18n::tr;
 use crate::settings::{
     InterfaceDensity, NavigationPosition, NavigationPresentation, Personalization,
 };
@@ -90,7 +91,10 @@ impl MusicPane {
             .build();
         rail.set_widget_name("music-navigation-rail");
         rail.add_css_class("music-side-navigation");
-        rail.update_property(&[gtk::accessible::Property::Label("Основная навигация")]);
+        rail.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Основная навигация",
+            "Main Navigation"
+        ))]);
         rail.set_visible(false);
         body.append(&rail);
         body.append(&column);

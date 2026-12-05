@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit local-media developer diagnostics; no service stream or account UI.
 
+use crate::i18n::tr;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use adw::prelude::*;
@@ -48,8 +49,14 @@ struct Widgets {
 impl DeveloperPlayback {
     pub fn new(app: &adw::Application, window: &adw::ApplicationWindow) -> Self {
         let group = adw::PreferencesGroup::builder()
-            .title("Проигрыватель · для разработчиков")
-            .description("Локальный синтетический WAV, 8 секунд. Не музыка из Яндекс Музыки.")
+            .title(tr!(
+                "Проигрыватель · для разработчиков",
+                "Player · Developer Tools"
+            ))
+            .description(tr!(
+                "Локальный синтетический WAV, 8 секунд. Не музыка из Яндекс Музыки.",
+                "Local synthetic WAV, 8 seconds."
+            ))
             .build();
         let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
         card.add_css_class("card");
@@ -58,37 +65,59 @@ impl DeveloperPlayback {
         card.append(&content);
         group.add(&card);
         let source = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let output_label = gtk::Label::new(Some("Вывод"));
-        let output = gtk::DropDown::from_strings(&["Без звука", "Система"]);
-        output.set_tooltip_text(Some("Вывод для следующей подготовки файла"));
-        output.update_property(&[gtk::accessible::Property::Label("Аудиовыход")]);
-        let prepare = gtk::Button::with_label("Подготовить");
+        let output_label = gtk::Label::new(Some(tr!("Вывод", "Output")));
+        let output =
+            gtk::DropDown::from_strings(&[tr!("Без звука", "Silent"), tr!("Система", "System")]);
+        output.set_tooltip_text(Some(tr!(
+            "Вывод для следующей подготовки файла",
+            "Output for the next prepared file"
+        )));
+        output.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Аудиовыход",
+            "Audio Output"
+        ))]);
+        let prepare = gtk::Button::with_label(tr!("Подготовить", "Prepare"));
         prepare.set_hexpand(true);
         prepare.set_halign(gtk::Align::End);
-        prepare.set_tooltip_text(Some("Создать локальный тестовый WAV без запуска звука"));
+        prepare.set_tooltip_text(Some(tr!(
+            "Создать локальный тестовый WAV без запуска звука",
+            "Create a local test WAV without playing it"
+        )));
         source.append(&output_label);
         source.append(&output);
         source.append(&prepare);
         content.append(&source);
-        let status = super::label("Подготовьте локальный тестовый файл", "");
+        let status = super::label(
+            tr!(
+                "Подготовьте локальный тестовый файл",
+                "Prepare a local test file"
+            ),
+            "",
+        );
         status.set_widget_name("playback-status");
         content.append(&status);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let play = gtk::Button::with_label("Воспроизвести");
+        let play = gtk::Button::with_label(tr!("Воспроизвести", "Play"));
         play.add_css_class("suggested-action");
-        let stop = gtk::Button::with_label("Остановить");
+        let stop = gtk::Button::with_label(tr!("Остановить", "Stop"));
         controls.append(&play);
         controls.append(&stop);
         content.append(&controls);
         let position = super::label("0:00 / —", "dim-label");
         let seek = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 8.0, 0.1);
         seek.set_draw_value(false);
-        seek.update_property(&[gtk::accessible::Property::Label("Позиция воспроизведения")]);
-        seek.set_tooltip_text(Some("Позиция в локальном тестовом WAV"));
+        seek.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Позиция воспроизведения",
+            "Playback Position"
+        ))]);
+        seek.set_tooltip_text(Some(tr!(
+            "Позиция в локальном тестовом WAV",
+            "Position in Local Test WAV"
+        )));
         content.append(&position);
         content.append(&seek);
         let volume_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let volume_label = gtk::Label::new(Some("Громкость"));
+        let volume_label = gtk::Label::new(Some(tr!("Громкость", "Volume")));
         let volume_control = super::volume_readout::control("playback-volume", 0.5);
         let volume = volume_control.scale;
         volume.adjustment().set_step_increment(0.05);
@@ -351,17 +380,28 @@ fn render(state: &PanelState, widgets: &Widgets) {
         .as_ref()
         .map_or(PlaybackState::Idle, |value| value.state);
     let status = if state.preparing {
-        "Готовим локальный WAV…"
+        tr!("Готовим локальный WAV…", "Preparing local WAV…")
     } else {
         match current {
-            PlaybackState::Idle => "Подготовьте локальный тестовый файл",
-            PlaybackState::Loading => "Загружаем локальный WAV…",
-            PlaybackState::Ready => "Файл готов · воспроизведение не запущено",
-            PlaybackState::Playing => "Воспроизведение локального WAV",
-            PlaybackState::Paused => "Пауза",
-            PlaybackState::Stopped => "Остановлено · можно запустить снова",
-            PlaybackState::Ended => "Файл воспроизведён до конца",
-            PlaybackState::Error => "Ошибка локального воспроизведения",
+            PlaybackState::Idle => tr!(
+                "Подготовьте локальный тестовый файл",
+                "Prepare a local test file"
+            ),
+            PlaybackState::Loading => tr!("Загружаем локальный WAV…", "Loading local WAV…"),
+            PlaybackState::Ready => tr!(
+                "Файл готов · воспроизведение не запущено",
+                "File ready · Select Play to start"
+            ),
+            PlaybackState::Playing => tr!("Воспроизведение локального WAV", "Playing local WAV"),
+            PlaybackState::Paused => tr!("Пауза", "Pause"),
+            PlaybackState::Stopped => tr!(
+                "Остановлено · можно запустить снова",
+                "Stopped · Play to restart"
+            ),
+            PlaybackState::Ended => tr!("Файл воспроизведён до конца", "Playback finished"),
+            PlaybackState::Error => {
+                tr!("Ошибка локального воспроизведения", "Local playback error")
+            }
         }
     };
     let engine_error = snapshot.as_ref().and_then(|s| s.last_error);
@@ -371,8 +411,8 @@ fn render(state: &PanelState, widgets: &Widgets) {
         state.command_error.or(engine_error)
     };
     let active_output = state.session.as_ref().map(|session| match session.output {
-        PlaybackOutput::Fakesink => "Без звука",
-        PlaybackOutput::System => "Системный аудиовыход",
+        PlaybackOutput::Fakesink => tr!("Без звука", "Silent"),
+        PlaybackOutput::System => tr!("Системный аудиовыход", "System Audio Output"),
     });
     widgets.status.set_text(&error.map_or_else(
         || {
@@ -394,9 +434,9 @@ fn render(state: &PanelState, widgets: &Widgets) {
             ),
     );
     widgets.play.set_label(match current {
-        PlaybackState::Playing => "Пауза",
-        PlaybackState::Paused => "Продолжить",
-        _ => "Воспроизвести",
+        PlaybackState::Playing => tr!("Пауза", "Pause"),
+        PlaybackState::Paused => tr!("Продолжить", "Continue"),
+        _ => tr!("Воспроизвести", "Play"),
     });
     widgets.play.set_sensitive(
         !state.preparing
@@ -454,27 +494,60 @@ fn time_text(value: Duration) -> String {
 
 fn error_text(error: PlaybackError) -> &'static str {
     match error {
-        PlaybackError::QueueFull => "Слишком много команд; повторите действие.",
+        PlaybackError::QueueFull => tr!(
+            "Слишком много команд; повторите действие.",
+            "Too many commands. Try again."
+        ),
         PlaybackError::NotSeekable | PlaybackError::SeekFailed | PlaybackError::InvalidSeek => {
-            "Перемотка сейчас недоступна."
+            tr!("Перемотка сейчас недоступна.", "Seeking is unavailable.")
         }
-        PlaybackError::InvalidState => "Дождитесь готовности файла и повторите действие.",
-        PlaybackError::InvalidVolume => "Громкость должна быть от 0 до 100%.",
+        PlaybackError::InvalidState => tr!(
+            "Дождитесь готовности файла и повторите действие.",
+            "Wait until the file is ready, then try again."
+        ),
+        PlaybackError::InvalidVolume => tr!(
+            "Громкость должна быть от 0 до 100%.",
+            "Volume must be between 0 and 100%."
+        ),
         PlaybackError::SourceUnavailable
         | PlaybackError::CachedSourceUnavailable
-        | PlaybackError::DiagnosticMedia => "Не удалось подготовить локальный тестовый файл.",
-        PlaybackError::SourceExpired => "Срок действия источника истёк; выберите трек снова.",
-        PlaybackError::SourcePolicy => "Источник не прошёл проверку безопасного воспроизведения.",
-        PlaybackError::RemoteHttp(_) => "Медиасервер отклонил запрос воспроизведения.",
+        | PlaybackError::DiagnosticMedia => tr!(
+            "Не удалось подготовить локальный тестовый файл.",
+            "Could not prepare the local test file."
+        ),
+        PlaybackError::SourceExpired => tr!(
+            "Срок действия источника истёк; выберите трек снова.",
+            "The source expired. Select the track again."
+        ),
+        PlaybackError::SourcePolicy => tr!(
+            "Источник не прошёл проверку безопасного воспроизведения.",
+            "The source did not pass the audio safety check."
+        ),
+        PlaybackError::RemoteHttp(_) => tr!(
+            "Медиасервер отклонил запрос воспроизведения.",
+            "The audio server rejected the playback request."
+        ),
         PlaybackError::Pipeline | PlaybackError::Initialization => {
-            "Проверьте установку GStreamer и аудиовыход."
+            tr!(
+                "Проверьте установку GStreamer и аудиовыход.",
+                "Check your GStreamer installation and audio output."
+            )
         }
-        PlaybackError::Playback => "Не удалось декодировать файл или открыть аудиовыход.",
+        PlaybackError::Playback => tr!(
+            "Не удалось декодировать файл или открыть аудиовыход.",
+            "Could not decode the file or open the audio output."
+        ),
         PlaybackError::Timeout | PlaybackError::StateChange => {
-            "Аудиодвижок не завершил переход состояния."
+            tr!(
+                "Аудиодвижок не завершил переход состояния.",
+                "The audio engine could not change state."
+            )
         }
         PlaybackError::WorkerUnavailable | PlaybackError::ShuttingDown => {
-            "Проигрыватель завершает работу; подготовьте файл снова."
+            tr!(
+                "Проигрыватель завершает работу; подготовьте файл снова.",
+                "The player is shutting down. Prepare the file again."
+            )
         }
     }
 }

@@ -3,6 +3,7 @@
 
 use super::track_motion::TrackMotion;
 use super::*;
+use crate::i18n::tr;
 use crate::queue::OccurrenceId;
 
 #[derive(Clone)]
@@ -39,7 +40,13 @@ impl Player {
         symbol.update_state(&[gtk::accessible::State::Hidden(true)]);
         emblem.append(&symbol);
         idle.append(&emblem);
-        let invitation = centered("Выберите музыку, чтобы начать", "music-home-description");
+        let invitation = centered(
+            tr!(
+                "Выберите музыку, чтобы начать",
+                "Choose music to get started"
+            ),
+            "music-home-description",
+        );
         invitation.add_css_class("heading");
         idle.append(&invitation);
         widget.append(&idle);
@@ -68,14 +75,16 @@ impl Player {
         open.add_css_class("flat");
         open.add_css_class("music-home-player-button");
         open.set_cursor_from_name(Some("pointer"));
-        open.set_tooltip_text(Some(
+        open.set_tooltip_text(Some(tr!(
             "Открыть «Сейчас играет». Смахните влево или вправо, чтобы сменить трек.",
-        ));
+            "Open Now Playing. Swipe left or right to change tracks."
+        )));
         open.update_property(&[
-            gtk::accessible::Property::Label("Открыть «Сейчас играет»"),
-            gtk::accessible::Property::Description(
+            gtk::accessible::Property::Label(tr!("Открыть «Сейчас играет»", "Open Now Playing")),
+            gtk::accessible::Property::Description(tr!(
                 "Смахните влево для следующего трека или вправо для предыдущего.",
-            ),
+                "Swipe left for the next track or right for the previous track."
+            )),
         ]);
         let motion = TrackMotion::new(&content);
         open.set_child(Some(&motion));

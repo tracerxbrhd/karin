@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::i18n::{tr, tr_format};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtk::{glib, prelude::*};
@@ -18,7 +19,7 @@ pub(super) fn control(name: &str, initial_value: f64) -> VolumeControl {
         .css_classes(["flat"])
         .build();
     menu.set_widget_name(&format!("{name}-menu"));
-    menu.update_property(&[gtk::accessible::Property::Label("Громкость")]);
+    menu.update_property(&[gtk::accessible::Property::Label(tr!("Громкость", "Volume"))]);
     let popover = gtk::Popover::new();
     popover.set_position(gtk::PositionType::Top);
     menu.set_popover(Some(&popover));
@@ -28,10 +29,11 @@ pub(super) fn control(name: &str, initial_value: f64) -> VolumeControl {
     scale.set_draw_value(false);
     scale.set_width_request(140);
     scale.set_hexpand(true);
-    scale.set_tooltip_text(Some("Громкость"));
-    scale.update_property(&[gtk::accessible::Property::Label(
+    scale.set_tooltip_text(Some(tr!("Громкость", "Volume")));
+    scale.update_property(&[gtk::accessible::Property::Label(tr!(
         "Громкость воспроизведения",
-    )]);
+        "Playback Volume"
+    ))]);
     scale.set_value(initial_value);
     scale.set_sensitive(false);
     scale
@@ -130,7 +132,7 @@ fn update_icon(menu: &gtk::MenuButton, scale: &gtk::Scale) {
     if menu.icon_name().as_deref() != Some(icon) {
         menu.set_icon_name(icon);
     }
-    let value = format!("Громкость: {}", percent(volume));
+    let value = tr_format!("Громкость: {}", "Volume: {}", percent(volume));
     if menu.tooltip_text().as_deref() != Some(&value) {
         menu.set_tooltip_text(Some(&value));
         menu.update_property(&[gtk::accessible::Property::Description(&value)]);

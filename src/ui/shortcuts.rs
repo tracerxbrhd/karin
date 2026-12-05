@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use crate::i18n::tr;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 
@@ -103,7 +104,7 @@ fn show_help(window: &adw::ApplicationWindow) {
         return;
     };
     let dialog = adw::PreferencesDialog::builder()
-        .title("Сочетания клавиш")
+        .title(tr!("Сочетания клавиш", "Keyboard Shortcuts"))
         .search_enabled(false)
         .content_width(520)
         .content_height(580)
@@ -113,30 +114,42 @@ fn show_help(window: &adw::ApplicationWindow) {
     page.add_css_class("karin-font-primary");
     for (title, shortcuts) in [
         (
-            "Воспроизведение",
+            tr!("Воспроизведение", "Playback"),
             &[
-                ("Воспроизведение и пауза", "space"),
-                ("Следующий трек", "win.music-next"),
-                ("Предыдущий трек", "win.music-previous"),
+                (tr!("Воспроизведение и пауза", "Play and Pause"), "space"),
+                (tr!("Следующий трек", "Next Track"), "win.music-next"),
+                (
+                    tr!("Предыдущий трек", "Previous Track"),
+                    "win.music-previous",
+                ),
             ][..],
         ),
         (
-            "Навигация и поиск",
+            tr!("Навигация и поиск", "Navigation and Search"),
             &[
-                ("Главная", "win.music-home"),
-                ("Моя коллекция", "win.music-collection"),
-                ("Мне нравится", "win.music-library"),
-                ("Плейлисты", "win.music-playlists"),
-                ("Что послушать", "win.music-discovery"),
-                ("Открыть поиск", "win.music-search"),
-                ("Открыть ссылку", "win.open-catalog-link"),
-                ("Закрыть поиск", "Escape"),
-                ("Вернуться из «Сейчас играет»", "Escape"),
-                ("Назад", "win.music-back"),
-                ("Обновить раздел", "win.music-refresh"),
-                ("Очередь", "win.music-queue"),
-                ("Сведения о треке", "win.music-info"),
-                ("Настройки", "win.preferences"),
+                (tr!("Главная", "Home"), "win.music-home"),
+                (
+                    tr!("Моя коллекция", "My Collection"),
+                    "win.music-collection",
+                ),
+                (tr!("Мне нравится", "Liked Tracks"), "win.music-library"),
+                (tr!("Плейлисты", "Playlists"), "win.music-playlists"),
+                (tr!("Что послушать", "Discover"), "win.music-discovery"),
+                (tr!("Открыть поиск", "Open Search"), "win.music-search"),
+                (tr!("Открыть ссылку", "Open Link"), "win.open-catalog-link"),
+                (tr!("Закрыть поиск", "Close Search"), "Escape"),
+                (
+                    tr!("Вернуться из «Сейчас играет»", "Return from Now Playing"),
+                    "Escape",
+                ),
+                (tr!("Назад", "Back"), "win.music-back"),
+                (
+                    tr!("Обновить раздел", "Refresh Section"),
+                    "win.music-refresh",
+                ),
+                (tr!("Очередь", "Queue"), "win.music-queue"),
+                (tr!("Сведения о треке", "Track Info"), "win.music-info"),
+                (tr!("Настройки", "Preferences"), "win.preferences"),
             ][..],
         ),
     ] {
@@ -147,7 +160,10 @@ fn show_help(window: &adw::ApplicationWindow) {
                 .title_lines(0)
                 .build();
             if *key == "space" {
-                row.set_subtitle("Когда фокус вне поля ввода и элементов управления");
+                row.set_subtitle(tr!(
+                    "Когда фокус вне поля ввода и элементов управления",
+                    "When focus is outside text fields and controls"
+                ));
             }
             let keys = gtk::Box::new(gtk::Orientation::Vertical, 4);
             keys.set_valign(gtk::Align::Center);

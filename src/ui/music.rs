@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native account/catalog presentation. Only typed application results reach GTK.
 
+use crate::i18n::tr;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -116,6 +117,7 @@ struct Model {
     auth_busy: bool,
     closed: bool,
     generation: u64,
+    suspended_generation: Option<u64>,
     view_generation: u64,
     detail_origin: String,
     library_touched: bool,
@@ -430,7 +432,10 @@ impl MusicPane {
         // navigation never fills the music workspace with status cards.
         let progress = adw::PreferencesGroup::new();
         let status = adw::ActionRow::builder()
-            .title("Выполните вход для доступа к библиотеке и поиску.")
+            .title(tr!(
+                "Выполните вход для доступа к библиотеке и поиску.",
+                "Sign in to open your library and search."
+            ))
             .title_lines(0)
             .subtitle_lines(0)
             .build();
@@ -454,25 +459,25 @@ impl MusicPane {
         let (nav_wave, label_wave) = search_header::section_button(
             "music-tab-wave",
             "karin-home-symbolic",
-            "Главная",
+            tr!("Главная", "Home"),
             "win.music-home",
         );
         let (nav_liked, label_liked) = search_header::section_button(
             "music-tab-liked",
             "karin-heart-symbolic",
-            "Моя коллекция",
+            tr!("Моя коллекция", "My Collection"),
             "win.music-collection",
         );
         let (nav_playlists, label_playlists) = search_header::section_button(
             "music-tab-playlists",
             "karin-playlist-symbolic",
-            "Плейлисты",
+            tr!("Плейлисты", "Playlists"),
             "win.music-playlists",
         );
         let (nav_discovery, label_discovery) = search_header::section_button(
             "music-tab-discovery",
             "karin-discover-symbolic",
-            "Что послушать",
+            tr!("Что послушать", "Discover"),
             "win.music-discovery",
         );
         for button in [&nav_liked, &nav_playlists, &nav_discovery] {
@@ -483,12 +488,16 @@ impl MusicPane {
         }
         nav_wave.set_active(true);
 
-        let nav_search = icon_button("karin-search-symbolic", "Поиск музыки");
+        let nav_search = icon_button("karin-search-symbolic", tr!("Поиск музыки", "Search Music"));
         nav_search.add_css_class("flat");
         nav_search.add_css_class("music-header-control");
         nav_search.set_widget_name("music-navigation-search");
         nav_search.set_size_request(26, 38);
-        let search = search_toolbar::entry("Поиск…", "music-search", "Поиск музыки");
+        let search = search_toolbar::entry(
+            tr!("Поиск…", "Search…"),
+            "music-search",
+            tr!("Поиск музыки", "Search Music"),
+        );
         let search_header = search_header::SearchHeader::new(&segments, &search, &nav_search);
         navigation.append(&search_header);
         let stack = gtk::Stack::new();
@@ -512,12 +521,16 @@ impl MusicPane {
             home_wave,
             home_library,
         } = home::HomeParts::new();
-        stack.add_titled(&home, Some("home"), "Главная");
+        stack.add_titled(&home, Some("home"), tr!("Главная", "Home"));
         // These retained views are loaded only when shown.
         stack.add_named(&wave_tools, Some("wave-tools"));
         stack.add_named(&home_recommendations.widget, Some("discovery-collections"));
         let discovery = Rc::new(discovery::Discovery::new());
-        stack.add_titled(&discovery.widget, Some("discovery"), "Что послушать");
+        stack.add_titled(
+            &discovery.widget,
+            Some("discovery"),
+            tr!("Что послушать", "Discover"),
+        );
         let offline_pages =
             offline_page::Section::ALL.map(|section| offline_page::Page::new(&stack, section));
         stack.set_visible_child_name("home");
@@ -533,22 +546,31 @@ impl MusicPane {
         stack.add_titled(
             &collection_overview.widget,
             Some("collection"),
-            "Моя коллекция",
+            tr!("Моя коллекция", "My Collection"),
         );
 
         let library = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let library_mode = gtk::SingleSelection::new(Some(gtk::StringList::new(&[
-            "Нравится",
-            "Мои плейлисты",
-            "Понравившиеся плейлисты",
+            tr!("Нравится", "Liked Tracks"),
+            tr!("Мои плейлисты", "My Playlists"),
+            tr!("Понравившиеся плейлисты", "Liked Playlists"),
         ])));
-        let library_refresh = icon_button("karin-refresh-symbolic", "Обновить библиотеку");
+        let library_refresh = icon_button(
+            "karin-refresh-symbolic",
+            tr!("Обновить библиотеку", "Refresh Library"),
+        );
         let library_hero = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         library_hero.set_widget_name("music-library-hero");
         library_hero.add_css_class("music-collection-hero");
         library.append(&library_hero);
         let library_rows = list();
-        set_empty(&library_rows, "Ваша библиотека появится после входа.");
+        set_empty(
+            &library_rows,
+            tr!(
+                "Ваша библиотека появится после входа.",
+                "Your library appears after you sign in."
+            ),
+        );
         library.append(&library_rows);
         playlist_grid.widget.set_visible(false);
         let library_feedback = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -556,7 +578,7 @@ impl MusicPane {
         library.append(&library_feedback);
         let playlists_page = gtk::Box::new(gtk::Orientation::Vertical, 20);
         playlists_page.set_widget_name("music-playlists-page");
-        playlists_page.append(&text("Мои плейлисты", "title-2"));
+        playlists_page.append(&text(tr!("Мои плейлисты", "My Playlists"), "title-2"));
         playlists_page.append(&playlist_grid.widget);
         let liked_playlist_grid = playlist_grid::PlaylistGrid::new(artwork.clone(), {
             let link = controller_link.clone();
@@ -569,29 +591,45 @@ impl MusicPane {
         liked_playlist_grid
             .widget
             .set_widget_name("music-liked-playlists-grid");
-        playlists_page.append(&text("Понравившиеся плейлисты", "title-2"));
+        playlists_page.append(&text(
+            tr!("Понравившиеся плейлисты", "Liked Playlists"),
+            "title-2",
+        ));
         playlists_page.append(&liked_playlist_grid.widget);
-        stack.add_titled(&playlists_page, Some("playlists"), "Плейлисты");
+        stack.add_titled(
+            &playlists_page,
+            Some("playlists"),
+            tr!("Плейлисты", "Playlists"),
+        );
         let library_pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let library_previous = gtk::Button::with_label("Назад");
-        library_previous.set_tooltip_text(Some("Предыдущая страница библиотеки"));
+        let library_previous = gtk::Button::with_label(tr!("Назад", "Back"));
+        library_previous.set_tooltip_text(Some(tr!(
+            "Предыдущая страница библиотеки",
+            "Previous Library Page"
+        )));
         library_previous.set_visible(false);
-        let library_next = gtk::Button::with_label("Далее");
-        library_next.set_tooltip_text(Some("Следующая страница библиотеки"));
+        let library_next = gtk::Button::with_label(tr!("Далее", "Next"));
+        library_next.set_tooltip_text(Some(tr!(
+            "Следующая страница библиотеки",
+            "Next Library Page"
+        )));
         library_next.set_halign(gtk::Align::Start);
         library_next.set_visible(false);
         library_pages.append(&library_previous);
         library_pages.append(&library_next);
         // Track pagination is driven by the outer scroll threshold.
-        stack.add_titled(&library, Some("library"), "Библиотека");
+        stack.add_titled(&library, Some("library"), tr!("Библиотека", "Library"));
 
         let search_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let scope_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         scope_header.set_visible(false);
-        let search_all = gtk::Button::with_label("Все результаты");
+        let search_all = gtk::Button::with_label(tr!("Все результаты", "All Results"));
         search_all.set_widget_name("music-search-all");
         search_all.set_icon_name("karin-chevron-left-symbolic");
-        search_all.set_tooltip_text(Some("Вернуться ко всем результатам поиска"));
+        search_all.set_tooltip_text(Some(tr!(
+            "Вернуться ко всем результатам поиска",
+            "Back to All Search Results"
+        )));
         search_all.set_visible(false);
         let search_scope_title = text("", "heading");
         search_scope_title.set_wrap(false);
@@ -615,30 +653,39 @@ impl MusicPane {
         let search_rows = list();
         set_empty(
             &search_rows,
-            "Найдите музыку по названию, исполнителю или настроению.",
+            tr!(
+                "Найдите музыку по названию, исполнителю или настроению.",
+                "Find music by title, artist or mood."
+            ),
         );
         search_sections.append(&search_rows);
         search_page.append(&search_sections);
         let search_pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let search_previous = gtk::Button::with_label("Назад");
-        search_previous.set_tooltip_text(Some("Предыдущая страница поиска"));
+        let search_previous = gtk::Button::with_label(tr!("Назад", "Back"));
+        search_previous.set_tooltip_text(Some(tr!(
+            "Предыдущая страница поиска",
+            "Previous Search Page"
+        )));
         search_previous.set_visible(false);
-        let search_next = gtk::Button::with_label("Далее");
-        search_next.set_tooltip_text(Some("Следующая страница поиска"));
+        let search_next = gtk::Button::with_label(tr!("Далее", "Next"));
+        search_next.set_tooltip_text(Some(tr!("Следующая страница поиска", "Next Search Page")));
         search_next.set_visible(false);
         search_pages.append(&search_previous);
         search_pages.append(&search_next);
         search_page.append(&search_pages);
-        stack.add_titled(&search_page, Some("search"), "Поиск");
+        stack.add_titled(&search_page, Some("search"), tr!("Поиск", "Search"));
 
         let queue_page = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let queue_tools = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let queue_count = text("Очередь пуста", "dim-label");
+        let queue_count = text(tr!("Очередь пуста", "Queue is empty"), "dim-label");
         queue_count.set_hexpand(true);
         queue_tools.append(&queue_count);
         let clear_queue = icon_button(
             "karin-trash-symbolic",
-            "Очистить очередь и остановить воспроизведение",
+            tr!(
+                "Очистить очередь и остановить воспроизведение",
+                "Clear Queue and Stop Playback"
+            ),
         );
         clear_queue.set_widget_name("music-clear-queue");
         clear_queue.set_halign(gtk::Align::Start);
@@ -698,8 +745,11 @@ impl MusicPane {
         } = player_bar::PlayerBarParts::new();
 
         let cache_notice = adw::Banner::builder()
-            .title("Сохранённые данные могут быть устаревшими.")
-            .button_label("Обновить")
+            .title(tr!(
+                "Сохранённые данные могут быть устаревшими.",
+                "Saved data may be out of date."
+            ))
+            .button_label(tr!("Обновить", "Refresh"))
             .revealed(false)
             .build();
         // A collapsed but visible Banner still participates in GtkBox spacing.
@@ -709,7 +759,7 @@ impl MusicPane {
             notice.set_visible(notice.is_revealed());
         });
         workspace.insert_child_after(&cache_notice, Some(&status_revealer));
-        let cache_hint = text("Сохранённые сведения", "caption");
+        let cache_hint = text(tr!("Сохранённые сведения", "Saved Details"), "caption");
         cache_hint.add_css_class("dim-label");
         cache_hint.set_visible(false);
         workspace.insert_child_after(&cache_hint, Some(&cache_notice));
@@ -812,6 +862,7 @@ impl MusicPane {
                 auth_busy: false,
                 closed: false,
                 generation: 0,
+                suspended_generation: None,
                 view_generation: 0,
                 detail_origin: "library".into(),
                 library_touched: false,
@@ -1092,9 +1143,10 @@ impl Drop for MusicPane {
 
 impl Controller {
     fn reset_status(&self) {
-        self.widgets
-            .status
-            .set_title("Выполните вход для доступа к библиотеке и поиску.");
+        self.widgets.status.set_title(tr!(
+            "Выполните вход для доступа к библиотеке и поиску.",
+            "Sign in to open your library and search."
+        ));
         self.widgets.status.set_subtitle("");
     }
 
@@ -1524,6 +1576,7 @@ impl Controller {
             }
             model.account_valid = false;
             model.offline = false;
+            model.suspended_generation = None;
             model.auth_busy = false;
             model.busy = false;
             model.queue.clear();
@@ -1548,19 +1601,30 @@ impl Controller {
         if let Some(service) = &self.service {
             service.clear_session();
         }
-        self.widgets.account.set_text("Музыка вашего аккаунта");
+        self.widgets
+            .account
+            .set_text(tr!("Музыка вашего аккаунта", "Music from Your Account"));
         self.widgets.notice.set_text(if forget {
-            "Воспроизведение остановлено. Удаление сохранённого входа проверяется отдельно; разрешение Яндекса не отзывается."
+            tr!("Воспроизведение остановлено. Удаление сохранённого входа проверяется отдельно; разрешение Яндекса не отзывается.", "Playback stopped. Karin checks removal of the saved sign-in separately. Yandex access permission remains active.")
         } else {
-            "Срок действия сеанса истёк. Войдите снова в Яндекс Музыку."
+            tr!("Срок действия сеанса истёк. Войдите снова в Яндекс Музыку.", "Your session expired. Sign in to Yandex Music again.")
         });
         self.reset_status();
         self.widgets.search.set_text("");
         set_empty(
             &self.widgets.library_rows,
-            "Ваша библиотека появится после входа.",
+            tr!(
+                "Ваша библиотека появится после входа.",
+                "Your library appears after you sign in."
+            ),
         );
-        set_empty(&self.widgets.search_rows, "Введите запрос после входа.");
+        set_empty(
+            &self.widgets.search_rows,
+            tr!(
+                "Введите запрос после входа.",
+                "Enter a search after signing in."
+            ),
+        );
         self.clear_search_feedback();
         clear_box(&self.widgets.library_feedback);
         clear_box(&self.widgets.library_hero);
@@ -1674,7 +1738,10 @@ impl Controller {
         let lifecycle = token.clone();
         glib::spawn_future_local(async move {
             let _hold = hold;
-            let result = gio::spawn_blocking(move || work(service, token)).await;
+            let result = gio::spawn_blocking(move || {
+                service.observe_session_refusal(move |service| work(service, token))
+            })
+            .await;
             let Some(this) = weak.upgrade() else {
                 return;
             };
@@ -1683,7 +1750,7 @@ impl Controller {
             if !current {
                 catalog_event(operation, "stale_result", None);
             }
-            let result = result.unwrap_or(Err(MusicError::Configuration));
+            let (result, refusal) = result.unwrap_or((Err(MusicError::Configuration), None));
             let result = if operation == Operation::Account
                 && lifecycle.lifetime_elapsed()
                 && result.is_ok()
@@ -1701,7 +1768,16 @@ impl Controller {
             {
                 catalog_diagnostic(operation, result.as_ref().err().copied());
             }
-            if same_session
+            let confirmed_refusal = operation != Operation::Account
+                && refusal.is_some_and(|refusal| {
+                    (same_session || this.owns_suspended_request_session(generation, &lifecycle))
+                        && this.service.as_ref().is_some_and(|service| {
+                            service.confirms_session_refusal(&lifecycle, refusal)
+                        })
+                });
+            if confirmed_refusal {
+                this.show_error(MusicError::AccessDenied);
+            } else if same_session
                 && operation != Operation::Account
                 && let Err(error @ (MusicError::AccessDenied | MusicError::SessionExpired)) =
                     &result
@@ -1738,6 +1814,21 @@ impl Controller {
                 .token
                 .as_ref()
                 .is_some_and(|token| token.same_lifecycle(lifecycle))
+    }
+
+    fn owns_suspended_request_session(&self, generation: u64, lifecycle: &AccessToken) -> bool {
+        let model = self.model.borrow();
+        !model.closed
+            && model.offline
+            && model.suspended_generation == Some(generation)
+            && !lifecycle.is_invalidated()
+            && model
+                .token
+                .as_ref()
+                .is_some_and(|token| token.same_lifecycle(lifecycle))
+            && lifecycle
+                .saved_account()
+                .is_some_and(|account| self.offline_scope_matches(&account.scope))
     }
 
     fn finish_job(self: &Rc<Self>, operation: Operation, serial: u64) {
@@ -1793,7 +1884,10 @@ impl Controller {
         };
         self.dismiss_delivery_probe();
         let dialog = adw::Dialog::builder()
-            .title("Диагностика доставки аудио")
+            .title(tr!(
+                "Диагностика доставки аудио",
+                "Audio Delivery Diagnostics"
+            ))
             .content_width(420)
             .content_height(260)
             .build();
@@ -1801,11 +1895,17 @@ impl Controller {
         toolbar.add_top_bar(&adw::HeaderBar::new());
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
         super::margins(&body, 20);
-        let action = gtk::Button::with_label("Проверить доставку аудио без загрузки");
+        let action = gtk::Button::with_label(tr!(
+            "Проверить доставку аудио без загрузки",
+            "Check Audio Delivery Without Downloading"
+        ));
         action.set_widget_name("music-delivery-probe");
         action.set_halign(gtk::Align::Start);
         let report = text(
-            "Локальный opt-in эксперимент: проверяется только информация о доставке. Аудио не загружается.",
+            tr!(
+                "Локальный opt-in эксперимент: проверяется только информация о доставке. Аудио не загружается.",
+                "This local diagnostic checks delivery information without downloading audio."
+            ),
             "dim-label",
         );
         report.set_widget_name("music-delivery-report");
@@ -1835,7 +1935,10 @@ impl Controller {
             let label = report.downgrade();
             let button = action.downgrade();
             action.set_sensitive(false);
-            report.set_text("Проверка информации о доставке…");
+            report.set_text(tr!(
+                "Проверка информации о доставке…",
+                "Checking delivery information…"
+            ));
             this.run(
                 Operation::Delivery,
                 move |service, token| {
@@ -1870,7 +1973,10 @@ impl Controller {
         if result.is_ok() {
             self.note_playback_queue_edit();
         }
-        self.show_queue_addition(result.is_ok(), "Трек добавлен в очередь.");
+        self.show_queue_addition(
+            result.is_ok(),
+            tr!("Трек добавлен в очередь.", "Added track to queue."),
+        );
         self.render_queue();
     }
 
@@ -1883,18 +1989,29 @@ impl Controller {
         if result.is_ok() {
             self.note_playback_queue_edit();
         }
-        self.show_queue_addition(result.is_ok(), "Трек будет воспроизведён следующим.");
+        self.show_queue_addition(
+            result.is_ok(),
+            tr!(
+                "Трек будет воспроизведён следующим.",
+                "Track will play next."
+            ),
+        );
         self.render_queue();
         self.publish_mpris();
     }
 
     fn show_queue_addition(&self, accepted: bool, title: &str) {
-        const FULL: &str = "Вручную можно добавлять треки, пока в очереди меньше 500 позиций. Удалите лишние позиции и повторите.";
+        let full = tr!(
+            "Вручную можно добавлять треки, пока в очереди меньше 500 позиций. Удалите лишние позиции и повторите.",
+            "The queue can hold up to 500 items added manually. Remove items and try again."
+        );
         if !accepted {
-            self.widgets.status.set_title("Очередь заполнена");
+            self.widgets
+                .status
+                .set_title(tr!("Очередь заполнена", "Queue is full"));
             // The native status row is revealed by its subtitle, not title.
-            self.widgets.status.set_subtitle(FULL);
-        } else if self.widgets.status.subtitle().as_deref() == Some(FULL) {
+            self.widgets.status.set_subtitle(full);
+        } else if self.widgets.status.subtitle().as_deref() == Some(full) {
             self.widgets.status.set_title(title);
             self.widgets.status.set_subtitle("");
         } else if self
@@ -1926,16 +2043,7 @@ fn cover_widget(
 }
 
 fn track_count_text(count: u64) -> String {
-    let word = if (11..=14).contains(&(count % 100)) {
-        "треков"
-    } else {
-        match count % 10 {
-            1 => "трек",
-            2..=4 => "трека",
-            _ => "треков",
-        }
-    };
-    format!("{count} {word}")
+    crate::i18n::track_count(count)
 }
 
 fn format_duration(ms: u64) -> String {
@@ -1943,7 +2051,10 @@ fn format_duration(ms: u64) -> String {
 }
 
 fn public_notice() -> &'static str {
-    "Войдите в свой аккаунт Яндекса, чтобы открыть библиотеку и поиск. Karin проверит доступ к Яндекс Музыке после входа."
+    tr!(
+        "Войдите в свой аккаунт Яндекса, чтобы открыть библиотеку и поиск. Karin проверит доступ к Яндекс Музыке после входа.",
+        "Sign in to your Yandex account to open your library and search. Karin will check access to Yandex Music after you sign in."
+    )
 }
 fn text(value: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(value));
@@ -2092,46 +2203,94 @@ fn music_error_message(error: MusicError) -> (&'static str, &'static str) {
             })
         }
         MusicError::Forbidden => (
-            "Music API отклонил запрос",
-            "Причина запрета не установлена. Это не означает, что вы ввели неверный пароль Яндекса.",
+            tr!(
+                "Music API отклонил запрос",
+                "Music API rejected the request"
+            ),
+            tr!(
+                "Причина запрета не установлена. Это не означает, что вы ввели неверный пароль Яндекса.",
+                "The reason for the refusal is unknown."
+            ),
         ),
         MusicError::MissingScopes => (
-            "Music API требует дополнительные разрешения",
-            "Сервис сообщил об отсутствующих разрешениях для этого запроса. Это не означает неверный пароль Яндекса.",
+            tr!(
+                "Music API требует дополнительные разрешения",
+                "Music API requires additional permissions"
+            ),
+            tr!(
+                "Сервис сообщил об отсутствующих разрешениях для этого запроса. Это не означает неверный пароль Яндекса.",
+                "The service reported that this request requires additional permissions."
+            ),
         ),
         MusicError::AccessDenied | MusicError::Unauthenticated | MusicError::SessionExpired => (
-            "Сеанс больше не действует",
-            "Выполните вход снова, чтобы проверить доступ к Музыке.",
+            tr!("Сеанс больше не действует", "Session expired"),
+            tr!(
+                "Выполните вход снова, чтобы проверить доступ к Музыке.",
+                "Sign in again to check access to Music."
+            ),
         ),
         MusicError::Restricted => (
-            "Доступ ограничен сервисом",
-            "Яндекс Музыка ограничила доступ к этим данным.",
+            tr!("Доступ ограничен сервисом", "The service restricted access"),
+            tr!(
+                "Яндекс Музыка ограничила доступ к этим данным.",
+                "Yandex Music restricted access to this data."
+            ),
         ),
         MusicError::LyricsNotPermitted => (
-            "Текст недоступен",
-            "Источник не предоставил разрешение показать текст.",
+            tr!("Текст недоступен", "Lyrics unavailable"),
+            tr!(
+                "Источник не предоставил разрешение показать текст.",
+                "The provider has not granted permission to display these lyrics."
+            ),
         ),
         MusicError::RateLimited => (
-            "Слишком много запросов",
-            "Подождите и повторите запрос вручную.",
+            tr!("Слишком много запросов", "Too many requests"),
+            tr!(
+                "Подождите и повторите запрос вручную.",
+                "Wait a moment and retry the request."
+            ),
         ),
         MusicError::Network => (
-            "Нет соединения с Музыкой",
-            "Проверьте подключение к сети и повторите запрос.",
+            tr!("Нет соединения с Музыкой", "Could not connect to Music"),
+            tr!(
+                "Проверьте подключение к сети и повторите запрос.",
+                "Check your network connection and try again."
+            ),
         ),
-        MusicError::Timeout => ("Сервис не ответил вовремя", "Повторите запрос позже."),
+        MusicError::Timeout => (
+            tr!("Сервис не ответил вовремя", "The service timed out"),
+            tr!("Повторите запрос позже.", "Try again later."),
+        ),
         MusicError::Configuration => (
-            "Сетевой клиент недоступен",
-            "Не удалось подготовить подключение к Яндекс Музыке.",
+            tr!("Сетевой клиент недоступен", "Network client unavailable"),
+            tr!(
+                "Не удалось подготовить подключение к Яндекс Музыке.",
+                "Could not prepare the connection to Yandex Music."
+            ),
         ),
         MusicError::ResponseTooLarge | MusicError::InvalidResponse => (
-            "Ответ сервиса не поддерживается",
-            "Не удалось безопасно прочитать данные Яндекс Музыки.",
+            tr!(
+                "Ответ сервиса не поддерживается",
+                "Unsupported service response"
+            ),
+            tr!(
+                "Не удалось безопасно прочитать данные Яндекс Музыки.",
+                "Could not read the Yandex Music data safely."
+            ),
         ),
-        MusicError::InvalidInput => ("Проверьте запрос", "Измените запрос и повторите действие."),
+        MusicError::InvalidInput => (
+            tr!("Проверьте запрос", "Check your request"),
+            tr!(
+                "Измените запрос и повторите действие.",
+                "Change the request and try again."
+            ),
+        ),
         MusicError::Http(_) => (
-            "Запрос не выполнен",
-            "Яндекс Музыка отклонила запрос. Повторите позже.",
+            tr!("Запрос не выполнен", "Request failed"),
+            tr!(
+                "Яндекс Музыка отклонила запрос. Повторите позже.",
+                "Yandex Music rejected the request. Try again later."
+            ),
         ),
     }
 }
@@ -2147,14 +2306,32 @@ fn friendly_search_error(error: MusicError) -> &'static str {
                 SearchFailureKind::ResponseTooLarge => MusicError::ResponseTooLarge,
             })
         }
-        MusicError::Network => "Проверьте подключение к сети и попробуйте ещё раз.",
-        MusicError::Timeout => "Сервис не ответил вовремя. Попробуйте ещё раз.",
-        MusicError::RateLimited => "Слишком много запросов. Немного подождите и повторите поиск.",
+        MusicError::Network => tr!(
+            "Проверьте подключение к сети и попробуйте ещё раз.",
+            "Check your network connection and try again."
+        ),
+        MusicError::Timeout => tr!(
+            "Сервис не ответил вовремя. Попробуйте ещё раз.",
+            "The service timed out. Try again."
+        ),
+        MusicError::RateLimited => tr!(
+            "Слишком много запросов. Немного подождите и повторите поиск.",
+            "Too many requests. Wait a moment and search again."
+        ),
         MusicError::Forbidden | MusicError::MissingScopes | MusicError::Restricted => {
-            "Сервис ограничил этот поиск. Попробуйте повторить запрос позже."
+            tr!(
+                "Сервис ограничил этот поиск. Попробуйте повторить запрос позже.",
+                "The service limited this search. Try again later."
+            )
         }
-        MusicError::InvalidInput => "Уточните поисковый запрос и попробуйте ещё раз.",
-        _ => "Не удалось прочитать результаты. Повторите поиск позже.",
+        MusicError::InvalidInput => tr!(
+            "Уточните поисковый запрос и попробуйте ещё раз.",
+            "Refine the query and search again."
+        ),
+        _ => tr!(
+            "Не удалось прочитать результаты. Повторите поиск позже.",
+            "Could not read the results. Search again later."
+        ),
     }
 }
 

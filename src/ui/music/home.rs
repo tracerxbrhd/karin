@@ -4,6 +4,7 @@
 use super::continuous_loading::FeedSource;
 use super::radio::{RadioFailure, RadioPhase, RadioStage, RadioStatus};
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::{
     music::{PlaylistId, SearchPlaylist, wave::WaveSource},
     playback::PlaybackState,
@@ -92,14 +93,17 @@ impl WaveParts {
         widget.add_css_class("music-wave-hero");
         widget.set_valign(gtk::Align::Start);
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        let title = text("Моя волна", "music-wave-title");
+        let title = text(tr!("Моя волна", "My Wave"), "music-wave-title");
         title.set_hexpand(true);
         title.set_valign(gtk::Align::Center);
         heading.append(&title);
         heading.append(&wave_motif());
         widget.append(&heading);
         let subtitle = text(
-            "Персональная музыка, которая подстраивается под ваш вкус.",
+            tr!(
+                "Персональная музыка, которая подстраивается под ваш вкус.",
+                "Personalized music that adapts to your taste."
+            ),
             "music-wave-subtitle",
         );
         subtitle.add_css_class("dim-label");
@@ -115,7 +119,7 @@ impl WaveParts {
         primary.add_css_class("music-wave-primary");
         let primary_content = adw::ButtonContent::builder()
             .icon_name("karin-player-play-symbolic")
-            .label("Слушать")
+            .label(tr!("Слушать", "Listen"))
             .build();
         primary.set_child(Some(&primary_content));
         actions.append(&primary);
@@ -123,22 +127,26 @@ impl WaveParts {
         spinner.set_widget_name("music-wave-spinner");
         spinner.set_valign(gtk::Align::Center);
         actions.append(&spinner);
-        let cancel = gtk::Button::with_label("Отменить");
+        let cancel = gtk::Button::with_label(tr!("Отменить", "Cancel"));
         cancel.set_widget_name("music-wave-cancel");
         cancel.set_valign(gtk::Align::Center);
         actions.append(&cancel);
         widget.append(&actions);
 
         let options = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let settings = gtk::Button::with_label("Настроить");
+        let settings = gtk::Button::with_label(tr!("Настроить", "Customize"));
         settings.set_widget_name("music-wave-settings");
-        settings.update_property(&[gtk::accessible::Property::Label("Настроить Мою волну")]);
+        settings.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Настроить Мою волну",
+            "Customize My Wave"
+        ))]);
         options.append(&settings);
-        let liked = gtk::Button::with_label("По «Мне нравится»");
+        let liked = gtk::Button::with_label(tr!("По «Мне нравится»", "From Liked Tracks"));
         liked.set_widget_name("music-home-liked-wave");
-        liked.update_property(&[gtk::accessible::Property::Label(
+        liked.update_property(&[gtk::accessible::Property::Label(tr!(
             "Моя волна по коллекции «Мне нравится»",
-        )]);
+            "My Wave from Liked Tracks"
+        ))]);
         options.append(&liked);
         widget.append(&options);
 
@@ -147,7 +155,7 @@ impl WaveParts {
         widget.append(&message);
         let details = text("", "caption");
         details.set_widget_name("music-wave-safe-diagnostic");
-        let disclosure = gtk::Expander::new(Some("Подробности"));
+        let disclosure = gtk::Expander::new(Some(tr!("Подробности", "Details")));
         disclosure.set_widget_name("music-wave-error-details");
         let disclosure_area = crate::ui::disclosure::with_native_expander(&disclosure, &details);
         widget.append(&disclosure_area);
@@ -188,15 +196,15 @@ impl WaveParts {
         self.spinner.set_spinning(busy);
         self.spinner.set_visible(busy);
         let label = if failed {
-            "Начать новую волну"
+            tr!("Начать новую волну", "Start a New Wave")
         } else if transport && playing {
-            "Пауза"
+            tr!("Пауза", "Pause")
         } else if transport && resumable {
-            "Продолжить"
+            tr!("Продолжить", "Continue")
         } else if starting || preparing {
-            "Загрузка…"
+            tr!("Загрузка…", "Loading…")
         } else {
-            "Слушать"
+            tr!("Слушать", "Listen")
         };
         self.primary_content.set_label(label);
         self.primary_content.set_icon_name(if transport && playing {
@@ -214,7 +222,10 @@ impl WaveParts {
         );
         self.primary
             .set_tooltip_text(Some(if !status.authenticated {
-                "Войдите в Яндекс, чтобы слушать музыку"
+                tr!(
+                    "Войдите в Яндекс, чтобы слушать музыку",
+                    "Sign in to Yandex to listen to music"
+                )
             } else {
                 label
             }));
@@ -225,10 +236,18 @@ impl WaveParts {
         self.options.set_visible(status.authenticated);
 
         let message = match status.phase {
-            RadioPhase::Ready if !status.authenticated => "Войдите в Яндекс, чтобы слушать музыку.",
-            RadioPhase::Starting => "Подбираем первые треки…",
-            RadioPhase::LoadingNext if preparing => "Подбираем следующие треки…",
-            RadioPhase::Finishing => "Готовимся к следующему запуску…",
+            RadioPhase::Ready if !status.authenticated => tr!(
+                "Войдите в Яндекс, чтобы слушать музыку.",
+                "Sign in to Yandex to listen to music."
+            ),
+            RadioPhase::Starting => tr!("Подбираем первые треки…", "Finding the first tracks…"),
+            RadioPhase::LoadingNext if preparing => {
+                tr!("Подбираем следующие треки…", "Finding the next tracks…")
+            }
+            RadioPhase::Finishing => tr!(
+                "Готовимся к следующему запуску…",
+                "Preparing the next session…"
+            ),
             RadioPhase::Failed { failure, .. } => failure_message(failure),
             _ => "",
         };
@@ -241,8 +260,9 @@ impl WaveParts {
         }
         if let RadioPhase::Failed { stage, failure } = status.phase {
             // Closed local enums only; no response body or service identity.
-            self.details.set_text(&format!(
+            self.details.set_text(&tr_format!(
                 "Этап: {} · Причина: {}",
+                "Stage: {} · Reason: {}",
                 stage_label(stage),
                 failure_label(failure)
             ));
@@ -297,58 +317,102 @@ impl Controller {
 
 fn stage_label(stage: RadioStage) -> &'static str {
     match stage {
-        RadioStage::Session => "создание сессии",
-        RadioStage::Tracks => "получение партии",
-        RadioStage::Normalization => "проверка треков",
-        RadioStage::Delivery => "получение аудио",
-        RadioStage::Playback => "воспроизведение",
-        RadioStage::Feedback => "событие прослушивания",
-        RadioStage::Local => "локальное управление",
+        RadioStage::Session => tr!("создание сессии", "starting the session"),
+        RadioStage::Tracks => tr!("получение партии", "loading a batch"),
+        RadioStage::Normalization => tr!("проверка треков", "checking tracks"),
+        RadioStage::Delivery => tr!("получение аудио", "loading audio"),
+        RadioStage::Playback => tr!("воспроизведение", "playback"),
+        RadioStage::Feedback => tr!("событие прослушивания", "listening event"),
+        RadioStage::Local => tr!("локальное управление", "local controls"),
     }
 }
 
 pub(super) fn failure_label(failure: RadioFailure) -> &'static str {
     match failure {
-        RadioFailure::Authentication => "нужен повторный вход",
-        RadioFailure::Forbidden => "доступ отклонён",
-        RadioFailure::Restricted => "ограничение сервиса",
-        RadioFailure::RateLimited => "ограничение частоты",
-        RadioFailure::Network => "сеть недоступна",
-        RadioFailure::Timeout => "время ожидания истекло",
-        RadioFailure::Http => "запрос отклонён",
-        RadioFailure::Unsupported => "неподдерживаемый ответ",
-        RadioFailure::SourceNotAccepted => "сервис не подтвердил источник рекомендаций",
-        RadioFailure::Empty => "пустая партия",
-        RadioFailure::Unavailable => "нет доступного аудио",
-        RadioFailure::Busy => "операция уже выполняется",
-        RadioFailure::OutcomeUnknown => "результат записи неизвестен",
-        RadioFailure::Capacity => "локальный предел очереди",
+        RadioFailure::Authentication => tr!("нужен повторный вход", "sign-in required"),
+        RadioFailure::Forbidden => tr!("доступ отклонён", "access denied"),
+        RadioFailure::Restricted => tr!("ограничение сервиса", "service restriction"),
+        RadioFailure::RateLimited => tr!("ограничение частоты", "rate limit"),
+        RadioFailure::Network => tr!("сеть недоступна", "network unavailable"),
+        RadioFailure::Timeout => tr!("время ожидания истекло", "request timed out"),
+        RadioFailure::Http => tr!("запрос отклонён", "request refused"),
+        RadioFailure::Unsupported => tr!("неподдерживаемый ответ", "unsupported response"),
+        RadioFailure::SourceNotAccepted => tr!(
+            "сервис не подтвердил источник рекомендаций",
+            "the service could not verify the source of recommendations"
+        ),
+        RadioFailure::Empty => tr!("пустая партия", "empty batch"),
+        RadioFailure::Unavailable => tr!("нет доступного аудио", "no audio available"),
+        RadioFailure::Busy => tr!(
+            "операция уже выполняется",
+            "an operation is already in progress"
+        ),
+        RadioFailure::OutcomeUnknown => {
+            tr!("результат записи неизвестен", "the write result is unknown")
+        }
+        RadioFailure::Capacity => tr!("локальный предел очереди", "local queue limit"),
     }
 }
 
 fn failure_message(failure: RadioFailure) -> &'static str {
     match failure {
         RadioFailure::Authentication => {
-            "Музыкальная сессия больше не подтверждена. Войдите заново."
+            tr!(
+                "Музыкальная сессия больше не подтверждена. Войдите заново.",
+                "Your Music session could not be verified. Sign in again."
+            )
         }
         RadioFailure::Forbidden | RadioFailure::Restricted => {
-            "Яндекс Музыка не разрешила эту операцию с волной."
+            tr!(
+                "Яндекс Музыка не разрешила эту операцию с волной.",
+                "Yandex Music did not permit this operation on My Wave."
+            )
         }
-        RadioFailure::RateLimited => "Сервис ограничил частоту запросов. Попробуйте позднее.",
+        RadioFailure::RateLimited => tr!(
+            "Сервис ограничил частоту запросов. Попробуйте позднее.",
+            "The service limited request frequency. Try again later."
+        ),
         RadioFailure::Network | RadioFailure::Timeout => {
-            "Не удалось связаться с Яндекс Музыкой. Проверьте подключение."
+            tr!(
+                "Не удалось связаться с Яндекс Музыкой. Проверьте подключение.",
+                "Could not reach Yandex Music. Check your connection."
+            )
         }
-        RadioFailure::Http => "Яндекс Музыка отклонила запрос волны.",
-        RadioFailure::Unsupported => "Не удалось обработать ответ сервиса.",
+        RadioFailure::Http => tr!(
+            "Яндекс Музыка отклонила запрос волны.",
+            "Yandex Music rejected the My Wave request."
+        ),
+        RadioFailure::Unsupported => tr!(
+            "Не удалось обработать ответ сервиса.",
+            "Could not process the service response."
+        ),
         RadioFailure::SourceNotAccepted => {
-            "Яндекс Музыка не подтвердила выбранный источник рекомендаций."
+            tr!(
+                "Яндекс Музыка не подтвердила выбранный источник рекомендаций.",
+                "Yandex Music did not verify the selected source of recommendations."
+            )
         }
-        RadioFailure::Empty => "В этой партии сервис не вернул доступных треков.",
-        RadioFailure::Unavailable => "Не удалось подготовить аудио для трека волны.",
-        RadioFailure::Busy => "Предыдущая операция ещё выполняется.",
+        RadioFailure::Empty => tr!(
+            "В этой партии сервис не вернул доступных треков.",
+            "The service returned no playable tracks in this batch."
+        ),
+        RadioFailure::Unavailable => tr!(
+            "Не удалось подготовить аудио для трека волны.",
+            "Could not prepare audio for this Wave track."
+        ),
+        RadioFailure::Busy => tr!(
+            "Предыдущая операция ещё выполняется.",
+            "The previous operation is still in progress."
+        ),
         RadioFailure::OutcomeUnknown => {
-            "Неизвестно, принят ли запрос. Автоматического повтора не будет."
+            tr!(
+                "Неизвестно, принят ли запрос. Автоматического повтора не будет.",
+                "The service may have accepted the request. Karin will not retry it automatically."
+            )
         }
-        RadioFailure::Capacity => "Достигнут локальный предел волны. Можно начать новую сессию.",
+        RadioFailure::Capacity => tr!(
+            "Достигнут локальный предел волны. Можно начать новую сессию.",
+            "My Wave reached its local limit. You can start a new session."
+        ),
     }
 }

@@ -4,6 +4,7 @@
 //! The controller supplies the buttons and the admitted source snapshot.
 //! This component neither requests music nor owns playback.
 
+use crate::i18n::{tr, tr_format};
 use std::cell::Cell;
 
 use adw::prelude::*;
@@ -45,16 +46,17 @@ impl LikedCollectionHero {
         cover.set_size_request(88, 88);
         cover.set_halign(gtk::Align::Start);
         cover.set_valign(gtk::Align::Center);
-        cover.update_property(&[gtk::accessible::Property::Label(
+        cover.update_property(&[gtk::accessible::Property::Label(tr!(
             "Коллекция понравившихся треков",
-        )]);
+            "Liked Tracks Collection"
+        ))]);
         widget.append(&cover);
 
         let metadata = gtk::Box::new(gtk::Orientation::Vertical, 10);
         metadata.set_widget_name("music-liked-metadata");
         metadata.set_hexpand(true);
         metadata.set_valign(gtk::Align::Center);
-        let title = gtk::Label::new(Some("Мне нравится"));
+        let title = gtk::Label::new(Some(tr!("Мне нравится", "Liked Tracks")));
         title.set_widget_name("music-liked-title");
         title.add_css_class("music-collection-title");
         title.set_xalign(0.0);
@@ -62,7 +64,7 @@ impl LikedCollectionHero {
         title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         title.set_width_chars(1);
         metadata.append(&title);
-        let facts = gtk::Label::new(Some("Загрузка коллекции…"));
+        let facts = gtk::Label::new(Some(tr!("Загрузка коллекции…", "Loading collection…")));
         facts.set_widget_name("music-liked-facts");
         facts.add_css_class("music-collection-facts");
         facts.add_css_class("dim-label");
@@ -167,7 +169,7 @@ pub(super) fn collection_facts<'a>(
 ) -> String {
     let count = super::track_count_text(item_count as u64);
     if !complete {
-        return format!("Загружено: {count}");
+        return tr_format!("Загружено: {count}", "Loaded: {count}");
     }
     if item_count == 0 {
         return count;
@@ -186,10 +188,10 @@ fn duration_summary(milliseconds: u64) -> String {
     let hours = minutes / 60;
     let remainder = minutes % 60;
     match (hours, remainder) {
-        (0, 0) => "менее минуты".to_owned(),
-        (0, minutes) => format!("{minutes} мин"),
-        (hours, 0) => format!("{hours} ч"),
-        (hours, minutes) => format!("{hours} ч {minutes} мин"),
+        (0, 0) => tr!("менее минуты", "less than a minute").to_owned(),
+        (0, minutes) => tr_format!("{minutes} мин", "{minutes} min"),
+        (hours, 0) => tr_format!("{hours} ч", "{hours} hr"),
+        (hours, minutes) => tr_format!("{hours} ч {minutes} мин", "{hours} hr {minutes} min"),
     }
 }
 

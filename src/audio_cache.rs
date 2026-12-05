@@ -274,6 +274,8 @@ pub(crate) use library::{MAX_TRACK_METADATA, size as audio_description_size};
 mod online;
 pub use online::OnlineStreamAuthority;
 mod offline;
+mod suspension;
+pub(crate) use suspension::{NetworkFence, NetworkGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CachePolicy {
@@ -362,6 +364,7 @@ struct State {
     offline_revision: u64,
     offline_retiring: BTreeMap<Key, u64>,
     offline_readers: BTreeMap<Key, Weak<()>>,
+    network_checks: BTreeMap<Key, suspension::ActiveNetwork>,
 }
 struct Inner {
     sandbox: Arc<Sandbox>,
@@ -862,6 +865,7 @@ impl AudioCache {
                 offline_revision: 0,
                 offline_retiring: BTreeMap::new(),
                 offline_readers: BTreeMap::new(),
+                network_checks: BTreeMap::new(),
             }),
             io: Mutex::new(()),
             writer: Mutex::new(()),
@@ -1079,7 +1083,23 @@ impl AudioCache {
     }
     fn check_read(&self, lease: &Lease, admission: &ReadAdmission) -> Result<()> {
         let permit = match admission {
-            ReadAdmission::Online(permit) => return self.check(lease, *permit),
+            ReadAdmission::Online(permit) => {
+                if self.0.authority.private_http() {
+                    let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+                    self.lease_current_locked(lease, &state)?;
+                    let key = permit.identity.key();
+                    if state.network_checks.contains_key(&key)
+                        || state.offline_retiring.contains_key(&key)
+                    {
+                        return Err(CacheError::Revoked);
+                    }
+                    if permit.identity != self.identity(lease, permit.identity.track)? {
+                        return Err(CacheError::Cancelled);
+                    }
+                    return self.0.authority.check(permit);
+                }
+                return self.check(lease, *permit);
+            }
             ReadAdmission::LicensedLocal(permit) => *permit,
             ReadAdmission::PrivateHttp(admission) => return self.check_http_read(lease, admission),
         };
@@ -1259,6 +1279,7 @@ impl AudioCache {
     /// Cleanup failure may fence admission only while this exact refusal is
     /// current. The state lock also serializes begin_online_check: a late old
     /// downloader must not retire a newer playback/account context.
+    #[cfg(test)]
     fn fence_resource_refusal(
         &self,
         lease: &Lease,
@@ -1561,6 +1582,11 @@ impl AudioCache {
         if let Some(http_bytes) = http_bytes {
             write_private(&temporary.join("http"), &http_bytes)?;
         }
+        let sidecar = if request.permit.basis == AdmissionBasis::PrivateHttpCandidate {
+            self.suspend_publication(key, &temporary)?
+        } else {
+            None
+        };
         sync_dir(&temporary)?;
         before_commit()?;
         self.request_current(request)?;
@@ -1637,6 +1663,9 @@ impl AudioCache {
                 return Err(CacheError::Unavailable);
             }
             return Err(error);
+        }
+        if request.permit.basis == AdmissionBasis::PrivateHttpCandidate {
+            self.published_suspension(key, sidecar);
         }
         if replacing {
             remove_record(&temporary)?;
@@ -2048,7 +2077,7 @@ fn record_size(path: &Path, key: Key) -> Result<Option<u64>> {
             Err(error) => return Err(error),
         };
         Ok(Some(
-            HEADER as u64 + length + http_size + audio_description_size(&path.join("header")),
+            HEADER as u64 + length + http_size + audio_description_size(&path.join("header"))?,
         ))
     })();
     match record {

@@ -2,6 +2,7 @@
 //! Explicit account actions; opening or dismissing the menu never ends a session.
 
 use super::*;
+use crate::i18n::tr;
 
 #[cfg(test)]
 mod tests;
@@ -29,12 +30,15 @@ impl AccountMenu {
         menu.set_has_frame(false);
         menu.set_size_request(36, 36);
         menu.add_css_class("circular");
-        menu.set_tooltip_text(Some("Меню аккаунта"));
-        menu.update_property(&[gtk::accessible::Property::Label("Меню аккаунта")]);
+        menu.set_tooltip_text(Some(tr!("Меню аккаунта", "Account Menu")));
+        menu.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Меню аккаунта",
+            "Account Menu"
+        ))]);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
         content.add_css_class("karin-font-primary");
         super::super::margins(&content, 12);
-        let name = text("Ваш аккаунт Яндекса", "heading");
+        let name = text(tr!("Ваш аккаунт Яндекса", "Your Yandex Account"), "heading");
         name.set_widget_name("music-account");
         name.set_max_width_chars(28);
         name.set_wrap(true);
@@ -44,11 +48,15 @@ impl AccountMenu {
             .sync_create()
             .build();
         content.append(&name);
-        let info = text("Яндекс Музыка · вход выполнен", "dim-label");
+        let info = text(
+            tr!("Яндекс Музыка · вход выполнен", "Yandex Music · Signed In"),
+            "dim-label",
+        );
         info.set_widget_name("music-account-summary");
         content.append(&info);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let open_account = gtk::Button::with_label("Открыть аккаунт в браузере");
+        let open_account =
+            gtk::Button::with_label(tr!("Открыть аккаунт в браузере", "Open Account in Browser"));
         open_account.set_widget_name("music-account-open-browser");
         open_account.add_css_class("flat");
         if let Some(label) = open_account.child().and_downcast::<gtk::Label>() {
@@ -56,14 +64,20 @@ impl AccountMenu {
             label.set_xalign(0.0);
         }
         content.append(&open_account);
-        let launch_error = text("Не удалось открыть браузер. Попробуйте ещё раз.", "error");
+        let launch_error = text(
+            tr!(
+                "Не удалось открыть браузер. Попробуйте ещё раз.",
+                "Could not open your browser. Try again."
+            ),
+            "error",
+        );
         launch_error.set_widget_name("music-account-browser-error");
         launch_error.add_css_class("karin-font-secondary");
         launch_error.set_max_width_chars(28);
         launch_error.set_wrap(true);
         launch_error.set_visible(false);
         content.append(&launch_error);
-        let logout = gtk::Button::with_label("Выйти из аккаунта");
+        let logout = gtk::Button::with_label(tr!("Выйти из аккаунта", "Sign Out"));
         logout.set_widget_name("music-account-logout");
         logout.add_css_class("flat");
         if let Some(label) = logout.child().and_downcast::<gtk::Label>() {
@@ -101,13 +115,17 @@ pub(super) struct LogoutConfirmation {
 impl LogoutConfirmation {
     fn new() -> Self {
         let dialog = adw::AlertDialog::new(
-            Some("Выйти из аккаунта?"),
-            Some(
+            Some(tr!("Выйти из аккаунта?", "Sign out?")),
+            Some(tr!(
                 "Воспроизведение остановится, а очередь будет очищена. Чтобы снова открыть свою музыку, потребуется войти в аккаунт.",
-            ),
+                "Playback stops and your queue is cleared. Sign in again to open your music."
+            )),
         );
         dialog.set_widget_name("music-logout-confirmation");
-        dialog.add_responses(&[("cancel", "Отмена"), ("logout", "Выйти из аккаунта")]);
+        dialog.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("logout", tr!("Выйти из аккаунта", "Sign Out")),
+        ]);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("logout", adw::ResponseAppearance::Destructive);
@@ -305,8 +323,8 @@ impl Controller {
     pub(super) fn respond_logout_for_test(&self, response: &str) {
         let confirmation = self.logout_confirmation.borrow().as_ref().unwrap().clone();
         let label = match response {
-            "cancel" => "Отмена",
-            "logout" => "Выйти из аккаунта",
+            "cancel" => tr!("Отмена", "Cancel"),
+            "logout" => tr!("Выйти из аккаунта", "Sign Out"),
             _ => panic!("unknown synthetic account response"),
         };
         let mut pending = vec![confirmation.dialog.clone().upcast::<gtk::Widget>()];

@@ -278,7 +278,7 @@ fn main() -> glib::ExitCode {
                 .license_type(gtk::License::Gpl30)
                 .copyright("© 2026 Karin contributors")
                 .website("https://github.com/tracerxbrhd/karin")
-                .comments("Неофициальный музыкальный клиент для Linux: библиотека, поиск, персональное радио, очередь и воспроизведение. Проверенный вход можно сохранять в защищённом системном хранилище; настройки и кеш управляются отдельно.")
+                .comments(ui::about_comments())
                 .build();
             dialog.set_debug_info(&config::build_identity());
             dialog.set_debug_info_filename("karin-build.txt");

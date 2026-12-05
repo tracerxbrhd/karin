@@ -2,6 +2,7 @@
 //! Unicode matching and ordered projections over admitted collection metadata.
 //! The displayed projection never changes the active queue.
 use super::*;
+use crate::i18n::{Text, tr};
 use std::{cmp::Reverse, collections::BTreeSet};
 
 pub(super) fn folded(value: &str) -> String {
@@ -39,13 +40,33 @@ pub(super) enum CollectionSort {
     AddedOldest,
 }
 impl CollectionSort {
-    const CHOICES: [(Self, &'static str, &'static str); 6] = [
-        (Self::Provider, "provider", "Порядок коллекции"),
-        (Self::ReverseProvider, "reverse", "Обратный порядок"),
-        (Self::Title, "title", "По названию"),
-        (Self::Artist, "artist", "По исполнителю"),
-        (Self::AddedNewest, "newest", "Сначала недавно добавленные"),
-        (Self::AddedOldest, "oldest", "Сначала давно добавленные"),
+    const CHOICES: [(Self, &'static str, Text); 6] = [
+        (
+            Self::Provider,
+            "provider",
+            Text::new("Порядок коллекции", "Collection Order"),
+        ),
+        (
+            Self::ReverseProvider,
+            "reverse",
+            Text::new("Обратный порядок", "Reverse Order"),
+        ),
+        (Self::Title, "title", Text::new("По названию", "By Title")),
+        (
+            Self::Artist,
+            "artist",
+            Text::new("По исполнителю", "By Artist"),
+        ),
+        (
+            Self::AddedNewest,
+            "newest",
+            Text::new("Сначала недавно добавленные", "Recently Added First"),
+        ),
+        (
+            Self::AddedOldest,
+            "oldest",
+            Text::new("Сначала давно добавленные", "Oldest First"),
+        ),
     ];
 
     fn key(self) -> &'static str {
@@ -203,17 +224,20 @@ impl FilterBar {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         widget.set_widget_name("music-collection-filter");
         let search = super::search_toolbar::entry(
-            "Поиск по трекам",
+            tr!("Поиск по трекам", "Filter Tracks"),
             "music-collection-search",
-            "Поиск по названию, исполнителю и альбому в коллекции",
+            tr!(
+                "Поиск по названию, исполнителю и альбому в коллекции",
+                "Filter the collection by track title, artist or album"
+            ),
         );
         let sort = gtk::MenuButton::builder()
             .icon_name("karin-sort-ascending-symbolic")
             .has_frame(false)
-            .tooltip_text("Сортировка")
+            .tooltip_text(tr!("Сортировка", "Sort"))
             .build();
         sort.set_widget_name("music-collection-sort");
-        sort.update_property(&[gtk::accessible::Property::Label("Сортировка")]);
+        sort.update_property(&[gtk::accessible::Property::Label(tr!("Сортировка", "Sort"))]);
         let sort_action = gio::SimpleAction::new_stateful(
             "order",
             Some(glib::VariantTy::STRING),
@@ -267,7 +291,7 @@ impl FilterBar {
         let menu = gio::Menu::new();
         for (sort, key, label) in CollectionSort::CHOICES {
             if dates || !sort.needs_dates() {
-                let item = gio::MenuItem::new(Some(label), None);
+                let item = gio::MenuItem::new(Some(label.get()), None);
                 item.set_action_and_target_value(
                     Some("collection-sort.order"),
                     Some(&key.to_variant()),

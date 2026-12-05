@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 
 const ARTIST_BATCH: usize = 48;
 
 pub(super) fn build(controller: &Rc<Controller>, force: bool, show_artists: bool) {
     let view = gtk::Box::new(gtk::Orientation::Vertical, 12);
     view.set_widget_name("music-dislikes-detail");
-    let track_tab = presentation::section_choice("Треки", "music-disliked-tracks-tab");
-    let artist_tab = presentation::section_choice("Исполнители", "music-disliked-artists-tab");
+    let track_tab =
+        presentation::section_choice(tr!("Треки", "Tracks"), "music-disliked-tracks-tab");
+    let artist_tab =
+        presentation::section_choice(tr!("Исполнители", "Artists"), "music-disliked-artists-tab");
     artist_tab.set_group(Some(&track_tab));
     track_tab.set_active(true);
     let controls = presentation::choices();
@@ -123,9 +126,12 @@ impl ArtistsList {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         widget.set_widget_name("music-disliked-artists");
         let search = search_toolbar::entry(
-            "Поиск по исполнителям",
+            tr!("Поиск по исполнителям", "Filter Artists"),
             "music-disliked-artists-search",
-            "Поиск по исполнителям с дизлайком",
+            tr!(
+                "Поиск по исполнителям с дизлайком",
+                "Search your disliked artists"
+            ),
         );
         search.set_sensitive(false);
         let rows = list();
@@ -134,8 +140,8 @@ impl ArtistsList {
         let spinner = gtk::Spinner::new();
         spinner.set_halign(gtk::Align::Center);
         spinner.set_visible(false);
-        let retry = gtk::Button::with_label("Повторить");
-        let more = gtk::Button::with_label("Показать ещё");
+        let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
+        let more = gtk::Button::with_label(tr!("Показать ещё", "Show More"));
         for button in [&retry, &more] {
             button.set_halign(gtk::Align::Start);
             button.set_visible(false);
@@ -212,7 +218,11 @@ impl ArtistsList {
                 match result {
                     Ok(artists) => {
                         if let Some(tab) = page.tab.upgrade() {
-                            tab.set_label(&format!("Исполнители · {}", artists.len()));
+                            tab.set_label(&tr_format!(
+                                "Исполнители · {}",
+                                "Artists · {}",
+                                artists.len()
+                            ));
                         }
                         page.search.set_sensitive(!artists.is_empty());
                         page.artists.replace(artists);
@@ -221,7 +231,13 @@ impl ArtistsList {
                     }
                     Err(_) => {
                         page.phase.set(Load::Failed);
-                        presentation::set_facts(&page.status, "Не удалось загрузить исполнителей.");
+                        presentation::set_facts(
+                            &page.status,
+                            tr!(
+                                "Не удалось загрузить исполнителей.",
+                                "Could not load artists."
+                            ),
+                        );
                         page.retry.set_visible(true);
                     }
                 }
@@ -246,9 +262,12 @@ impl ArtistsList {
         presentation::set_facts(
             &self.status,
             if artists.is_empty() {
-                "В этом разделе пока нет исполнителей."
+                tr!(
+                    "В этом разделе пока нет исполнителей.",
+                    "There are no artists in this section yet."
+                )
             } else if self.visible.borrow().is_empty() {
-                "Совпадений нет."
+                tr!("Совпадений нет.", "No matches.")
             } else {
                 ""
             },

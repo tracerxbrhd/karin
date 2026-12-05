@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::i18n::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
@@ -61,7 +62,7 @@ impl Page {
         widget.set_widget_name(section.page_name());
         widget.add_css_class("music-offline-page");
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        let title = text("Офлайн-режим", "title-1");
+        let title = text(tr!("Офлайн-режим", "Offline Mode"), "title-1");
         title.set_xalign(0.5);
         title.set_accessible_role(gtk::AccessibleRole::Heading);
         title.update_property(&[gtk::accessible::Property::Level(1)]);
@@ -72,9 +73,9 @@ impl Page {
         retry.set_widget_name("music-offline-retry");
         retry.set_halign(gtk::Align::Center);
         let library = gtk::Button::with_label(if section == Section::Playlists {
-            "Сохранённые плейлисты"
+            tr!("Сохранённые плейлисты", "Saved Playlists")
         } else {
-            "Моя коллекция"
+            tr!("Моя коллекция", "My Collection")
         });
         library.set_widget_name("music-offline-library");
         library.set_halign(gtk::Align::Center);
@@ -116,16 +117,16 @@ impl Page {
 
     pub(super) fn update(&self, login: bool, checking: bool) {
         self.description.set_text(if login {
-            "Чтобы вернуться в Яндекс Музыку, войдите снова. Сохранённые треки доступны в «Моей коллекции»."
+            tr!("Чтобы вернуться в Яндекс Музыку, войдите снова. Сохранённые треки доступны в «Моей коллекции».", "Sign in again to return to Yandex Music. Saved tracks are available in My Collection.")
         } else {
-            "Karin проверяет подключение автоматически. Сохранённые треки доступны в «Моей коллекции»."
+            tr!("Karin проверяет подключение автоматически. Сохранённые треки доступны в «Моей коллекции».", "Karin checks your connection automatically. Saved tracks are available in My Collection.")
         });
         self.retry.set_label(if login {
-            "Войти"
+            tr!("Войти", "Sign In")
         } else if checking {
-            "Проверяем подключение…"
+            tr!("Проверяем подключение…", "Checking connection…")
         } else {
-            "Проверить подключение"
+            tr!("Проверить подключение", "Check Connection")
         });
         self.retry.set_sensitive(!checking);
     }

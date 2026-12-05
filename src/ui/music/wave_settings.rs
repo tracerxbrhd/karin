@@ -2,7 +2,8 @@
 //! An explicit personal Wave start with choices advertised by the service.
 
 use super::*;
-use crate::music::wave::{WaveSettingGroup, WaveTuning};
+use crate::i18n::tr;
+use crate::music::wave::{WaveSettingCategory, WaveSettingGroup, WaveTuning};
 
 const DIALOG_NAME: &str = "music-wave-settings-dialog";
 
@@ -31,7 +32,7 @@ impl Controller {
         }
 
         let dialog = adw::Dialog::builder()
-            .title("Настройка «Моей волны»")
+            .title(tr!("Настройка «Моей волны»", "Customize My Wave"))
             .content_width(420)
             .content_height(340)
             .build();
@@ -78,7 +79,7 @@ impl Controller {
             (model.generation, token)
         };
         clear_box(body);
-        body.append(&message("Загружаем настройки…"));
+        body.append(&message(tr!("Загружаем настройки…", "Loading settings…")));
         let spinner = gtk::Spinner::new();
         spinner.set_spinning(true);
         spinner.set_halign(gtk::Align::Start);
@@ -122,13 +123,16 @@ impl Controller {
             clear_box(&body);
             match response {
                 Ok(groups) if groups.is_empty() => {
-                    body.append(&message("Сервис не предложил настройки для «Моей волны»."));
+                    body.append(&message(tr!(
+                        "Сервис не предложил настройки для «Моей волны».",
+                        "The service offered no settings for My Wave."
+                    )));
                 }
                 Ok(groups) => this.render_wave_settings(&dialog, &body, generation, groups),
                 Err(error) => {
                     let (_, detail) = music_error_message(error);
                     body.append(&message(detail));
-                    let retry = gtk::Button::with_label("Повторить");
+                    let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
                     retry.set_halign(gtk::Align::Start);
                     body.append(&retry);
                     let (weak, dialog, body) =
@@ -152,7 +156,10 @@ impl Controller {
         generation: u64,
         groups: Vec<WaveSettingGroup>,
     ) {
-        body.append(&message("Выберите параметры новой сессии «Моей волны»."));
+        body.append(&message(tr!(
+            "Выберите параметры новой сессии «Моей волны».",
+            "Choose settings for a new My Wave session."
+        )));
         let form = adw::PreferencesGroup::new();
         let previous = self.personal_wave_tuning();
         let choices: Vec<_> = groups
@@ -160,7 +167,7 @@ impl Controller {
             .map(|group| {
                 let labels: Vec<_> = group.labels().collect();
                 let row = adw::ComboRow::builder()
-                    .title(group.label())
+                    .title(setting_group_title(&group))
                     .model(&gtk::StringList::new(&labels))
                     .selected(previous.selection(&group))
                     .build();
@@ -169,7 +176,7 @@ impl Controller {
             })
             .collect();
         body.append(&form);
-        let play = gtk::Button::with_label("Слушать");
+        let play = gtk::Button::with_label(tr!("Слушать", "Listen"));
         play.set_widget_name("music-wave-settings-play");
         play.add_css_class("suggested-action");
         play.set_halign(gtk::Align::Start);
@@ -200,4 +207,15 @@ fn message(value: &str) -> gtk::Label {
     label.set_wrap(true);
     label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     label
+}
+
+pub(super) fn setting_group_title(group: &WaveSettingGroup) -> &'static str {
+    tr!(
+        group.label(),
+        match group.category() {
+            WaveSettingCategory::Diversity => "Variety",
+            WaveSettingCategory::Mood => "Mood",
+            WaveSettingCategory::Language => "Language",
+        }
+    )
 }

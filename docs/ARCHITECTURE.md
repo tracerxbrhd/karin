@@ -184,8 +184,8 @@ bounded catalog snapshot rather than the visible page (PR #63). It uses the
 selected quality, shared quota and the same MP3 storage admission. The job
 confirms membership of a foreign liked playlist again before requesting
 audio. Completion reports the distinct records still in the cache and which
-of those qualify for offline playback. Storage errors leave admitted online
-playback usable.
+of those qualify for offline playback. A cache write failure can leave an
+already admitted playback pipeline usable.
 
 A track has three separate cache states. **Presence** describes complete,
 integrity-checked local bytes. **Online reuse** compares the current Music
@@ -202,10 +202,18 @@ responses use the private HTTP freshness calculation. While disconnected,
 otherwise eligible stale responses can play up to 30 days of corrected age.
 That limit is Karin's local policy. Responses requiring validation through
 `no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
-retires local data. An explicit provider refusal fences local playback,
-including across process restarts. A connection failure preserves an eligible
-record and triggers offline resolution when network loss is confirmed.
-Independently licensed exact bytes can use their own offline grant.
+retires local data. Before a private HTTP request can deny access, the
+cache worker suspends new local opens for the exact account and resource.
+Foreground resolution, Downloads and the native remote pipeline hold this
+suspension through their requests. A durable header attribute, or withdrawal
+of the canonical policy sidecar on a filesystem without attributes, preserves
+the boundary across crashes and rollback to 1.0.0. Publication under an
+active suspension carries the same protection. A request waits for the
+durable step before network I/O. If the step fails, the request can be retried
+after storage recovers. A completed check without a refusal can remove
+its own temporary marker or restore its withdrawn sidecar. A confirmed refusal or interrupted process needs
+fresh revalidation or a verified replacement. Independently licensed
+exact bytes can use their own offline grant.
 
 The private HTTP path uses the response policy and authenticated representation
 saved by the existing cache format. A prior Yandex CDN response with a strong
@@ -237,7 +245,12 @@ queue edit. When the original occurrence survives, its position and paused
 state can still be saved. A lapsed online token can
 still carry the previously verified local identity. Reconnect revalidates
 the account before enabling online actions and preserves current local
-playback. An explicit account denial or logout retires the saved session.
+playback. Confirmed access loss retires the saved session only for the
+matching account and service generation. The offline transition stops new
+catalog requests and retains that generation until revalidation. A provider
+denial already received by an in-flight job still applies if local expiry or
+the offline transition reached GTK first. Transport loss and local expiry
+preserve the verified local account. Logout explicitly retires the session.
 Primary navigation stays available offline. Routes that need live catalog
 access use an offline status page while My Collection exposes the saved
 library. A six-second timer checks connectivity during offline sessions,
@@ -248,6 +261,13 @@ See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 
 ## Presentation and desktop
+
+Karin selects Russian or English from GLib's desktop language list at
+startup, with Russian as the fallback. Translated actions and accessible
+names keep their widget and action identities. Rust checks the arguments
+of both variants of each formatted presentation message. Provider titles,
+lyrics and release note content keep their supplied language.
+
 
 One pinned Info, Lyrics and Queue panel preserves intent across navigation and
 resize. Lyrics follows the actual position of the current occurrence. Yandex

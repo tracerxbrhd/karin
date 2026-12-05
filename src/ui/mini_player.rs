@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Compact presentation of the application's existing music session.
 
+use crate::i18n::tr;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -67,11 +68,14 @@ impl MiniPlayer {
         let toolbar = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
         header.set_show_title(false);
-        let open = gtk::Button::with_label("Открыть Karin");
+        let open = gtk::Button::with_label(tr!("Открыть Karin", "Open Karin"));
         open.set_widget_name("karin-mini-open-main");
         open.add_css_class("flat");
         open.add_css_class("karin-font-primary");
-        describe(&open, "Открыть основное окно Karin");
+        describe(
+            &open,
+            tr!("Открыть основное окно Karin", "Open Main Karin Window"),
+        );
         header.pack_start(&open);
         if is_anchored {
             window.add_css_class("karin-mini-popup");
@@ -80,7 +84,7 @@ impl MiniPlayer {
             let close = gtk::Button::from_icon_name("window-close-symbolic");
             close.set_widget_name("karin-mini-close");
             close.add_css_class("flat");
-            describe(&close, "Закрыть мини-плеер");
+            describe(&close, tr!("Закрыть мини-плеер", "Close Mini Player"));
             let weak = window.downgrade();
             close.connect_clicked(move |_| {
                 if let Some(window) = weak.upgrade() {
@@ -130,7 +134,10 @@ impl MiniPlayer {
         content.append(&track);
 
         let timeline = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let progress = scale("karin-mini-progress", "Позиция воспроизведения");
+        let progress = scale(
+            "karin-mini-progress",
+            tr!("Позиция воспроизведения", "Playback Position"),
+        );
         let time = gtk::Label::new(None);
         time.set_widget_name("karin-mini-time");
         time.add_css_class("caption");
@@ -151,7 +158,7 @@ impl MiniPlayer {
         let previous = transport_button(
             "karin-mini-previous",
             "karin-player-skip-back-symbolic",
-            "Предыдущий трек",
+            tr!("Предыдущий трек", "Previous Track"),
         );
         let play = gtk::Button::new();
         play.set_widget_name("karin-mini-play");
@@ -177,7 +184,7 @@ impl MiniPlayer {
         let next = transport_button(
             "karin-mini-next",
             "karin-player-skip-forward-symbolic",
-            "Следующий трек",
+            tr!("Следующий трек", "Next Track"),
         );
         let repeat = repeat_button();
         repeat.set_widget_name("karin-mini-repeat");
@@ -303,7 +310,7 @@ impl MiniPlayer {
             .title
             .as_deref()
             .filter(|title| !title.is_empty())
-            .unwrap_or("Трек не выбран");
+            .unwrap_or(tr!("Трек не выбран", "No track selected"));
         set_track_label(&self.title, title);
         let artist = snapshot.artist.as_deref().unwrap_or_default();
         set_track_label(&self.artist, artist);
@@ -315,11 +322,14 @@ impl MiniPlayer {
         self.artwork.set_visible(cover.is_some());
 
         let (icon, label) = if snapshot.playing() {
-            ("karin-player-pause-symbolic", "Пауза")
+            ("karin-player-pause-symbolic", tr!("Пауза", "Pause"))
         } else if snapshot.loading {
-            ("karin-player-play-symbolic", "Загрузка трека")
+            (
+                "karin-player-play-symbolic",
+                tr!("Загрузка трека", "Loading Track"),
+            )
         } else {
-            ("karin-player-play-symbolic", "Воспроизвести")
+            ("karin-player-play-symbolic", tr!("Воспроизвести", "Play"))
         };
         if self.play_icon.icon_name().as_deref() != Some(icon) {
             self.play_icon.set_icon_name(Some(icon));

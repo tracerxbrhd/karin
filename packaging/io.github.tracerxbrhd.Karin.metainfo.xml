@@ -17,8 +17,8 @@
     <p xml:lang="ru">Karin — независимый нативный Linux-клиент Яндекс Музыки.
     Просматривайте свою библиотеку и слушайте музыку через свой аккаунт
     в интерфейсе со светлым и тёмным оформлением.</p>
-    <p>The application interface is currently available in Russian.</p>
-    <p xml:lang="ru">Интерфейс приложения сейчас доступен на русском языке.</p>
+    <p>The application interface supports Russian and English.</p>
+    <p xml:lang="ru">Интерфейс приложения доступен на русском и английском.</p>
     <ul>
       <li>Search your library and the music catalog.</li>
       <li xml:lang="ru">Ищите музыку в своей библиотеке и каталоге.</li>

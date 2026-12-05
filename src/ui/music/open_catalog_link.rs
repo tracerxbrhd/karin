@@ -2,6 +2,7 @@
 //! Explicit import of a validated catalog address into the ordinary workspace.
 
 use super::*;
+use crate::i18n::tr;
 
 impl MusicPane {
     pub(in crate::ui) fn open_catalog_link(&self, link: CatalogLink) {
@@ -34,8 +35,11 @@ impl Controller {
             return;
         }
         let dialog = adw::AlertDialog::new(
-            Some("Открыть ссылку"),
-            Some("Вставьте ссылку Яндекс Музыки на трек или альбом."),
+            Some(tr!("Открыть ссылку", "Open Link")),
+            Some(tr!(
+                "Вставьте ссылку Яндекс Музыки на трек или альбом.",
+                "Paste a Yandex Music link to a track or album."
+            )),
         );
         dialog.set_widget_name("music-open-catalog-link");
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -46,15 +50,24 @@ impl Controller {
             .activates_default(true)
             .build();
         entry.set_widget_name("music-catalog-link-entry");
-        entry.update_property(&[gtk::accessible::Property::Label("Ссылка Яндекс Музыки")]);
+        entry.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Ссылка Яндекс Музыки",
+            "Yandex Music Link"
+        ))]);
         content.append(&entry);
-        let error = gtk::Label::new(Some("Поддерживаются ссылки на треки и альбомы."));
+        let error = gtk::Label::new(Some(tr!(
+            "Поддерживаются ссылки на треки и альбомы.",
+            "Karin supports track and album links."
+        )));
         error.set_wrap(true);
         error.add_css_class("error");
         error.set_visible(false);
         content.append(&error);
         dialog.set_extra_child(Some(&content));
-        dialog.add_responses(&[("cancel", "Отмена"), ("open", "Открыть")]);
+        dialog.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("open", tr!("Открыть", "Open")),
+        ]);
         dialog.set_default_response(Some("open"));
         dialog.set_close_response("cancel");
         dialog.set_response_enabled("open", false);
@@ -90,12 +103,14 @@ impl Controller {
             return;
         }
         if self.offline_session() {
-            self.widgets
-                .status
-                .set_title("Для открытия ссылки подключитесь к интернету.");
-            self.widgets
-                .status
-                .set_subtitle("В офлайн-режиме доступна «Моя коллекция».");
+            self.widgets.status.set_title(tr!(
+                "Для открытия ссылки подключитесь к интернету.",
+                "Connect to the internet to open this link."
+            ));
+            self.widgets.status.set_subtitle(tr!(
+                "В офлайн-режиме доступна «Моя коллекция».",
+                "My Collection is available offline."
+            ));
             self.render_controls();
             return;
         }
@@ -135,8 +150,11 @@ impl Controller {
             return;
         };
         let toast = adw::Toast::builder()
-            .title("Ссылка откроется после входа в аккаунт.")
-            .button_label("Войти")
+            .title(tr!(
+                "Ссылка откроется после входа в аккаунт.",
+                "Karin opens the link after you sign in."
+            ))
+            .button_label(tr!("Войти", "Sign In"))
             .timeout(8)
             .build();
         let weak = Rc::downgrade(self);
@@ -168,7 +186,10 @@ impl Controller {
     }
 
     fn load_linked_track(self: &Rc<Self>, link: CatalogLink, force: bool) {
-        self.detail_loading("Трек", "Загрузка трека…");
+        self.detail_loading(
+            tr!("Трек", "Track"),
+            tr!("Загрузка трека…", "Loading track…"),
+        );
         self.detail_refresh
             .replace(Some(Rc::new(move |this, force| {
                 this.load_linked_track(link, force);
@@ -207,12 +228,18 @@ impl Controller {
     fn render_linked_track(self: &Rc<Self>, track: Track) {
         self.detail_header(&track.title, &track.artists.join(", "));
         self.detail_cover(track.cover.as_ref());
-        let play = gtk::Button::with_label("Слушать");
+        let play = gtk::Button::with_label(tr!("Слушать", "Listen"));
         play.add_css_class("suggested-action");
         play.add_css_class("pill");
         play.set_sensitive(track.available);
         if !track.available {
-            let label = text("Сервис пометил трек как недоступный.", "dim-label");
+            let label = text(
+                tr!(
+                    "Сервис пометил трек как недоступный.",
+                    "The service marked this track unavailable."
+                ),
+                "dim-label",
+            );
             self.widgets.detail.append(&label);
         }
         let weak = Rc::downgrade(self);
@@ -226,8 +253,10 @@ impl Controller {
                 this.play_music_track(track.clone());
             }
         });
-        self.detail_actions_with_link(play, "Действия с треком", link);
-        self.widgets.status.set_title("Трек получен.");
+        self.detail_actions_with_link(play, tr!("Действия с треком", "Track Actions"), link);
+        self.widgets
+            .status
+            .set_title(tr!("Трек получен.", "Track loaded."));
     }
 }
 

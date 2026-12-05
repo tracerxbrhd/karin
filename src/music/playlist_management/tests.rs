@@ -5,6 +5,7 @@ use super::*;
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    sync::mpsc,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -804,6 +805,76 @@ fn current_playlist_write_refusal_survives_local_expiry_without_retry() {
             } else {
                 MusicError::AccessDenied
             })
+        );
+        let requests = complete(server, listener);
+        assert!(requests[3].starts_with("POST "));
+        assert!(
+            requests[4..]
+                .iter()
+                .all(|request| request.starts_with("GET "))
+        );
+    }
+}
+
+#[test]
+fn suspended_binding_retains_an_in_flight_playlist_refusal_without_retry() {
+    for (denial_at_readback, superseded) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let token = token();
+        let before = state(7, &[("42", "9")]);
+        let mut responses = vec![(200, ACCOUNT.into()), (200, before.clone()), (200, before)];
+        if denial_at_readback {
+            responses.push((0, String::new()));
+        }
+        responses.push((401, "{}".into()));
+        let (entered, waiting) = mpsc::sync_channel(1);
+        let (release, released) = mpsc::channel();
+        let (service, server, listener) = fixture_with_response(responses, None, move |_, body| {
+            if body == "{}" {
+                entered.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+            body
+        });
+        let snapshot = authenticated_snapshot(&service, &token);
+        let worker_service = service.clone();
+        let worker_token = token.clone();
+        let worker = thread::spawn(move || {
+            worker_service.observe_session_refusal(|service| {
+                service.edit_playlist(
+                    &worker_token,
+                    &snapshot,
+                    PlaylistChange::Remove { position: 0 },
+                )
+            })
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        service.suspend_session();
+        assert_eq!(
+            service.validate_session(&token),
+            Err(MusicError::Unauthenticated)
+        );
+        assert_eq!(
+            service.album(&token, "17").unwrap_err(),
+            MusicError::Unauthenticated
+        );
+        if superseded {
+            service.clear_session();
+        }
+        release.send(()).unwrap();
+        let (result, refusal) = worker.join().unwrap();
+        assert_eq!(
+            result.unwrap_err(),
+            InteractionError::Music(if superseded {
+                MusicError::Unauthenticated
+            } else {
+                MusicError::AccessDenied
+            }),
+        );
+        assert_eq!(
+            service.confirms_session_refusal(&token, refusal.unwrap()),
+            !superseded
         );
         let requests = complete(server, listener);
         assert!(requests[3].starts_with("POST "));
