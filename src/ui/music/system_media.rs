@@ -36,7 +36,15 @@ pub(super) struct SystemMedia {
     mini_cover: Option<MiniCover>,
     artwork_appearance: Personalization,
     cover_colors: CoverColors,
-    seek: Option<(u64, u64, i64)>,
+    seek: Option<PendingSeek>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingSeek {
+    track_serial: u64,
+    source_serial: u64,
+    before: u64,
+    target: i64,
 }
 
 #[derive(Default)]
@@ -324,6 +332,9 @@ impl Controller {
     }
 
     pub(super) fn note_music_seek_from(&self, position: Duration, before: u64) {
+        if !self.music_matches_occurrence(self.model.borrow().queue.current_occurrence_id()) {
+            return;
+        }
         let mut media = self.system_media.borrow_mut();
         if self.music_snapshot().is_some_and(|snapshot| {
             snapshot.seekable
@@ -332,7 +343,12 @@ impl Controller {
                     PlaybackState::Ready | PlaybackState::Playing | PlaybackState::Paused
                 )
         }) {
-            media.seek = Some((media.serial, before, micros(position)));
+            media.seek = Some(PendingSeek {
+                track_serial: media.serial,
+                source_serial: self.music_serial(),
+                before,
+                target: micros(position),
+            });
         }
     }
 
@@ -516,14 +532,18 @@ impl Controller {
         let model = self.model.borrow();
         let ready = model.account_valid && !model.closed && player::token_allows_playback(&model);
         let selected = if ready { model.queue.current() } else { None };
-        let key = selected
-            .and_then(|_| model.queue.current_occurrence_id())
+        let occurrence = selected.and_then(|_| model.queue.current_occurrence_id());
+        let key = occurrence
             .cloned()
             .map(|occurrence| (model.generation, occurrence));
-        let snapshot = self.music_snapshot();
+        // Selection changes before the previous worker is retired. Scope its
+        // playback facts to the occurrence, even for equal provider track IDs.
+        let source_current = self.music_matches_occurrence(occurrence);
+        let source_serial = self.music_serial();
+        let snapshot = source_current.then(|| self.music_snapshot()).flatten();
         let state = snapshot.as_ref().map_or(PlaybackState::Idle, |s| s.state);
-        let requested = self.music_requested();
-        let renewing = self.source_renewal_active();
+        let requested = source_current && self.music_requested();
+        let renewing = source_current && self.source_renewal_active();
         let mut media = self.system_media.borrow_mut();
         let binding_changed = media.binding != key;
         if binding_changed {
@@ -609,13 +629,12 @@ impl Controller {
             && has_source
             && !requested
             && !renewing
-            && self.music_matches_occurrence(model.queue.current_occurrence_id())
             && matches!(state, PlaybackState::Playing | PlaybackState::Paused)
             && let (Some(track), Some(playback)) = (selected, snapshot.as_ref())
         {
             let duration =
                 duration.and_then(|micros| u64::try_from(micros).ok().map(Duration::from_micros));
-            media.publish_discord(track, playback, self.music_serial(), duration);
+            media.publish_discord(track, playback, source_serial, duration);
         } else {
             media.clear_discord();
         }
@@ -652,7 +671,7 @@ impl Controller {
             position_us: snapshot
                 .as_ref()
                 .and_then(|s| s.position)
-                .or_else(|| self.continuation_position())
+                .or_else(|| selected.and_then(|_| self.continuation_position()))
                 .map_or(0, micros),
             volume: snapshot
                 .as_ref()
@@ -686,7 +705,7 @@ impl Controller {
         // invalidates the serial and cannot resurrect a discarded seek.
         let mut acknowledged_seek = None;
         if let Some(expected) = media.repeat_restart {
-            if expected != self.music_serial() || state == PlaybackState::Error {
+            if expected != source_serial || !source_current || state == PlaybackState::Error {
                 media.repeat_restart = None;
             } else if can_seek {
                 acknowledged_seek = snapshot
@@ -698,16 +717,16 @@ impl Controller {
                 }
             }
         }
-        if let Some((serial, before, target)) = media.seek {
-            if serial != media.serial {
+        if let Some(seek) = media.seek {
+            if seek.track_serial != media.serial || seek.source_serial != source_serial {
                 media.seek = None;
             } else if can_seek
                 && snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.seek_serial != before
-                        && snapshot.seek_position.map(micros) == Some(target)
+                    snapshot.seek_serial != seek.before
+                        && snapshot.seek_position.map(micros) == Some(seek.target)
                 })
             {
-                acknowledged_seek = Some(target);
+                acknowledged_seek = Some(seek.target);
                 media.seek = None;
             }
         }

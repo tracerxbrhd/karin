@@ -87,6 +87,7 @@ struct Intent {
     serial: u64,
     session: u64,
     track: String,
+    occurrence: OccurrenceId,
     autoplay: bool,
     position: Option<Duration>,
     force_online: bool,
@@ -584,7 +585,9 @@ impl Controller {
                 self.show_error(MusicError::Unauthenticated);
                 return;
             }
-            let Some(track) = model.queue.current() else {
+            let (Some(track), Some(occurrence)) =
+                (model.queue.current(), model.queue.current_occurrence_id())
+            else {
                 return;
             };
             if !track.available {
@@ -594,14 +597,10 @@ impl Controller {
                     .set_title("Сервис пометил трек как недоступный.");
                 return;
             }
-            (
-                model.generation,
-                track.id.clone(),
-                model.queue.current_occurrence_id().cloned(),
-            )
+            (model.generation, track.id.clone(), occurrence.clone())
         };
         let quality = if matches!(kind, RequestKind::RetryCurrent)
-            && self.music_matches_occurrence(occurrence.as_ref())
+            && self.music_matches_occurrence(Some(&occurrence))
         {
             self.player.borrow().source_quality
         } else {
@@ -615,7 +614,7 @@ impl Controller {
             let mut player = self.player.borrow_mut();
             player.serial = player.serial.wrapping_add(1);
             player.track = Some(track.clone());
-            player.source_occurrence = occurrence;
+            player.source_occurrence = Some(occurrence.clone());
             player.source_quality = quality;
             player.play_intent = autoplay;
             player.requested_position = position;
@@ -623,6 +622,7 @@ impl Controller {
                 serial: player.serial,
                 session,
                 track,
+                occurrence,
                 autoplay,
                 position,
                 force_online: false,
@@ -725,10 +725,7 @@ impl Controller {
                     && model.account_valid
                     && model.generation == intent.session
                     && this.player.borrow().serial == intent.serial
-                    && model
-                        .queue
-                        .current()
-                        .is_some_and(|track| track.id == intent.track)
+                    && model.queue.current_occurrence_id() == Some(&intent.occurrence)
                     && token_allows_playback(&model)
             };
             {
@@ -825,10 +822,13 @@ impl Controller {
         let Some(track) = model.queue.current().filter(|track| track.available) else {
             return false;
         };
+        let Some(occurrence) = model.queue.current_occurrence_id().cloned() else {
+            return false;
+        };
         let mut player = self.player.borrow_mut();
         if player.cache_retry_used
             || player.resolving
-            || player.track.as_deref() != Some(track.id.as_str())
+            || player.source_occurrence.as_ref() != Some(&occurrence)
         {
             return false;
         }
@@ -848,6 +848,7 @@ impl Controller {
             serial: player.serial,
             session: model.generation,
             track: track.id.clone(),
+            occurrence,
             autoplay,
             position,
             force_online: true,
@@ -1082,11 +1083,14 @@ impl Controller {
     pub(super) fn continuation_position(&self) -> Option<Duration> {
         let model = self.model.borrow();
         let player = self.player.borrow();
-        player.requested_position.or_else(|| {
-            (player.restored_occurrence.as_ref() == model.queue.current_occurrence_id())
-                .then_some(player.restored_position)
-                .flatten()
-        })
+        let occurrence = model.queue.current_occurrence_id()?;
+        if player.source_occurrence.as_ref() == Some(occurrence) {
+            player.requested_position
+        } else if player.restored_occurrence.as_ref() == Some(occurrence) {
+            player.restored_position
+        } else {
+            None
+        }
     }
 
     pub(super) fn present_restored_playback(&self, position: Duration) {
@@ -1467,9 +1471,9 @@ impl Controller {
             let model = self.model.borrow();
             let player = self.player.borrow();
             player
-                .track
+                .source_occurrence
                 .as_ref()
-                .is_some_and(|id| model.queue.current().is_none_or(|track| &track.id != id))
+                .is_some_and(|occurrence| model.queue.current_occurrence_id() != Some(occurrence))
         };
         if mismatched {
             if !self.is_wave_queue() {
