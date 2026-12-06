@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-const TOKEN: &str = "karin-original-local-acceptance";
+use kore::music::PACKAGED_FIXTURE_TOKEN as TOKEN;
 const ACCOUNT_ID: &str = "1234";
 const ACCOUNT_NAME: &str = "Original local fixture";
 const VALIDATED_FILE: &str = ".validated-original-fixture-account";

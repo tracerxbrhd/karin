@@ -501,7 +501,7 @@ fn full_audio_replacement_reservation_preserves_old_bytes_on_quota_or_reader_fai
     assert!(read.load(Ordering::Acquire));
     assert_eq!(fs::read(f.record.join("media.bin")).unwrap(), original);
     assert_eq!(f.budget.usage().unwrap(), before);
-    assert!(f.budget.state.lock().unwrap().pending.is_empty());
+    assert!(!f.budget.state.lock().unwrap().has_pending());
 }
 
 #[test]

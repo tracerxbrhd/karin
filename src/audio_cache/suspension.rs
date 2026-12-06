@@ -2,6 +2,7 @@
 //! Durably fence private HTTP reuse before a request can revoke access.
 
 use super::*;
+use kore::cache_policy::fence::{NetworkDisposition, owns_recovery};
 use std::os::unix::fs::MetadataExt;
 
 pub(super) struct ActiveNetwork {
@@ -14,6 +15,20 @@ pub(super) struct ActiveNetwork {
     sidecar: Option<SavedSidecar>,
 }
 
+impl ActiveNetwork {
+    fn disposition(&self, current: bool, retiring_record: bool) -> NetworkDisposition {
+        NetworkDisposition::classify(
+            current,
+            self.denied.load(Ordering::Acquire),
+            self.retain_fence || retiring_record,
+        )
+    }
+
+    fn live_disposition(&self, state: &State) -> NetworkDisposition {
+        self.disposition(Arc::ptr_eq(&self.lifetime, &state.network_lifetime), false)
+    }
+}
+
 impl State {
     pub(super) fn retire_network_lifetime(&mut self) {
         self.network_lifetime = Arc::new(());
@@ -21,8 +36,11 @@ impl State {
     }
 
     fn can_settle_network(&self, active: &ActiveNetwork) -> bool {
-        Arc::ptr_eq(&active.lifetime, &self.network_lifetime)
-            && (!self.clearing || matches!(self.retirement, diagnostic::Cause::Shutdown))
+        owns_recovery(
+            Arc::ptr_eq(&active.lifetime, &self.network_lifetime),
+            self.clearing,
+            matches!(self.retirement, diagnostic::Cause::Shutdown),
+        )
     }
 }
 
@@ -324,20 +342,27 @@ impl AudioCache {
                 return;
             }
             let active = &state.network_checks[&key];
-            if !state.can_settle_network(active) {
-                state.network_checks.remove(&key);
-                return;
-            }
-            if active.denied.load(Ordering::Acquire) {
-                state.offline_readers.remove(&key);
-                self.0.authority.revoke_playback(&guard.identity);
-                state.network_checks.remove(&key);
-                return;
-            }
-            if active.retain_fence || state.offline_retiring.contains_key(&key) {
-                state.offline_readers.remove(&key);
-                state.network_checks.remove(&key);
-                return;
+            let disposition = active.disposition(
+                state.can_settle_network(active),
+                state.offline_retiring.contains_key(&key),
+            );
+            match disposition {
+                NetworkDisposition::Retired => {
+                    state.network_checks.remove(&key);
+                    return;
+                }
+                NetworkDisposition::Refused => {
+                    state.offline_readers.remove(&key);
+                    self.0.authority.revoke_playback(&guard.identity);
+                    state.network_checks.remove(&key);
+                    return;
+                }
+                NetworkDisposition::Held => {
+                    state.offline_readers.remove(&key);
+                    state.network_checks.remove(&key);
+                    return;
+                }
+                NetworkDisposition::Temporary => {}
             }
         }
 
@@ -392,9 +417,10 @@ impl AudioCache {
         let result = self.resume_record(key, &active);
         if matches!(result, Err(CacheError::Busy | CacheError::Cancelled))
             && let Ok(mut state) = self.0.state.lock()
-            && state.can_settle_network(&active)
-            && !state.offline_retiring.contains_key(&key)
-            && !active.denied.load(Ordering::Acquire)
+            && active.disposition(
+                state.can_settle_network(&active),
+                state.offline_retiring.contains_key(&key),
+            ) == NetworkDisposition::Temporary
         {
             state.network_checks.insert(key, active);
             return result;
@@ -405,9 +431,10 @@ impl AudioCache {
     fn resume_record(&self, key: Key, active: &ActiveNetwork) -> Result<()> {
         let current = || {
             let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-            if !state.can_settle_network(active)
-                || state.offline_retiring.contains_key(&key)
-                || active.denied.load(Ordering::Acquire)
+            if active.disposition(
+                state.can_settle_network(active),
+                state.offline_retiring.contains_key(&key),
+            ) != NetworkDisposition::Temporary
             {
                 return Err(CacheError::Cancelled);
             }
@@ -499,18 +526,19 @@ impl AudioCache {
     ) -> Result<Option<SavedSidecar>> {
         let active = {
             let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
-            state.network_checks.get(&key).map(|active| {
-                (
-                    active.serial,
-                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime),
-                    active.retain_fence || active.denied.load(Ordering::Acquire),
-                )
-            })
+            state
+                .network_checks
+                .get(&key)
+                .map(|active| (active.serial, active.live_disposition(&state)))
         };
         match active {
-            Some((_, false, _)) => Err(CacheError::Cancelled),
-            Some((_, true, true)) => Err(CacheError::Revoked),
-            Some((serial, true, false)) => suspend(stage, &marker(serial, self.0.admission_nonce)),
+            Some((_, NetworkDisposition::Retired)) => Err(CacheError::Cancelled),
+            Some((_, NetworkDisposition::Refused | NetworkDisposition::Held)) => {
+                Err(CacheError::Revoked)
+            }
+            Some((serial, NetworkDisposition::Temporary)) => {
+                suspend(stage, &marker(serial, self.0.admission_nonce))
+            }
             None => Ok(None),
         }
     }
@@ -535,11 +563,7 @@ impl AudioCache {
             state
                 .network_checks
                 .get(&key)
-                .filter(|active| {
-                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
-                        && !active.denied.load(Ordering::Acquire)
-                        && !active.retain_fence
-                })
+                .filter(|active| active.live_disposition(&state) == NetworkDisposition::Temporary)
                 .map(|active| active.serial)
         };
         match serial {
@@ -563,11 +587,7 @@ impl AudioCache {
             state
                 .network_checks
                 .get(&key)
-                .filter(|active| {
-                    Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
-                        && !active.denied.load(Ordering::Acquire)
-                        && !active.retain_fence
-                })
+                .filter(|active| active.live_disposition(&state) == NetworkDisposition::Temporary)
                 .and_then(|active| {
                     active
                         .sidecar
@@ -591,10 +611,11 @@ impl AudioCache {
 
     pub(super) fn network_blocks_offline(state: &State, lease: &Lease, key: Key) -> bool {
         state.network_checks.get(&key).is_some_and(|active| {
-            active.publication != Some((lease.generation, lease.budget_generation))
-                || !Arc::ptr_eq(&active.lifetime, &state.network_lifetime)
-                || active.denied.load(Ordering::Acquire)
-                || active.retain_fence
+            !active.live_disposition(state).admits_publication(
+                active.publication,
+                lease.generation,
+                lease.budget_generation,
+            )
         })
     }
 

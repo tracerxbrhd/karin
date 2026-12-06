@@ -358,7 +358,7 @@ fn provider_messages_and_unknown_errors_are_never_public_categories() {
     let DevicePoll::Authorized(token) = client.poll(&challenge).unwrap() else {
         panic!("expected synthetic grant");
     };
-    assert_eq!(token.expires_at, None);
+    assert_eq!(token.remaining_lifetime(), None);
     finish(server, retained);
 }
 

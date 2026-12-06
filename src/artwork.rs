@@ -22,9 +22,9 @@ use ring::digest::{Context, SHA256};
 use crate::cache::{Cache, CacheKey as PersistentKey, CacheLease, EntryKind, Freshness};
 
 pub mod diagnostics;
-mod palette;
 use diagnostics::{Event, emit};
-pub(crate) use palette::ArtworkPalette;
+pub(crate) use kore::visuals::ArtworkPalette;
+use kore::visuals::PixelView;
 
 const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SOURCE_EDGE: u32 = 2048;
@@ -34,116 +34,7 @@ const MAX_PALETTES: usize = 24;
 const MAX_ACTIVE: usize = 4;
 const MAX_WAITING: usize = 64;
 
-/// A validated public image template, never an arbitrary network address.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct CoverArt(String);
-
-impl CoverArt {
-    /// Music may omit the scheme. Normalize exact public CDN aliases before
-    /// making a request or constructing a cache key. Only a numeric revision
-    /// on custom-playlist covers is accepted after the size placeholder.
-    pub fn parse(raw: &str) -> Option<Self> {
-        let parsed = Self::parse_validated(raw);
-        if parsed.is_none() {
-            emit(Event::UriRejected);
-        }
-        parsed
-    }
-
-    fn parse_validated(raw: &str) -> Option<Self> {
-        if raw.len() > 1024 || !raw.is_ascii() {
-            return None;
-        }
-        let address = raw
-            .strip_prefix("https://")
-            .or_else(|| raw.strip_prefix("//"))
-            .unwrap_or(raw);
-        let path = address
-            .strip_prefix("avatars.yandex.net/")
-            .or_else(|| address.strip_prefix("avatars.mds.yandex.net/"))?;
-        let (template, revision) = path
-            .split_once('?')
-            .map_or((path, None), |(template, revision)| {
-                (template, Some(revision))
-            });
-        let resource = template.strip_suffix("/%%")?;
-        let segments: Vec<_> = resource.split('/').collect();
-        if !(2..=12).contains(&segments.len())
-            || segments.iter().any(|segment| {
-                segment.is_empty()
-                    || segment.len() > 256
-                    || *segment == "."
-                    || *segment == ".."
-                    || !segment
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-            })
-        {
-            return None;
-        }
-        if let Some(revision) = revision
-            && (segments.first().copied() != Some("get-music-user-playlist")
-                || revision.is_empty()
-                || revision.len() > 20
-                || !revision.bytes().all(|byte| byte.is_ascii_digit()))
-        {
-            return None;
-        }
-        Some(Self(revision.map_or_else(
-            || resource.to_owned(),
-            |revision| format!("{resource}?{revision}"),
-        )))
-    }
-
-    fn url(&self, pixels: u16) -> Result<Url, ArtworkError> {
-        let (resource, revision) = self.parts();
-        // CDN rendition names are a service contract, not the memory/cache
-        // bucket. The published square renditions are 200, 400 and 1000;
-        // locally decoded/cache pixels remain bounded to 128, 256 and 512.
-        let rendition = wire_pixels(pixels);
-        let mut url = Url::parse(&format!(
-            "https://avatars.yandex.net/{resource}/{rendition}x{rendition}"
-        ))
-        .map_err(|_| ArtworkError::InvalidImage)?;
-        url.set_query(revision);
-        Ok(url)
-    }
-
-    fn parts(&self) -> (&str, Option<&str>) {
-        self.0
-            .split_once('?')
-            .map_or((self.0.as_str(), None), |(resource, revision)| {
-                (resource, Some(revision))
-            })
-    }
-
-    /// Only public catalog cover images can leave Karin for Discord. Keep
-    /// custom playlist templates and all query parameters within the app.
-    pub(crate) fn public_track_image(&self) -> Option<String> {
-        let (resource, revision) = self.parts();
-        if revision.is_some() || !resource.starts_with("get-music-content/") {
-            return None;
-        }
-        self.url(512).ok().map(Into::into)
-    }
-
-    /// Canonical already-validated public artwork template for typed metadata
-    /// records. It cannot contain credentials, arbitrary parameters or media
-    /// addresses; only the validated numeric playlist revision is retained.
-    pub(crate) fn cache_template(&self) -> String {
-        let (resource, revision) = self.parts();
-        revision.map_or_else(
-            || format!("https://avatars.yandex.net/{resource}/%%"),
-            |revision| format!("https://avatars.yandex.net/{resource}/%%?{revision}"),
-        )
-    }
-}
-
-impl fmt::Debug for CoverArt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("CoverArt([redacted])")
-    }
-}
+pub use kore::cover::CoverArt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ArtworkError {
@@ -174,6 +65,18 @@ pub struct CoverPixels {
     pub alpha: bool,
     pub bytes: Vec<u8>,
     pub(crate) palette_cacheable: bool,
+}
+
+impl CoverPixels {
+    fn palette_view(&self) -> PixelView<'_> {
+        PixelView {
+            width: self.width,
+            height: self.height,
+            rowstride: self.rowstride,
+            alpha: self.alpha,
+            bytes: &self.bytes,
+        }
+    }
 }
 
 impl fmt::Debug for CoverPixels {
@@ -396,7 +299,12 @@ impl ArtworkLoader {
         epoch: u64,
     ) -> Result<ArtworkRequest, ArtworkError> {
         let pixels = pixel_bucket(pixels);
-        self.request_from(cover, pixels, epoch, cover.url(pixels)?)
+        self.request_from(
+            cover,
+            pixels,
+            epoch,
+            cover.url(pixels).ok_or(ArtworkError::InvalidImage)?,
+        )
     }
 
     /// Test-only origin routing still uses the ordinary validated template,
@@ -546,7 +454,7 @@ impl ArtworkLoader {
             return None;
         }
         if !image.palette_cacheable || stamp != source_stamp {
-            return ArtworkPalette::extract(image);
+            return ArtworkPalette::extract(image.palette_view());
         }
         let mut hash = Context::new(&SHA256);
         hash.update(&image.width.to_be_bytes());
@@ -576,7 +484,7 @@ impl ArtworkLoader {
             }
         }
 
-        let palette = ArtworkPalette::extract(image);
+        let palette = ArtworkPalette::extract(image.palette_view());
         if self.palette_stamp() != stamp {
             return None;
         }
@@ -602,7 +510,12 @@ impl ArtworkLoader {
         epoch: u64,
     ) -> Result<Arc<CoverPixels>, ArtworkError> {
         let pixels = pixel_bucket(requested_pixels);
-        self.load_from(cover, pixels, epoch, cover.url(pixels)?)
+        self.load_from(
+            cover,
+            pixels,
+            epoch,
+            cover.url(pixels).ok_or(ArtworkError::InvalidImage)?,
+        )
     }
 
     pub(crate) fn set_offline(&self, offline: bool) {
@@ -628,7 +541,7 @@ impl ArtworkLoader {
         let generation = cache.generation();
         let mut digest = Context::new(&SHA256);
         digest.update(b"Karin public raster cover v1\0");
-        digest.update(cover.0.as_bytes());
+        digest.update(cover.cache_identifier().as_bytes());
         digest.update(&pixels.to_be_bytes());
         let selector = digest
             .finish()
@@ -1165,14 +1078,6 @@ fn pixel_bucket(requested: i32) -> u16 {
         ..=128 => 128,
         129..=256 => 256,
         _ => 512,
-    }
-}
-
-fn wire_pixels(decoded_bucket: u16) -> u16 {
-    match decoded_bucket {
-        ..=128 => 200,
-        129..=256 => 400,
-        _ => 1000,
     }
 }
 

@@ -45,14 +45,13 @@ impl AudioCache {
         {
             return Err(CacheError::Revoked);
         }
-        let now = wall_now()?;
-        if now < admission.window.checked_unix {
-            return Err(CacheError::NeedsOnline);
-        }
-        if now >= admission.window.expires_unix {
-            return Err(CacheError::Expired);
-        }
-        Ok(())
+        admission
+            .window
+            .check_at(wall_now()?)
+            .map_err(|reason| match reason {
+                http_policy::Reason::FreshnessExpired => CacheError::Expired,
+                _ => CacheError::NeedsOnline,
+            })
     }
 
     pub(super) fn read_private_http(
@@ -118,9 +117,7 @@ impl AudioCache {
             window,
         });
         let deadline = checked_at
-            .checked_add(Duration::from_secs(
-                window.expires_unix - window.checked_unix,
-            ))
+            .checked_add(window.duration())
             .ok_or(CacheError::NeedsOnline)?;
         if Instant::now() >= deadline {
             return Err(CacheError::Expired);

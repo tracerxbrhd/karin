@@ -238,16 +238,18 @@ impl PreferencesView {
             .build();
         let mut first_quality = None;
         let audio_quality = AudioQuality::ALL.map(|quality| {
-            let (id, title, bitrate) = match quality {
+            let (id, title, bitrate, label_ru) = match quality {
                 AudioQuality::Economy => (
                     "economy",
                     tr!("Экономное", "Data Saver"),
                     tr!("До 128 кбит/с", "Up to 128 kbps"),
+                    "Экономное · до 128 кбит/с",
                 ),
                 AudioQuality::Standard => (
                     "standard",
                     tr!("Стандартное", "Standard"),
                     tr!("До 192 кбит/с", "Up to 192 kbps"),
+                    "Стандартное · до 192 кбит/с",
                 ),
                 AudioQuality::High => (
                     "high",
@@ -256,6 +258,7 @@ impl PreferencesView {
                         "Максимальный битрейт для трека",
                         "Highest available bitrate for the track"
                     ),
+                    "Высокое · максимум для трека",
                 ),
             };
             let row = adw::ActionRow::builder()
@@ -273,7 +276,7 @@ impl PreferencesView {
             radio.set_group(first_quality.as_ref());
             first_quality.get_or_insert_with(|| radio.clone());
             radio.update_property(&[
-                gtk::accessible::Property::Label(tr!(quality.label(), title)),
+                gtk::accessible::Property::Label(tr!(label_ru, title)),
                 gtk::accessible::Property::Description(bitrate),
             ]);
             radio.connect_toggled({

@@ -61,8 +61,8 @@ fn protected_account_payload_roundtrips_with_its_token_and_legacy_load_has_no_id
 fn legacy_account_placeholders_follow_ui_language_without_rewriting_credentials() {
     let scope = AccountScope::from_account_id("42").unwrap();
     for (saved_name, presented_name) in [
-        ("Аккаунт Яндекс Музыки", SavedAccount::fallback_name()),
-        ("Yandex Music Account", SavedAccount::fallback_name()),
+        ("Аккаунт Яндекс Музыки", saved_account_fallback_name()),
+        ("Yandex Music Account", saved_account_fallback_name()),
         ("Моё имя", "Моё имя"),
     ] {
         let mut token = restored_token(Zeroizing::new(b"synthetic-token".to_vec())).unwrap();
@@ -71,7 +71,10 @@ fn legacy_account_placeholders_follow_ui_language_without_rewriting_credentials(
         let restored = restored_token(encoded.clone()).unwrap();
         let account = restored.saved_account().unwrap();
         assert_eq!(account.scope, scope);
-        assert_eq!(account.display_name(), presented_name);
+        assert_eq!(
+            account.display_name(saved_account_fallback_name()),
+            presented_name
+        );
         assert_eq!(credential_payload(&restored).as_slice(), encoded.as_slice());
     }
 }

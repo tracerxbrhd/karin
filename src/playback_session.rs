@@ -8,9 +8,9 @@
 use crate::{
     cache::AccountScope,
     music::Track,
-    playback_intent::{self, RestoreOutcome},
     queue::{MusicQueue, PlaybackOrigin, QueueSnapshot},
 };
+use kore::playback_intent::{self, RestoreOutcome};
 use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},

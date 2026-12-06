@@ -36,11 +36,7 @@ mod remote_tests;
 mod visualization;
 
 pub use format::{PlaybackBitrate, PlaybackFormat};
-#[cfg(test)]
-pub(crate) use visualization::AudioVisualizationSample;
-pub(crate) use visualization::{
-    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample, WAVE_SECTORS,
-};
+pub(crate) use visualization::{AudioVisualization, AudioVisualizationSubscription};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,29 +50,8 @@ pub enum PlaybackOutput {
     System,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum PlaybackState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Playing,
-    Paused,
-    Stopped,
-    Ended,
-    Error,
-}
-
-/// Actual worker-owned source of the current native pipeline. No resource URI,
-/// account identifier or transport credential crosses the snapshot boundary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PlaybackSourceKind {
-    #[default]
-    None,
-    LocalFile,
-    RemoteHttps,
-    CachedFile,
-}
+use kore::playback_intent::{PlayCommand, SeekError, seek_fits_clock, validate_seek};
+pub use kore::playback_intent::{PlaybackSourceKind, PlaybackState};
 
 /// Deliberately excludes source names, URLs, native debug strings and media tags.
 #[derive(Clone, Debug, PartialEq)]
@@ -622,7 +597,7 @@ impl PlaybackController {
         position: Option<Duration>,
         autoplay: bool,
     ) -> Result<(), PlaybackError> {
-        if position.is_some_and(|position| position.as_nanos() > i64::MAX as u128) {
+        if position.is_some_and(|position| !seek_fits_clock(position)) {
             return Err(PlaybackError::InvalidSeek);
         }
         if self.snapshot().generation == 0 {
@@ -710,7 +685,7 @@ impl PlaybackController {
 
     pub fn seek(&self, position: Duration) -> Result<(), PlaybackError> {
         // GStreamer ClockTime reserves u64::MAX and seeks use signed offsets.
-        if position.as_nanos() > i64::MAX as u128 {
+        if !seek_fits_clock(position) {
             return Err(PlaybackError::InvalidSeek);
         }
         self.send(Command::Seek(position))
@@ -958,26 +933,21 @@ impl Worker {
                         self.advance_source_age(Duration::from_secs(121));
                     }
                     let state = self.shared.snapshot().state;
-                    if state != PlaybackState::Playing && self.source_expired() {
-                        let mut snapshot = self.shared.snapshot();
-                        snapshot.source_expired = true;
-                        snapshot.last_error = Some(PlaybackError::SourceExpired);
-                        // Keep the paused source/position while the application
-                        // obtains fresh access; expiry alone is not playback.
-                        return;
-                    }
-                    if matches!(state, PlaybackState::Stopped | PlaybackState::Ended) {
-                        self.start_pipeline(PlaybackState::Playing)
-                    } else if matches!(
-                        state,
-                        PlaybackState::Ready
-                            | PlaybackState::Paused
-                            | PlaybackState::Loading
-                            | PlaybackState::Playing
-                    ) {
-                        self.transition(gst::State::Playing, PlaybackState::Playing)
-                    } else {
-                        Err(PlaybackError::InvalidState)
+                    let expired = state != PlaybackState::Playing && self.source_expired();
+                    match PlayCommand::for_state(state, expired) {
+                        PlayCommand::Renew => {
+                            let mut snapshot = self.shared.snapshot();
+                            snapshot.source_expired = true;
+                            snapshot.last_error = Some(PlaybackError::SourceExpired);
+                            // The application obtains fresh access while the
+                            // paused source and its confirmed position stay bound.
+                            return;
+                        }
+                        PlayCommand::Restart => self.start_pipeline(PlaybackState::Playing),
+                        PlayCommand::Continue => {
+                            self.transition(gst::State::Playing, PlaybackState::Playing)
+                        }
+                        PlayCommand::InvalidState => Err(PlaybackError::InvalidState),
                     }
                 }
                 Command::Pause => {
@@ -1265,21 +1235,17 @@ impl Worker {
         acknowledge_user: bool,
     ) -> Result<(), PlaybackError> {
         let snapshot = self.shared.snapshot().clone();
-        if !matches!(
+        validate_seek(
             snapshot.state,
-            PlaybackState::Ready | PlaybackState::Paused | PlaybackState::Playing
-        ) {
-            return Err(PlaybackError::InvalidState);
-        }
-        if !snapshot.seekable {
-            return Err(PlaybackError::NotSeekable);
-        }
-        if snapshot
-            .duration
-            .is_some_and(|duration| position >= duration)
-        {
-            return Err(PlaybackError::InvalidSeek);
-        }
+            snapshot.seekable,
+            snapshot.duration,
+            position,
+        )
+        .map_err(|error| match error {
+            SeekError::InvalidState => PlaybackError::InvalidState,
+            SeekError::NotSeekable => PlaybackError::NotSeekable,
+            SeekError::InvalidPosition => PlaybackError::InvalidSeek,
+        })?;
         self.account_playing(false);
         let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
         pipeline

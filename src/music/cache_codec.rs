@@ -2,14 +2,10 @@
 //! Explicit on-disk metadata schema. Never serialize Music HTTP responses,
 //! credentials, delivery descriptors or playback-source objects.
 
-use super::{
-    Album, Artist, MusicError, MusicService, MusicSessionBinding, Page, Playlist, PlaylistId,
-    Track, validate_id,
-};
+use super::{Album, Artist, Page, Playlist, PlaylistId, Track, validate_id};
 use crate::{
     artwork::CoverArt,
-    cache::{AccountScope, CacheError, EntryKind},
-    session::AccessToken,
+    cache::{CacheError, EntryKind},
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,25 +23,6 @@ pub enum MetadataRecord {
 impl std::fmt::Debug for MetadataRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("MetadataRecord([redacted])")
-    }
-}
-
-impl MusicService {
-    /// Cache provenance is available only after this token's Music account was
-    /// validated. No account identifier needs to cross into the GTK layer.
-    pub fn cache_scope(&self, token: &AccessToken) -> Result<AccountScope, MusicError> {
-        AccountScope::from_account_id(&self.account_id(token)?)
-            .map_err(|_| MusicError::InvalidResponse)
-    }
-
-    pub(crate) fn bind_catalog_cache(
-        &self,
-        token: &AccessToken,
-    ) -> Result<(AccountScope, MusicSessionBinding), MusicError> {
-        let binding = self.bind_session(token)?;
-        let scope = AccountScope::from_account_id(&binding.0.uid)
-            .map_err(|_| MusicError::InvalidResponse)?;
-        Ok((scope, binding))
     }
 }
 

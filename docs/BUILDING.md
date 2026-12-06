@@ -66,9 +66,16 @@ cargo +1.98.1 build --release --offline --locked --no-default-features --feature
 python3 -m unittest discover -s packaging/release -p 'test_*.py'
 ```
 
-The focused KORE tests use normalized input and exercise playback decisions without
-initializing a desktop session or audio engine. Run
-`cargo +1.98.1 test --lib --locked playback_intent::tests` to repeat them.
+The `kore` workspace crate builds and tests without GTK, Libadwaita, WebKitGTK
+or GStreamer. Its locked Rust dependencies require a C compiler and linker.
+Provider tests use synthetic loopback HTTP. Run these commands from the
+repository root to inspect its dependency graph and test it independently.
+
+```sh
+cargo +1.98.1 tree -p kore --locked
+cargo +1.98.1 test -p kore --locked
+```
+
 The self-tests use generated audio and `fakesink`. Packaging tests use temporary signing keys
 and isolated repositories. The [CI workflow](../.github/workflows/ci.yml) defines the full matrix.
 CI distributes the Ubuntu functional and HiDPI fixtures across three independent runners.
@@ -114,8 +121,9 @@ flatpak-builder --user --install --force-clean build/flatpak \
 flatpak run io.github.tracerxbrhd.Karin
 ```
 
-Source preparation replaces `build/flatpak-source`, vendors locked dependencies and generates
-license notices in that snapshot. Build offline with the manifest's compiler, feature flags
+Source preparation replaces `build/flatpak-source`, copies the tracked workspace
+including `crates/kore`, vendors locked dependencies and generates license notices
+in that snapshot. Build offline with the manifest's compiler, feature flags
 and sandbox permissions. [Architecture](ARCHITECTURE.md) covers portal storage and desktop integration.
 
 ### Flatpak acceptance build

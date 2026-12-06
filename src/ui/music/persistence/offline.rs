@@ -4,6 +4,7 @@
 use super::*;
 use crate::i18n::tr;
 use crate::{credentials::SavedAccount, session_lifecycle::PersistenceState};
+use kore::session::{OfflineAccess, OfflineAdmission, Reconnect};
 
 const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -65,9 +66,11 @@ impl Controller {
     }
 
     pub(in crate::ui::music) fn online_credential_expired(&self) -> bool {
-        self.model.borrow().token.as_ref().is_some_and(|token| {
-            !token.is_invalidated() && token.lifetime_elapsed() && token.saved_account().is_some()
-        })
+        self.model
+            .borrow()
+            .token
+            .as_ref()
+            .is_some_and(AccessToken::retains_expired_account)
     }
 
     pub(in crate::ui::music) fn retain_expired_local_account(self: &Rc<Self>) -> bool {
@@ -142,36 +145,37 @@ impl Controller {
             model
                 .token
                 .as_ref()
-                .filter(|token| !token.is_invalidated())
-                .and_then(AccessToken::saved_account)
+                .and_then(AccessToken::offline_account)
                 .cloned()
         };
         let Some(account) = account else { return false };
         {
             let mut p = self.persistence.borrow_mut();
-            if !p.enabled
-                || !p.ready
-                || p.closed
-                || p.critical
-                || p.values.forget_pending
-                || !p.values.remember_login
-            {
-                return false;
-            }
             let Some(manager) = &p.manager else {
                 return false;
             };
-            if restoring {
-                if !p
-                    .restore_ticket
-                    .as_ref()
-                    .is_some_and(|ticket| manager.is_current(ticket))
-                {
-                    return false;
+            let admission = if restoring {
+                OfflineAdmission::Restore {
+                    current_ticket: p
+                        .restore_ticket
+                        .as_ref()
+                        .is_some_and(|ticket| manager.is_current(ticket)),
                 }
-                // A local account is not proof of fresh provider validation.
-            } else if manager.state() != PersistenceState::Remembered
-                || p.scope.as_ref() != Some(&account.scope)
+            } else {
+                OfflineAdmission::Suspend {
+                    remembered: manager.state() == PersistenceState::Remembered,
+                    scope: p.scope.as_ref(),
+                }
+            };
+            if !(OfflineAccess {
+                enabled: p.enabled,
+                ready: p.ready,
+                closed: p.closed,
+                critical: p.critical,
+                forget_pending: p.values.forget_pending,
+                remember_login: p.values.remember_login,
+            })
+            .permits(&account, admission)
             {
                 return false;
             }
@@ -243,7 +247,9 @@ impl Controller {
         self.bind_home_account(account.scope.clone(), settings);
         self.bind_playback_account(account.scope.clone());
         self.apply_persistence_policy();
-        self.widgets.account.set_text(account.display_name());
+        self.widgets
+            .account
+            .set_text(account.display_name(crate::credentials::saved_account_fallback_name()));
         self.reset_status();
         self.dismiss_login();
         self.offline_mode_changed();
@@ -282,25 +288,21 @@ impl Controller {
                 Ok(SavedAccount::new(scope, &account.display_name))
             },
             |this, result| {
-                if result == Err(MusicError::SessionExpired) {
-                    // A wall-clock expiry during the attempt is not a service refusal.
-                    this.persistence.borrow_mut().status =
-                        tr!("Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.", "Your saved collection is available. Sign in to Yandex Music again to reconnect.").into();
-                    this.render_controls();
-                    this.render_persistence();
-                    return;
-                }
-                let account = match result {
-                    Ok(account) if this.persistence.borrow().scope.as_ref() == Some(&account.scope) => account,
-                    Ok(_) => {
+                let decision = Reconnect::decide(result, this.persistence.borrow().scope.as_ref());
+                let account = match decision {
+                    Reconnect::Verified(account) => account,
+                    Reconnect::Retire => {
                         this.logout();
                         return;
                     }
-                    Err(error) if error.confirms_access_refusal() => {
-                        this.logout();
+                    Reconnect::Expired => {
+                        this.persistence.borrow_mut().status =
+                            tr!("Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.", "Your saved collection is available. Sign in to Yandex Music again to reconnect.").into();
+                        this.render_controls();
+                        this.render_persistence();
                         return;
                     }
-                    Err(_) => {
+                    Reconnect::Inconclusive => {
                         this.persistence.borrow_mut().status =
                             tr!("Не удалось восстановить подключение. Сохранённая коллекция остаётся доступной.", "Could not reconnect. Your saved collection is still available.").into();
                         this.render_persistence();
@@ -335,7 +337,7 @@ impl Controller {
                     restored
                 };
                 this.can_create_playlist.set(true);
-                this.widgets.account.set_text(account.display_name());
+                this.widgets.account.set_text(account.display_name(crate::credentials::saved_account_fallback_name()));
                 this.offline_mode_changed();
                 this.render_controls();
                 this.render_persistence();

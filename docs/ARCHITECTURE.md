@@ -9,12 +9,14 @@ WebKitGTK6 serves the browser-session sign-in.
 
 ```mermaid
 flowchart TD
-    UI[GTK coordinator] --> Service[MusicService]
-    UI --> Intent[KORE playback decisions]
-    Intent --> Queue[MusicQueue]
-    UI --> Source[StreamResolver and cache]
+    UI[GTK coordinator] --> KORE[KORE Rust crate]
+    KORE --> Service[MusicService]
+    KORE --> Queue[MusicQueue]
+    UI --> Source[StreamResolver and cache adapters]
+    Source --> KORE
     Source --> Playback[PlaybackController]
     Playback --> GStreamer[GStreamer worker]
+    Playback --> KORE
     MPRIS[MPRIS] <--> UI
     UI --> Discord[Discord IPC]
 ```
@@ -23,12 +25,10 @@ flowchart TD
 
 | Area | Modules | Responsibility |
 | --- | --- | --- |
-| Catalog | `music`, `api` | Account-bound transport, search and confirmed writes |
 | Sign-in | `ui::music::login`, `ui::auth`, `auth`, `oauth`, `independent_auth` | Dialog lifecycle, credential admission and provider-specific flows |
-| Private state | `session`, `credentials`, `session_lifecycle`, `settings` | Protected storage, preferences and forgetting |
-| Playback decisions (KORE) | `playback_intent`, `queue` | Selection, quality, position and autoplay rules for one queue |
+| Private state | `credentials`, `session_lifecycle`, `settings` | Protected storage, preferences and forgetting |
 | Playback effects | `ui::music::player`, `ui::music::playback_restore`, `playback_session`, `stream`, `playback` | Apply decisions, persist continuation, admit sources and run one player |
-| Cache | `cache_budget`, `catalog_cache`, `artwork`, `audio_cache` | Shared budget and storage policy |
+| Cache adapters | `cache_budget`, `catalog_cache`, `artwork`, `audio_cache` | Disk inventory, account-scoped stores and file operations |
 | Desktop | `ui`, `mpris`, `discord_presence`, `updates` | Presentation, tray, media controls, presence and release checks |
 
 Widgets send typed intents. HTTP, parsing and file I/O run on bounded workers
@@ -42,6 +42,26 @@ The audio worker owns GStreamer. Shutdown bypasses the command queue and
 transitions to Null without blocking GTK on a join. Application holds let
 admitted durable operations settle before conflicting I/O begins. Native
 plugin calls can delay cooperative shutdown.
+
+## KORE workspace crate
+
+The Linux client depends on [`kore`](../crates/kore/Cargo.toml). The shared crate
+can build and run its tests without GTK, Libadwaita, WebKitGTK or GStreamer.
+Native and Flatpak use the same Rust implementations through their ordinary
+application paths. The GTK coordinator owns one Music service and one queue.
+The GStreamer worker owns the playback pipeline and supplies confirmed state to
+MPRIS through the desktop coordinator.
+
+| Area | Shared implementation | Linux entry point and behavior checked by fixtures |
+| --- | --- | --- |
+| Auth and session | [`session`](../crates/kore/src/session.rs), [`music`](../crates/kore/src/music.rs) | [Request completion](../src/ui/music.rs) and [offline admission and reconnect](../src/ui/music/persistence/offline.rs) use account, token lifetime and generation checks. Tests cover local expiry, confirmed refusal and stale replies. The browser and secure credential backends remain in the desktop client. |
+| Music API | [`music`](../crates/kore/src/music.rs), [`cover`](../crates/kore/src/cover.rs) | [Linux service construction](../src/music.rs) supplies the localized fallback. Loopback service tests cover validation, request handling, response normalization and errors. The Linux stream resolver retains media origin and protection checks. |
+| Playback control | [`playback_intent`](../crates/kore/src/playback_intent.rs) | The [GTK player](../src/ui/music/player.rs), [continuation store](../src/playback_session.rs) and [GStreamer worker](../src/playback.rs) apply shared Play, Retry, Resume, Seek and Restore decisions. Tests cover occurrence, quality, position and native seek acknowledgements. |
+| Queue and Wave | [`queue`](../crates/kore/src/queue.rs), [`music::wave`](../crates/kore/src/music/wave.rs) | The [player](../src/ui/music/player.rs) selects occurrences and the [radio coordinator](../src/ui/music/radio.rs) feeds events from the same player into Wave. Tests cover duplicates, order, repeat, shuffle, and a single start POST after an ambiguous reply. |
+| Cache management | [`cache_policy`](../crates/kore/src/cache_policy/mod.rs) | [Budget enforcement](../src/cache_budget.rs), [offline reads](../src/audio_cache/offline.rs) and [refusal recovery](../src/audio_cache/suspension.rs) apply the shared quota, eligibility and fencing rules. The filesystem adapters retain durable writes and exact record identity. |
+| Library and search | [`music` and its operation modules](../crates/kore/src/music.rs), [`music::library_index`](../crates/kore/src/music/library_index.rs) | [Search](../src/ui/music/search_view.rs) and [collection loading](../src/ui/music/continuous_loading.rs) use the shared service, normalized models and pagination. Tests cover ordered hydration, bounded page progress and stale requests. |
+| Audio DSP | [`audio_dsp`](../crates/kore/src/audio_dsp.rs) | The [GStreamer tap](../src/playback/visualization.rs) submits decoded PCM and playback-clock timing. Tests cover frequency levels, Wave sector placement and retirement of stale measurements. |
+| Adaptive visuals | [`visuals`](../crates/kore/src/visuals.rs) | The [artwork loader](../src/artwork.rs) uses the shared palette and the [Now Playing backdrop](../src/ui/music/now_playing/background.rs) uses shared interpolation and rasterization. Tests cover palette extraction, dither and visual transitions. GTK retains frame clocks and GSK rendering. |
 
 ## Sign-in and private state
 
@@ -141,12 +161,10 @@ occurrence and its serial.
 
 ### KORE playback boundary
 
-`playback_intent` is a private Rust module in the existing crate. It uses
-the existing `MusicQueue`, exact occurrence IDs, normalized tracks and
-source facts supplied by the caller. It returns the selected occurrence,
-track ID, quality, position and autoplay intent. An unavailable or missing
-selection cannot produce a plan. The decision tests run without starting GTK,
-making network requests, opening files or creating an audio engine.
+[Playback decisions](../crates/kore/src/playback_intent.rs) take exact queue
+occurrences, normalized tracks and source facts. A playback plan carries the
+selected occurrence, track ID, quality, position and autoplay intent. An
+unavailable or missing selection cannot produce a plan.
 
 | Path | Decision |
 | --- | --- |
@@ -159,8 +177,7 @@ decision to its one queue and one playback controller. The catalog provider
 and stream resolver validate metadata and admit sources. The continuation
 worker reads and writes the account-scoped version 1 format used by Karin
 1.0.0. GStreamer owns pipeline state and seek completion, which MPRIS
-publishes for the selected occurrence. KORE stays inside the existing crate.
-A separate crate can be evaluated when another client consumes this boundary.
+publishes for the selected occurrence.
 
 The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
 is captured on a new play request and kept on retry and source renewal for
@@ -564,3 +581,11 @@ remain available in the 0.8.3 source tree.
 | Playback during protected sign-in save | The protected save barrier previously blocked manual network Play. Preserve the refusal fence for the current validated account and keep cache admission and cold restore behind the credential barrier. The native process-restart fixture holds the save while starting and seeking a stream. The resolver-to-engine regression covers completion before preparation and source retirement on logout. Local decisions `0562093` and `dfa7505`. |
 | Saved account label | Karin 1.0.0 saved its placeholder as display text. Rendering either known placeholder in the current locale keeps the saved-profile format intact. The compatibility test checks that reading and presenting a record leaves its bytes intact. Local decision `9a33500`. |
 | Offline continuation | A filtered offline restore used to replace the durable queue on quit. The GTK continuation owner holds the version 1 snapshot and uses a playable view. An explicit queue edit can supersede it. A surviving selected occurrence still updates its position and paused state. The persistence fixture covers a missing current occurrence, quit and online restore. Local decision `8a407d4`. |
+
+### KORE workspace decision
+
+The local KORE extraction makes the shared implementation buildable by future
+clients independently of the Linux application. The eight paths above retain
+their existing desktop owners for platform effects and keep continuation and
+credential formats compatible with 1.0.0. The workspace dependency runs from
+`karin` to `kore`.

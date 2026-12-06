@@ -58,6 +58,8 @@ impl CachePolicy {
     }
 }
 
+pub use kore::session::AccountScope;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CacheError {
     #[error("Persistent cache is disabled")]
@@ -74,47 +76,6 @@ pub enum CacheError {
     InvalidData,
     #[error("Cache record exceeds the supported limit")]
     TooLarge,
-}
-
-/// Derived only after Music account validation, never from a display name or
-/// a token. A hash avoids user identifiers in filenames; it is not encryption.
-#[derive(Clone, PartialEq, Eq)]
-pub struct AccountScope([u8; 32]);
-impl AccountScope {
-    pub(crate) fn protected_identity(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    pub(crate) fn from_protected_identity(identity: [u8; 32]) -> Self {
-        Self(identity)
-    }
-
-    pub(crate) fn audio_cache_key(&self) -> [u8; 32] {
-        let mut context = b"Karin audio account namespace v2\0".to_vec();
-        context.extend_from_slice(&self.0);
-        hash(&context)
-    }
-    pub fn from_account_id(value: &str) -> Result<Self, CacheError> {
-        if value.is_empty()
-            || value.len() > 128
-            || !value.bytes().all(|b| b.is_ascii_digit())
-            || !value.parse::<u64>().is_ok_and(|n| n > 0)
-        {
-            return Err(CacheError::InvalidInput);
-        }
-        let mut context = b"Karin persistent metadata account v1\0".to_vec();
-        let canonical = value
-            .parse::<u64>()
-            .map_err(|_| CacheError::InvalidInput)?
-            .to_string();
-        context.extend_from_slice(canonical.as_bytes());
-        Ok(Self(hash(&context)))
-    }
-}
-impl fmt::Debug for AccountScope {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("AccountScope([redacted])")
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -596,7 +557,7 @@ impl Cache {
         let Some(base) = self.base(create)? else {
             return Ok(None);
         };
-        let scope = base.join(hex(&lease.scope.0));
+        let scope = base.join(hex(lease.scope.protected_identity()));
         if !private_directory(&scope, create)? {
             return Ok(None);
         }
@@ -1297,7 +1258,7 @@ fn encode_header(
     header[24..32].copy_from_slice(&now.to_be_bytes());
     header[32..40].copy_from_slice(&ttl.to_be_bytes());
     header[40..48].copy_from_slice(&(payload.len() as u64).to_be_bytes());
-    header[80..112].copy_from_slice(&lease.scope.0);
+    header[80..112].copy_from_slice(lease.scope.protected_identity());
     header[112..144].copy_from_slice(&key.hash);
     let checksum = record_hash(&header, payload);
     header[48..80].copy_from_slice(&checksum);
@@ -1308,7 +1269,7 @@ fn valid_tombstone(bytes: &[u8], lease: &CacheLease, key: &CacheKey) -> bool {
         && &bytes[..8] == TOMBSTONE_MAGIC
         && bytes[8] == key.kind as u8
         && bytes[9..16].iter().all(|byte| *byte == 0)
-        && bytes[80..112] == lease.scope.0
+        && bytes[80..112] == *lease.scope.protected_identity()
         && bytes[112..144] == key.hash
         && record_hash(bytes, &[]) == bytes[48..80]
 }
@@ -1323,7 +1284,7 @@ fn decode_record(
         || &bytes[..8] != MAGIC
         || EntryKind::from_byte(bytes[8]) != Some(key.kind)
         || bytes[9..16].iter().any(|b| *b != 0)
-        || bytes[80..112] != lease.scope.0
+        || bytes[80..112] != *lease.scope.protected_identity()
         || bytes[112..144] != key.hash
     {
         return Err(CacheError::InvalidData);

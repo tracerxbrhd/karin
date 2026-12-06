@@ -2,6 +2,9 @@
 //! Music transport controls. Provider resolution and native media stay off GTK.
 
 use crate::i18n::{tr, tr_format};
+use kore::playback_intent::{
+    self, Action as PlaybackAction, PlanError, PlaybackPlan, ResumePosition,
+};
 use std::{
     collections::VecDeque,
     thread,
@@ -16,7 +19,6 @@ use crate::{
         PlaybackController, PlaybackError, PlaybackOutput, PlaybackSnapshot, PlaybackSource,
         PlaybackState,
     },
-    playback_intent::{self, Action as PlaybackAction, PlanError, PlaybackPlan, ResumePosition},
     queue::{OccurrenceId, PlaybackContext},
     stream::{DeliveryCancellation, DeliveryCategory, DeliveryReport, StreamResolver},
 };
@@ -503,7 +505,7 @@ impl Controller {
     }
 
     pub(super) fn seek_music(&self, position: Duration) {
-        if position.as_nanos() > i64::MAX as u128 {
+        if !playback_intent::seek_fits_clock(position) {
             return;
         }
         if self.seek_source_renewal(position) {

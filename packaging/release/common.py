@@ -17,6 +17,7 @@ import tomllib
 REPOSITORY = Path(__file__).resolve().parents[2]
 APP_ID = "io.github.tracerxbrhd.Karin"
 BUILD_FEATURES = "browser-session-auth"
+WORKSPACE_CRATES = {"karin", "kore"}
 
 
 def sha256(path: Path) -> str:
@@ -114,7 +115,8 @@ def locked_crates(lock: dict) -> list[dict]:
     crates = []
     for package in lock["package"]:
         if "source" not in package:
-            if package["name"] != "karin":
+            # Workspace sources come from the verified Git tree.
+            if package["name"] not in WORKSPACE_CRATES:
                 raise ValueError("Unreviewed local/path dependency in release lockfile")
             continue
         if package["source"] != "registry+https://github.com/rust-lang/crates.io-index":

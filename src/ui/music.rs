@@ -298,7 +298,7 @@ impl MusicPane {
         window: &adw::ApplicationWindow,
         experimental: bool,
     ) -> Self {
-        Self::with_service(app, window, experimental, MusicService::new().ok())
+        Self::with_service(app, window, experimental, crate::music::new_service().ok())
     }
 
     /// Explicit visual/structural diagnostic: never contact a real OAuth service.
@@ -311,7 +311,7 @@ impl MusicPane {
         Self::with_provider(
             app,
             window,
-            MusicService::new().ok(),
+            crate::music::new_service().ok(),
             Arc::new(OfflineProvider),
             launch_system_browser,
         )
@@ -325,7 +325,7 @@ impl MusicPane {
         let pane = Self::with_provider_state(
             app,
             window,
-            Some(MusicService::for_application_fixture(&fixture.origin)),
+            Some(crate::music::application_fixture_service(&fixture.origin)),
             Arc::new(OfflineProvider),
             launch_system_browser,
             persistence::State::application_fixture(fixture),
@@ -1772,7 +1772,7 @@ impl Controller {
                 && refusal.is_some_and(|refusal| {
                     (same_session || this.owns_suspended_request_session(generation, &lifecycle))
                         && this.service.as_ref().is_some_and(|service| {
-                            service.confirms_session_refusal(&lifecycle, refusal)
+                            service.confirms_session_refusal(&lifecycle, &refusal)
                         })
                 });
             if confirmed_refusal {
@@ -1807,28 +1807,28 @@ impl Controller {
 
     fn owns_request_session(&self, generation: u64, lifecycle: &AccessToken) -> bool {
         let model = self.model.borrow();
-        !model.closed
-            && model.generation == generation
-            && !lifecycle.is_invalidated()
-            && model
-                .token
-                .as_ref()
-                .is_some_and(|token| token.same_lifecycle(lifecycle))
+        kore::session::RequestSession {
+            closed: model.closed,
+            generation: model.generation,
+            token: model.token.as_ref(),
+        }
+        .owns(generation, lifecycle)
     }
 
     fn owns_suspended_request_session(&self, generation: u64, lifecycle: &AccessToken) -> bool {
         let model = self.model.borrow();
-        !model.closed
-            && model.offline
-            && model.suspended_generation == Some(generation)
-            && !lifecycle.is_invalidated()
-            && model
-                .token
-                .as_ref()
-                .is_some_and(|token| token.same_lifecycle(lifecycle))
-            && lifecycle
-                .saved_account()
-                .is_some_and(|account| self.offline_scope_matches(&account.scope))
+        model.offline
+            && kore::session::RequestSession {
+                closed: model.closed,
+                generation: model.generation,
+                token: model.token.as_ref(),
+            }
+            .owns_suspended(
+                generation,
+                lifecycle,
+                model.suspended_generation,
+                self.persistence.borrow().scope.as_ref(),
+            )
     }
 
     fn finish_job(self: &Rc<Self>, operation: Operation, serial: u64) {

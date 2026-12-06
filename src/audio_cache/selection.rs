@@ -355,7 +355,7 @@ impl PreparedSelection {
                         metadata.offline_window(now).is_ok_and(|before| {
                             !fresh
                                 .offline_window(now)
-                                .is_ok_and(|after| after.expires_unix >= before.expires_unix)
+                                .is_ok_and(|after| after.expires_no_earlier_than(before))
                         })
                     });
                 if shorter_offline_window && !self.prior_refusal {

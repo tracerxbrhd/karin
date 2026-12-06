@@ -864,6 +864,7 @@ dependencies = [
  "base64 0.22.1",
  "gstreamer",
  "gtk4",
+ "kore",
  "libadwaita",
  "libc",
  "reqwest",
@@ -876,6 +877,20 @@ dependencies = [
  "subtle",
  "thiserror",
  "webkit6",
+ "zeroize",
+]
+
+[[package]]
+name = "kore"
+version = "1.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "icu_normalizer",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
  "zeroize",
 ]
 
