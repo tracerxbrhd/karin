@@ -447,10 +447,7 @@ impl AuthAttempt {
         let (Ok(url), Ok(callback)) = (Url::parse(raw), Url::parse(&self.callback)) else {
             return false;
         };
-        url.origin() == callback.origin()
-            && url.path() == callback.path()
-            && url.username().is_empty()
-            && url.password().is_none()
+        same_browser_authority(&url, &callback) && url.path() == callback.path()
     }
 
     /// Consume a trusted MAIN-DOCUMENT return, never a subframe navigation.
@@ -692,12 +689,9 @@ impl AuthAttempt {
         let Ok(url) = Url::parse(raw) else {
             return NavigationDecision::Reject(AuthError::UntrustedNavigation);
         };
-        let callback_origin = self
-            .callback
-            .rsplit_once(CALLBACK_PATH)
-            .map(|(origin, _)| origin)
-            .unwrap_or_default();
-        if url.origin().ascii_serialization() == callback_origin {
+        // PKCE owns its loopback listener. A browser-session provider may
+        // serve ordinary authorized pages on the same origin as its return.
+        if !self.session_based && self.has_callback_authority(&url) {
             if !valid_url_bytes(raw) {
                 return NavigationDecision::Reject(AuthError::UntrustedNavigation);
             }
@@ -747,9 +741,7 @@ impl AuthAttempt {
             NavigationDecision::Reject(error) => error,
             _ => return None,
         };
-        if error == AuthError::InvalidCallback
-            || Url::parse(&self.callback).is_ok_and(|callback| url.origin() == callback.origin())
-        {
+        if error == AuthError::InvalidCallback || self.has_callback_authority(&url) {
             return Some(RejectionReason::InvalidCallback);
         }
         if oauth_result_fragment(&url) {
@@ -760,7 +752,7 @@ impl AuthAttempt {
         }
         if url.scheme() != "https" {
             #[cfg(test)]
-            if self.fixture_origin.as_deref() == Some(url.origin().ascii_serialization().as_str()) {
+            if self.has_fixture_authority(&url) {
                 return Some(RejectionReason::InvalidCallback);
             }
             return Some(RejectionReason::UnsupportedScheme);
@@ -775,12 +767,8 @@ impl AuthAttempt {
             && !self.expired()
             && !self.consumed.load(Ordering::Acquire)
         {
-            return Some(
-                Url::parse(&self.callback)
-                    .ok()?
-                    .origin()
-                    .ascii_serialization(),
-            );
+            let callback = Url::parse(&self.callback).ok()?;
+            return Some(callback.origin().ascii_serialization());
         }
         if !valid_page_url_bytes(raw)
             || self.is_cancelled()
@@ -796,14 +784,25 @@ impl AuthAttempt {
         self.permitted_origin(&url)
     }
 
+    fn has_callback_authority(&self, url: &Url) -> bool {
+        Url::parse(&self.callback).is_ok_and(|callback| same_browser_authority(url, &callback))
+    }
+
+    #[cfg(test)]
+    fn has_fixture_authority(&self, url: &Url) -> bool {
+        self.fixture_origin
+            .as_deref()
+            .and_then(|origin| Url::parse(origin).ok())
+            .is_some_and(|fixture| same_browser_authority(url, &fixture))
+    }
+
     fn permitted_origin(&self, url: &Url) -> Option<String> {
         if !url.username().is_empty() || url.password().is_some() {
             return None;
         }
-        let origin = url.origin().ascii_serialization();
         #[cfg(test)]
-        if self.fixture_origin.as_deref() == Some(origin.as_str()) {
-            return Some(origin);
+        if self.has_fixture_authority(url) {
+            return Some(url.origin().ascii_serialization());
         }
         if url.scheme() == "https"
             && url.port().is_none_or(|p| p == 443)
@@ -818,7 +817,7 @@ impl AuthAttempt {
                 )
             )
         {
-            Some(origin)
+            Some(url.origin().ascii_serialization())
         } else {
             None
         }
@@ -1030,6 +1029,18 @@ impl AuthAttempt {
         let returned = Zeroizing::new(format!("http://{address}{target}"));
         self.validate_callback(&returned)
     }
+}
+
+/// Compare browser authorities without asking the parser to resolve an origin
+/// for an unsupported scheme. The raw callback path is checked separately.
+fn same_browser_authority(url: &Url, trusted: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.scheme() == trusted.scheme()
+        && url.host().is_some()
+        && url.host() == trusted.host()
+        && url.port_or_known_default() == trusted.port_or_known_default()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 fn valid_url_bytes(value: &str) -> bool {

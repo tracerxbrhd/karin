@@ -7,6 +7,7 @@ use super::{
     now_playing::{Action, NowPlaying, Section},
     workspace::{InfoHost, PanelMode},
 };
+use crate::i18n::tr;
 use crate::{
     artwork::ArtworkPalette,
     queue::{ContextKind, PlaybackContext, PlaybackOrigin},
@@ -397,18 +398,18 @@ fn source_label<'a>(
 ) -> String {
     // A manually added occurrence retains no position in the containing feed.
     if context.source_position(context.current_index()).is_none() {
-        return "Ваша очередь".into();
+        return tr!("Ваша очередь", "Your Queue").into();
     }
     let kind = context.source_kind();
     let label = match kind {
-        ContextKind::LikedTracks => "Понравившиеся треки",
-        ContextKind::Playlist => "Плейлист",
-        ContextKind::Album => "Альбом",
-        ContextKind::Artist => "Исполнитель",
-        ContextKind::Search => "Результаты поиска",
-        ContextKind::Wave => "Моя волна",
-        ContextKind::Queue => "Ваша очередь",
-        ContextKind::SingleTrack => "Выбранный трек",
+        ContextKind::LikedTracks => tr!("Понравившиеся треки", "Liked Tracks"),
+        ContextKind::Playlist => tr!("Плейлист", "Playlist"),
+        ContextKind::Album => tr!("Альбом", "Album"),
+        ContextKind::Artist => tr!("Исполнитель", "Artist"),
+        ContextKind::Search => tr!("Результаты поиска", "Search Results"),
+        ContextKind::Wave => tr!("Моя волна", "My Wave"),
+        ContextKind::Queue => tr!("Ваша очередь", "Your Queue"),
+        ContextKind::SingleTrack => tr!("Выбранный трек", "Selected Track"),
     };
     let name = context
         .display_name()

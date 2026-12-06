@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native persistent preferences. The owner performs all storage and session work.
 
+use crate::i18n::{count_text, is_english, tr, tr_format};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -128,21 +129,31 @@ impl PreferencesView {
             callbacks: callbacks.clone(),
         });
         let dialog = adw::Dialog::builder()
-            .title("Настройки")
+            .title(tr!("Настройки", "Preferences"))
             .content_width(1020)
             .content_height(840)
             .width_request(320)
             .height_request(240)
             .build();
         dialog.set_widget_name("karin-preferences");
-        let mut page = Page::new("general", "Основные", "preferences-system-symbolic");
+        let mut page = Page::new(
+            "general",
+            tr!("Основные", "General"),
+            "preferences-system-symbolic",
+        );
         let styles = adw::PreferencesGroup::builder()
-            .title("Стиль интерфейса")
-            .description("Оформление не изменяет музыкальную библиотеку и воспроизведение.")
+            .title(tr!("Стиль интерфейса", "Interface Style"))
+            .description(tr!(
+                "Оформление не изменяет музыкальную библиотеку и воспроизведение.",
+                "Your theme settings leave your library and playback intact."
+            ))
             .build();
         let system_style_row = adw::ActionRow::builder()
-            .title("Системный")
-            .subtitle("Нативное оформление GTK и Libadwaita.")
+            .title(tr!("Системный", "System"))
+            .subtitle(tr!(
+                "Нативное оформление GTK и Libadwaita.",
+                "Native GTK and Libadwaita styling."
+            ))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -152,9 +163,10 @@ impl PreferencesView {
         let style_system = gtk::CheckButton::new();
         style_system.set_widget_name("preferences-style-system");
         style_system.set_valign(gtk::Align::Center);
-        style_system.update_property(&[gtk::accessible::Property::Label(
+        style_system.update_property(&[gtk::accessible::Property::Label(tr!(
             "Стиль интерфейса: системный",
-        )]);
+            "Interface Style: System"
+        ))]);
         style_system.connect_toggled({
             let state = Rc::clone(&state);
             move |button| {
@@ -174,7 +186,10 @@ impl PreferencesView {
         styles.add(&system_style_row);
         let karin_style_row = adw::ActionRow::builder()
             .title("Karin")
-            .subtitle("В разработке — новый дизайн ещё не интегрирован.")
+            .subtitle(tr!(
+                "В разработке — новый дизайн ещё не интегрирован.",
+                "The Karin design is still in development."
+            ))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -187,18 +202,24 @@ impl PreferencesView {
         style_karin.set_sensitive(false);
         style_karin.set_valign(gtk::Align::Center);
         style_karin.update_property(&[
-            gtk::accessible::Property::Label("Стиль интерфейса: Karin"),
-            gtk::accessible::Property::Description(
+            gtk::accessible::Property::Label(tr!(
+                "Стиль интерфейса: Karin",
+                "Interface Style: Karin"
+            )),
+            gtk::accessible::Property::Description(tr!(
                 "В разработке. Материалы дизайна ещё не интегрированы.",
-            ),
+                "The Karin design is still in development."
+            )),
         ]);
         karin_style_row.add_prefix(&style_karin);
         styles.add(&karin_style_row);
 
-        let window = adw::PreferencesGroup::builder().title("Окно").build();
+        let window = adw::PreferencesGroup::builder()
+            .title(tr!("Окно", "Window"))
+            .build();
         let close_to_tray = adw::SwitchRow::builder()
-            .title("Сворачивать в системный трей при закрытии")
-            .subtitle("Воспроизведение продолжится в фоне. Если трей недоступен, Karin закроется.")
+            .title(tr!("Сворачивать в системный трей при закрытии", "Minimize to the system tray on close"))
+            .subtitle(tr!("Воспроизведение продолжится в фоне. Если трей недоступен, Karin закроется.", "Playback continues in the background. Karin quits if the system tray is unavailable."))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -212,15 +233,33 @@ impl PreferencesView {
         page.add("window", &window);
 
         let playback = adw::PreferencesGroup::builder()
-            .title("Воспроизведение")
-            .description("Качество звука применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.")
+            .title(tr!("Воспроизведение", "Playback"))
+            .description(tr!("Качество звука применяется со следующего трека. Если нужного битрейта нет, Karin выберет доступный MP3.", "Sound quality applies from the next track. Karin selects an available MP3 if the requested bitrate is unavailable."))
             .build();
         let mut first_quality = None;
         let audio_quality = AudioQuality::ALL.map(|quality| {
-            let (id, title, bitrate) = match quality {
-                AudioQuality::Economy => ("economy", "Экономное", "До 128 кбит/с"),
-                AudioQuality::Standard => ("standard", "Стандартное", "До 192 кбит/с"),
-                AudioQuality::High => ("high", "Высокое", "Максимальный битрейт для трека"),
+            let (id, title, bitrate, label_ru) = match quality {
+                AudioQuality::Economy => (
+                    "economy",
+                    tr!("Экономное", "Data Saver"),
+                    tr!("До 128 кбит/с", "Up to 128 kbps"),
+                    "Экономное · до 128 кбит/с",
+                ),
+                AudioQuality::Standard => (
+                    "standard",
+                    tr!("Стандартное", "Standard"),
+                    tr!("До 192 кбит/с", "Up to 192 kbps"),
+                    "Стандартное · до 192 кбит/с",
+                ),
+                AudioQuality::High => (
+                    "high",
+                    tr!("Высокое", "High"),
+                    tr!(
+                        "Максимальный битрейт для трека",
+                        "Highest available bitrate for the track"
+                    ),
+                    "Высокое · максимум для трека",
+                ),
             };
             let row = adw::ActionRow::builder()
                 .title(title)
@@ -236,7 +275,10 @@ impl PreferencesView {
             radio.set_widget_name(&format!("preferences-audio-quality-{id}"));
             radio.set_group(first_quality.as_ref());
             first_quality.get_or_insert_with(|| radio.clone());
-            radio.update_property(&[gtk::accessible::Property::Label(quality.label())]);
+            radio.update_property(&[
+                gtk::accessible::Property::Label(tr!(label_ru, title)),
+                gtk::accessible::Property::Description(bitrate),
+            ]);
             radio.connect_toggled({
                 let state = Rc::clone(&state);
                 move |button| {
@@ -253,11 +295,11 @@ impl PreferencesView {
         page.add("playback", &playback);
 
         let lyrics = adw::PreferencesGroup::builder()
-            .title("Тексты песен")
+            .title(tr!("Тексты песен", "Lyrics"))
             .build();
         let external_lyrics = adw::SwitchRow::builder()
-            .title("Автоматически искать синхронизированный текст")
-            .subtitle("При открытии текста без синхронизации передавать в LRCLIB название, исполнителя, альбом и длительность. Данные аккаунта и токены не передаются.")
+            .title(tr!("Автоматически искать синхронизированный текст", "Automatically find synced lyrics"))
+            .subtitle(tr!("При открытии текста без синхронизации передавать в LRCLIB название, исполнителя, альбом и длительность. Данные аккаунта и токены не передаются.", "Send the title, artist, album and duration to LRCLIB when opening unsynced lyrics. Karin keeps your account data and tokens private."))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -270,14 +312,21 @@ impl PreferencesView {
         lyrics.add(&external_lyrics);
         page.add("lyrics", &lyrics);
 
-        let mut integrations = Page::new("integrations", "Интеграции", "karin-speech-symbolic");
+        let mut integrations = Page::new(
+            "integrations",
+            tr!("Интеграции", "Integrations"),
+            "karin-speech-symbolic",
+        );
         let discord_group = adw::PreferencesGroup::builder()
             .title("Discord")
-            .description("Discord видит, что Karin открыта. Во время воспроизведения и до пяти минут на паузе в профиле видны название, исполнители, альбом и публичная обложка трека. Название открывает страницу в Яндекс Музыке.")
+            .description(tr!("Discord видит, что Karin открыта. Во время воспроизведения и до пяти минут на паузе в профиле видны название, исполнители, альбом и публичная обложка трека. Название открывает страницу в Яндекс Музыке.", "Discord can tell when Karin is open. Your profile shows the track title, artists, album and public artwork while playing and for up to five minutes after pausing. The title links to Yandex Music."))
             .build();
         let discord = adw::SwitchRow::builder()
             .title("Discord Rich Presence")
-            .subtitle("Показывать активность Karin в профиле Discord")
+            .subtitle(tr!(
+                "Показывать активность Karin в профиле Discord",
+                "Show Karin activity on your Discord profile"
+            ))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -289,8 +338,8 @@ impl PreferencesView {
         });
         discord_group.add(&discord);
         let discord_status = adw::ActionRow::builder()
-            .title("Подключение Discord")
-            .subtitle(DiscordStatus::Disabled.label())
+            .title(tr!("Подключение Discord", "Discord Connection"))
+            .subtitle(discord_status_label(DiscordStatus::Disabled))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -300,11 +349,14 @@ impl PreferencesView {
         integrations.add("discord", &discord_group);
 
         let authorization = adw::PreferencesGroup::builder()
-            .title("Авторизация")
-            .description("Пароль и данные страницы входа не сохраняются.")
+            .title(tr!("Авторизация", "Sign-In"))
+            .description(tr!(
+                "Пароль и данные страницы входа не сохраняются.",
+                "Karin keeps your password and sign-in page data private."
+            ))
             .build();
         let remember = adw::SwitchRow::builder()
-            .title("Запоминать вход")
+            .title(tr!("Запоминать вход", "Remember Sign-In"))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -340,7 +392,7 @@ impl PreferencesView {
         });
         authorization.add(&remember);
         let session = adw::ActionRow::builder()
-            .title("Сохранённый вход")
+            .title(tr!("Сохранённый вход", "Saved Sign-In"))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -349,7 +401,7 @@ impl PreferencesView {
         let session_spinner = gtk::Spinner::new();
         session_spinner.set_valign(gtk::Align::Center);
         session.add_suffix(&session_spinner);
-        let session_retry = gtk::Button::with_label("Повторить проверку");
+        let session_retry = gtk::Button::with_label(tr!("Повторить проверку", "Check Again"));
         session_retry.set_widget_name("preferences-session-retry");
         session_retry.set_valign(gtk::Align::Center);
         session_retry.connect_clicked({
@@ -365,11 +417,11 @@ impl PreferencesView {
         page.add("authorization", &authorization);
 
         let storage = adw::PreferencesGroup::builder()
-            .title("Кеширование")
-            .description("Данные, обложки и аудио, допускаемое правилами HTTP-кеша. Доступ к музыке проверяется перед повторным воспроизведением.")
+            .title(tr!("Кеширование", "Caching"))
+            .description(tr!("Данные, обложки и аудио, допускаемое правилами HTTP-кеша. Доступ к музыке проверяется перед повторным воспроизведением.", "Save data, artwork and audio permitted by HTTP cache rules. Karin checks music access before replay."))
             .build();
         let cache_enabled = adw::SwitchRow::builder()
-            .title("Использовать кеш")
+            .title(tr!("Использовать кеш", "Use Cache"))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -385,7 +437,16 @@ impl PreferencesView {
         let auto_audio_cache = AutoCacheSource::ALL.map(|source| {
             let (id, label) = source.option();
             let row = adw::SwitchRow::builder()
-                .title(label)
+                .title(tr!(
+                    label,
+                    match source {
+                        AutoCacheSource::Collection => "My Collection",
+                        AutoCacheSource::Wave => "My Wave",
+                        AutoCacheSource::Search => "Search",
+                        AutoCacheSource::Catalog => "Albums, artists and other playlists",
+                        AutoCacheSource::Other => "Manually added and individual tracks",
+                    }
+                ))
                 .use_markup(false)
                 .build();
             row.set_widget_name(&format!("preferences-auto-audio-cache-{id}"));
@@ -398,17 +459,17 @@ impl PreferencesView {
             row
         });
         let limit_row = adw::PreferencesRow::new();
-        limit_row.set_title("Лимит кеша");
+        limit_row.set_title(tr!("Лимит кеша", "Cache Limit"));
         let limit_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         limit_box.set_margin_start(12);
         limit_box.set_margin_end(12);
         limit_box.set_margin_top(12);
         limit_box.set_margin_bottom(8);
         let limit_heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let limit_title = gtk::Label::new(Some("Лимит кеша"));
+        let limit_title = gtk::Label::new(Some(tr!("Лимит кеша", "Cache Limit")));
         limit_title.set_xalign(0.0);
         limit_title.set_hexpand(true);
-        let cache_limit_label = gtk::Label::new(Some(CacheLimit::default().label()));
+        let cache_limit_label = gtk::Label::new(Some(cache_limit_text(CacheLimit::default())));
         cache_limit_label.set_widget_name("preferences-cache-limit-value");
         cache_limit_label.add_css_class("dim-label");
         limit_heading.append(&limit_title);
@@ -422,13 +483,14 @@ impl PreferencesView {
         cache_limit.set_digits(0);
         cache_limit.set_round_digits(0);
         cache_limit.set_format_value_func(|_, value| {
-            limit_from_scale(value).unwrap_or_default().label().into()
+            cache_limit_text(limit_from_scale(value).unwrap_or_default()).into()
         });
         cache_limit.update_property(&[
-            gtk::accessible::Property::Label("Лимит кеша"),
-            gtk::accessible::Property::Description(
+            gtk::accessible::Property::Label(tr!("Лимит кеша", "Cache Limit")),
+            gtk::accessible::Property::Description(tr!(
                 "Общий размер кеша Karin. Шесть вариантов от 500 МБ до без ограничений.",
-            ),
+                "Total Karin cache size. Six choices from 500 MB to unlimited."
+            )),
         ]);
         for limit in CacheLimit::ALL {
             cache_limit.add_mark(f64::from(limit.index()), gtk::PositionType::Bottom, None);
@@ -447,8 +509,9 @@ impl PreferencesView {
                     scale.set_value(value);
                     return;
                 }
-                label.set_label(limit.label());
-                scale.update_property(&[gtk::accessible::Property::ValueText(limit.label())]);
+                let value_text = cache_limit_text(limit);
+                label.set_label(value_text);
+                scale.update_property(&[gtk::accessible::Property::ValueText(value_text)]);
                 state.change(|values| values.cache_limit = limit);
             }
         });
@@ -456,7 +519,7 @@ impl PreferencesView {
         limit_row.set_child(Some(&limit_box));
         storage.add(&limit_row);
         let cache_usage = adw::ActionRow::builder()
-            .title("Размер файлов кеша")
+            .title(tr!("Размер файлов кеша", "Cache Size on Disk"))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -468,8 +531,11 @@ impl PreferencesView {
         let cache_refresh = gtk::Button::from_icon_name("karin-refresh-symbolic");
         cache_refresh.set_widget_name("preferences-cache-refresh");
         cache_refresh.set_valign(gtk::Align::Center);
-        cache_refresh.set_tooltip_text(Some("Обновить размер кеша"));
-        cache_refresh.update_property(&[gtk::accessible::Property::Label("Обновить размер кеша")]);
+        cache_refresh.set_tooltip_text(Some(tr!("Обновить размер кеша", "Refresh Cache Size")));
+        cache_refresh.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Обновить размер кеша",
+            "Refresh Cache Size"
+        ))]);
         cache_refresh.connect_clicked({
             let state = Rc::clone(&state);
             move |_| {
@@ -481,7 +547,7 @@ impl PreferencesView {
         cache_usage.add_suffix(&cache_refresh);
         storage.add(&cache_usage);
         let operation_status = adw::ActionRow::builder()
-            .title("Состояние операции")
+            .title(tr!("Состояние операции", "Operation Status"))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
@@ -490,7 +556,7 @@ impl PreferencesView {
         operation_status.set_widget_name("preferences-operation-status");
         operation_status.set_focusable(true);
         operation_status.set_activatable(false);
-        let cache_retry = gtk::Button::with_label("Повторить");
+        let cache_retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
         cache_retry.set_widget_name("preferences-cache-retry");
         cache_retry.set_valign(gtk::Align::Center);
         cache_retry.connect_clicked({
@@ -504,13 +570,16 @@ impl PreferencesView {
         operation_status.add_suffix(&cache_retry);
         storage.add(&operation_status);
         let clear_row = adw::ActionRow::builder()
-            .title("Очистка кеша")
-            .subtitle("Освобождает занятое место. Вход и текущее воспроизведение сохраняются.")
+            .title(tr!("Очистка кеша", "Clear Cache"))
+            .subtitle(tr!(
+                "Освобождает занятое место. Вход и текущее воспроизведение сохраняются.",
+                "Free up cached space. Your sign-in and current playback continue."
+            ))
             .title_lines(0)
             .subtitle_lines(0)
             .use_markup(false)
             .build();
-        let cache_clear = gtk::Button::with_label("Очистить кеш");
+        let cache_clear = gtk::Button::with_label(tr!("Очистить кеш", "Clear Cache"));
         cache_clear.set_widget_name("preferences-cache-clear");
         cache_clear.set_valign(gtk::Align::Center);
         cache_clear.connect_clicked({
@@ -524,8 +593,8 @@ impl PreferencesView {
         clear_row.add_suffix(&cache_clear);
         storage.add(&clear_row);
         let auto_cache = adw::PreferencesGroup::builder()
-            .title("Автоматическое сохранение аудио")
-            .description("Сохранять прослушанные треки из выбранных источников. Плейлист можно сохранить в кеш вручную с его страницы.")
+            .title(tr!("Автоматическое сохранение аудио", "Automatic Audio Caching"))
+            .description(tr!("Сохранять прослушанные треки из выбранных источников. Плейлист можно сохранить в кеш вручную с его страницы.", "Save played tracks from selected sources. You can save a playlist manually from its page."))
             .build();
         for row in &auto_audio_cache {
             auto_cache.add(row);
@@ -595,9 +664,9 @@ impl PreferencesView {
         self.style_system.set_sensitive(ready);
         self.system_style_row.set_sensitive(ready);
         self.system_style_row.set_subtitle(if snapshot.values.ui_style == UiStyle::Karin {
-            "Karin пока недоступен. Используется системный стиль; выберите его, чтобы сохранить этот выбор."
+            tr!("Karin пока недоступен. Используется системный стиль; выберите его, чтобы сохранить этот выбор.", "The Karin style is unavailable. Select System to keep using the current style.")
         } else {
-            "Нативное оформление GTK и Libadwaita."
+            tr!("Нативное оформление GTK и Libadwaita.", "Native GTK and Libadwaita styling.")
         });
         self.style_karin.set_active(false);
         self.style_karin.set_sensitive(false);
@@ -620,11 +689,11 @@ impl PreferencesView {
                 && (snapshot.storage_supported || snapshot.values.remember_login),
         );
         self.remember.set_subtitle(if snapshot.storage_supported {
-            "Защищённое хранилище восстанавливает вход после перезапуска. Отключение удаляет сохранённый вход, оставляя текущий сеанс открытым."
+            tr!("Защищённое хранилище восстанавливает вход после перезапуска. Отключение удаляет сохранённый вход, оставляя текущий сеанс открытым.", "Protected storage restores your sign-in on restart. Turning this off removes the saved sign-in and keeps the current session open.")
         } else if snapshot.values.remember_login {
-            "Хранилище недоступно: текущий вход остаётся только в памяти. Можно отключить запоминание; завершение удаления будет показано отдельно."
+            tr!("Хранилище недоступно: текущий вход остаётся только в памяти. Можно отключить запоминание; завершение удаления будет показано отдельно.", "Protected storage is unavailable. Your current sign-in stays in memory. You can turn off Remember Sign-In and check when removal finishes.")
         } else {
-            "Хранилище недоступно. Запоминание новых входов выключено, текущий сеанс остаётся в памяти."
+            tr!("Хранилище недоступно. Запоминание новых входов выключено, текущий сеанс остаётся в памяти.", "Protected storage is unavailable. New sign-ins cannot be saved. Your current session stays in memory.")
         });
         self.session.set_subtitle(&snapshot.session_status);
         self.session_spinner.set_spinning(snapshot.session_busy);
@@ -639,32 +708,36 @@ impl PreferencesView {
             row.set_sensitive(ready && snapshot.values.cache_enabled);
         }
         self.cache_enabled.set_subtitle(if snapshot.values.cache_enabled {
-            "Повторно использует загруженные данные в пределах общего лимита."
+            tr!("Повторно использует загруженные данные в пределах общего лимита.", "Reuse downloaded data within the total size limit.")
         } else {
-            "Чтение и новые записи выключены. Сохранённые данные остаются до явной очистки кеша."
+            tr!("Чтение и новые записи выключены. Отключение кеша сохраняет существующие данные.", "Cache reading and writing are off. Turning off the cache keeps existing data.")
         });
         self.cache_limit
             .set_value(f64::from(snapshot.values.cache_limit.index()));
-        self.cache_limit_label
-            .set_label(snapshot.values.cache_limit.label());
+        let limit_text = cache_limit_text(snapshot.values.cache_limit);
+        self.cache_limit_label.set_label(limit_text);
         self.cache_limit
-            .update_property(&[gtk::accessible::Property::ValueText(
-                snapshot.values.cache_limit.label(),
-            )]);
+            .update_property(&[gtk::accessible::Property::ValueText(limit_text)]);
         self.cache_limit.set_sensitive(ready);
         self.cache_usage.set_subtitle(&match snapshot.cache_stats {
             Some(stats) => usage_text(stats),
-            None if snapshot.cache_busy => "Обновляем сведения о кеше…".into(),
-            None => "Размер пока не проверен.".into(),
+            None if snapshot.cache_busy => {
+                tr!("Обновляем сведения о кеше…", "Updating cache details…").into()
+            }
+            None => tr!(
+                "Размер пока не проверен.",
+                "Cache size has yet to be checked."
+            )
+            .into(),
         });
         self.cache_refresh
             .set_sensitive(ready && !snapshot.cache_busy);
         self.cache_clear
             .set_sensitive(ready && !snapshot.cache_busy);
         self.cache_clear.set_label(if snapshot.cache_busy {
-            "Подождите…"
+            tr!("Подождите…", "Please wait…")
         } else {
-            "Очистить кеш"
+            tr!("Очистить кеш", "Clear Cache")
         });
         self.cache_retry.set_visible(snapshot.can_retry_cache);
         self.cache_retry
@@ -672,9 +745,15 @@ impl PreferencesView {
         self.cache_spinner.set_spinning(snapshot.cache_busy);
         self.cache_spinner.set_visible(snapshot.cache_busy);
         let description = if snapshot.settings_ready {
-            "Изменения сохраняются между запусками Karin."
+            tr!(
+                "Изменения сохраняются между запусками Karin.",
+                "Karin saves changes between launches."
+            )
         } else {
-            "Настройки временно недоступны до завершения текущей операции."
+            tr!(
+                "Настройки временно недоступны до завершения текущей операции.",
+                "Preferences will be available when the current operation finishes."
+            )
         };
         self.page.set_description(description);
         let message = snapshot
@@ -705,7 +784,8 @@ impl PreferencesView {
     }
 
     pub fn set_discord_status(&self, status: DiscordStatus) {
-        self.discord_status.set_subtitle(status.label());
+        self.discord_status
+            .set_subtitle(discord_status_label(status));
     }
 
     pub fn watch_discord_status(&self, status: impl Fn() -> DiscordStatus + 'static) {
@@ -723,7 +803,7 @@ impl PreferencesView {
                 let status = Rc::clone(&status);
                 let source = gtk::glib::timeout_add_local(Duration::from_millis(350), move || {
                     if let Some(row) = row.upgrade() {
-                        row.set_subtitle(status().label());
+                        row.set_subtitle(discord_status_label(status()));
                     }
                     gtk::glib::ControlFlow::Continue
                 });
@@ -767,31 +847,63 @@ fn limit_from_scale(value: f64) -> Option<CacheLimit> {
     CacheLimit::from_index(value.round().clamp(0.0, 5.0) as u32)
 }
 
+fn cache_limit_text(limit: CacheLimit) -> &'static str {
+    tr!(
+        limit.label(),
+        match limit {
+            CacheLimit::MiB500 => "500 MB",
+            CacheLimit::GiB1 => "1 GB",
+            CacheLimit::GiB2 => "2 GB",
+            CacheLimit::GiB3 => "3 GB",
+            CacheLimit::GiB4 => "4 GB",
+            CacheLimit::Unlimited => "Unlimited",
+        }
+    )
+}
+
+fn discord_status_label(status: DiscordStatus) -> &'static str {
+    tr!(
+        status.label(),
+        match status {
+            DiscordStatus::Disabled => "Off",
+            DiscordStatus::PrivateListening => "Activity hidden for this Karin session",
+            DiscordStatus::Waiting => "Waiting for Discord",
+            DiscordStatus::Connected => "Connected",
+            DiscordStatus::Unavailable => "Discord unavailable",
+            DiscordStatus::Failed => "Connection failed",
+        }
+    )
+}
+
 fn remember_change_allowed(current: bool, next: bool, supported: bool) -> bool {
     current != next && (supported || !next)
 }
 
 fn usage_text(stats: CacheStats) -> String {
     let size = if stats.bytes >= 1024 * MIB {
-        format!("{:.1} ГиБ", stats.bytes as f64 / (1024 * MIB) as f64)
+        tr_format!(
+            "{:.1} ГиБ",
+            "{:.1} GiB",
+            stats.bytes as f64 / (1024 * MIB) as f64
+        )
     } else if stats.bytes >= MIB {
-        format!("{:.1} МиБ", stats.bytes as f64 / MIB as f64)
+        tr_format!("{:.1} МиБ", "{:.1} MiB", stats.bytes as f64 / MIB as f64)
     } else if stats.bytes >= 1024 {
-        format!("{:.1} КиБ", stats.bytes as f64 / 1024.0)
+        tr_format!("{:.1} КиБ", "{:.1} KiB", stats.bytes as f64 / 1024.0)
     } else {
-        format!("{} Б", stats.bytes)
-    }
-    .replace('.', ",");
-    let word = if (11..=14).contains(&(stats.entries % 100)) {
-        "записей"
-    } else {
-        match stats.entries % 10 {
-            1 => "запись",
-            2..=4 => "записи",
-            _ => "записей",
-        }
+        tr_format!("{} Б", "{} B", stats.bytes)
     };
-    format!("{size} · {} {word}", stats.entries)
+    let size = if is_english() {
+        size
+    } else {
+        size.replace('.', ",")
+    };
+    let count = count_text(
+        stats.entries as u64,
+        ["запись", "записи", "записей"],
+        ["entry", "entries"],
+    );
+    format!("{size} · {count}")
 }
 
 #[cfg(test)]

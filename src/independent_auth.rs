@@ -90,7 +90,7 @@ impl IndependentAuth {
         })?;
         Ok(Self {
             oauth,
-            music: MusicService::new()?,
+            music: crate::music::new_service()?,
             store: CredentialStore::independent_auth(),
             state_directory: CredentialStore::independent_auth_directory(),
         })

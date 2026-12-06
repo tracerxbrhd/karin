@@ -13,6 +13,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import secrets
 from pathlib import Path
 import subprocess
 import sys
@@ -55,6 +57,8 @@ if args.offline_cache_acceptance and args.separate_accessibility_bus:
     parser.error("Offline cache acceptance starts its own accessibility registry")
 if args.flatpak_ref and (not args.offline_cache_acceptance or not os.environ.get("FLATPAK_USER_DIR")):
     parser.error("Flatpak acceptance requires --offline-cache-acceptance and an isolated FLATPAK_USER_DIR")
+if args.flatpak_ref and args.binary_artifact:
+    parser.error("Flatpak acceptance reports the ELF verified against the installed deployment")
 if args.offline_cache_acceptance and not os.environ.get("KARIN_OFFLINE_ACCEPTANCE_PRIVATE_BUS"):
     # Keep portals and wallets from auto-activating against the live session.
     # The driver starts its own accessibility registry on this test-only bus.
@@ -135,7 +139,8 @@ network_isolation = ["unshare", "--user", "--map-current-user", "--net", "--"]
 network_check = r'''
 parent_network=$1
 fixture_profile=$2
-shift 2
+startup_nonce=$3
+shift 3
 if test -n "$parent_network"; then
     network=$(readlink /proc/self/ns/net)
     interfaces=$(awk -F: 'NR > 2 { gsub(/[[:space:]]/, "", $1); print $1 }' /proc/net/dev)
@@ -148,7 +153,12 @@ if test -n "$parent_network"; then
         *'Network is unreachable'*) ;;
         *) printf 'Offline loopback unexpectedly has a route\n' >&2; exit 1 ;;
     esac
-    printf 'Karin offline acceptance: namespace=%s interfaces=lo ipv4_routes=0 ipv6_addresses=0 loopback=unreachable\n' "$network"
+    printf 'Karin offline acceptance: namespace=%s interfaces=lo ipv4_routes=0 ipv6_addresses=0 loopback=unreachable nonce=%s\n' "$network" "$startup_nonce"
+fi
+if test -n "$startup_nonce"; then
+    # exec preserves this PID, including the sandbox's X11 PID namespace.
+    printf 'Karin fixture process: pid=%s nonce=%s\n' "$$" "$startup_nonce"
+    export KARIN_ACCEPTANCE_RUN_ID="$startup_nonce"
 fi
 if test -n "$fixture_profile"; then
     # Flatpak sets its own XDG defaults after processing --env flags.
@@ -163,7 +173,7 @@ exec "$@"
 '''
 
 
-def launch_command(arguments, *, offline=False):
+def launch_command(arguments, *, offline=False, startup_nonce=""):
     if args.flatpak_ref:
         fixture_keys = ["GTK_A11Y", "GIO_USE_NETWORK_MONITOR", "KARIN_AUDIO_CACHE_DIAGNOSTICS"]
         command = [
@@ -177,12 +187,14 @@ def launch_command(arguments, *, offline=False):
             command = network_isolation + command + ["--share=network"]
         return command + [
             "--command=sh", args.flatpak_ref, "-eu", "-c", network_check, "sh",
-            parent_network if offline else "", str(out), "/app/bin/karin", *arguments,
+            parent_network if offline else "", str(out), startup_nonce, "/app/bin/karin", *arguments,
         ]
     if offline:
         return network_isolation + [
-            "sh", "-eu", "-c", network_check, "sh", parent_network, "", str(binary), *arguments,
+            "sh", "-eu", "-c", network_check, "sh", parent_network, "", startup_nonce, str(binary), *arguments,
         ]
+    if startup_nonce:
+        return ["sh", "-eu", "-c", network_check, "sh", "", "", startup_nonce, str(binary), *arguments]
     return [str(binary), *arguments]
 
 
@@ -779,30 +791,76 @@ def exercise_welcome(window_id):
 
 def offline_cache_acceptance():
     global app, application_log, window
-    title = "^Karin — original local acceptance fixture$"
     binary_args = ["--application-fixture", "--offline-cache-acceptance"]
+
+    def fixture_windows(nonce):
+        return subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--name", f"^Karin — original local acceptance fixture {nonce}$"],
+            text=True,
+            stdout=subprocess.PIPE,
+            timeout=4,
+        ).stdout.splitlines()
 
     def launch(filename, *, offline=False):
         global app, application_log, window
+        startup_nonce = secrets.token_hex(16)
+        assert not fixture_windows(startup_nonce), "fixture window already exists before launch"
         application_log = out / filename
-        with application_log.open("w") as log:
+        with application_log.open("x") as log:
             app = subprocess.Popen(
-                launch_command(binary_args, offline=offline),
+                launch_command(binary_args, offline=offline, startup_nonce=startup_nonce),
                 env=env,
                 stdout=log,
                 stderr=subprocess.STDOUT,
             )
-        window = wait(
-            lambda: subprocess.run(
-                ["xdotool", "search", "--onlyvisible", "--name", title],
-                text=True,
-                stdout=subprocess.PIPE,
-                timeout=4,
-            ).stdout.splitlines(),
-            "isolated fixture window",
-        )[0]
+
+        def ready():
+            assert app.poll() is None, "fixture launcher exited before its window was ready"
+            namespace = None
+            launcher_pid = None
+            # A writer can be preempted before the terminating newline. Parse
+            # only complete lines and keep waiting for the precise markers.
+            with application_log.open(errors="replace") as log:
+                for line in log:
+                    if not line.endswith("\n"):
+                        break
+                    if line.startswith("Karin fixture process:"):
+                        match = re.fullmatch(r"Karin fixture process: pid=(\d+) nonce=([a-f0-9]{32})\n", line)
+                        assert match and match[2] == startup_nonce, "stale or invalid fixture process marker"
+                        assert launcher_pid is None, "duplicate fixture process marker"
+                        launcher_pid = int(match[1])
+                    if line.startswith("Karin offline acceptance:"):
+                        match = re.fullmatch(
+                            r"(Karin offline acceptance: namespace=(net:\[\d+\]) interfaces=lo "
+                            r"ipv4_routes=0 ipv6_addresses=0 loopback=unreachable) nonce=([a-f0-9]{32})\n",
+                            line,
+                        )
+                        assert match and match[3] == startup_nonce, "stale or invalid offline startup marker"
+                        assert match[2] != parent_network, "offline marker identifies the parent namespace"
+                        assert namespace is None, "duplicate offline startup marker"
+                        namespace = match
+            if launcher_pid is None or (offline and namespace is None):
+                return None
+            if not args.flatpak_ref:
+                assert launcher_pid == app.pid, "startup marker identifies a different process"
+                proc = Path(f"/proc/{app.pid}")
+                if not (proc / "exe").samefile(binary):
+                    return None  # The launch shell may still be about to exec.
+                if offline:
+                    assert os.readlink(proc / "ns/net") == namespace[2], "application left the test namespace"
+
+            # Flatpak can omit _NET_WM_PID. The explicit test composition
+            # shows the current exec's nonce in its window under the private
+            # display. The launch shell tests the namespace before that exec.
+            windows = fixture_windows(startup_nonce)
+            assert len(windows) <= 1, "more than one window belongs to the test launch"
+            if not windows:
+                return None
+            return windows[0], app.pid, namespace[1] if namespace else None
+
+        window, pid, marker = wait(ready, "new fixture process, window and network state")
         input_("windowfocus", "--sync", window)
-        return app.pid
+        return pid, marker
 
     def mpris(name):
         try:
@@ -819,7 +877,7 @@ def offline_cache_acceptance():
 
     audio_root = out / "cache" / "io.github.tracerxbrhd.Karin" / "audio"
     track = "Original river song"
-    online_pid = launch("fixture-online.log")
+    online_pid, _ = launch("fixture-online.log")
     wait(confirmed_account, "account validated and remembered by ordinary session flow")
     open_liked_collection()
     click(track_row(track, "online saved favorites"))
@@ -844,10 +902,9 @@ def offline_cache_acceptance():
     key("ctrl+q")
     assert app.wait(timeout=12) == 0, "online process did not close normally"
 
-    offline_pid = launch("fixture-offline.log", offline=True)
+    offline_pid, namespace_line = launch("fixture-offline.log", offline=True)
     assert offline_pid != online_pid, "offline run must start a new process"
-    namespace_line = next(line for line in application_log.read_text().splitlines()
-                          if line.startswith("Karin offline acceptance: namespace="))
+    assert namespace_line, "offline run must confirm its network namespace"
     widget("Без сети доступна сохранённая коллекция.")
     wait(lambda: mpris("PlaybackStatus") == "Playing" and
          (mpris("Metadata") or {}).get("xesam:title") == track, "cold last track resumed automatically")

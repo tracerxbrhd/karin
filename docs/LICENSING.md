@@ -3,27 +3,29 @@
 # Licensing and attribution
 
 Karin's original code and artwork use **GPL-3.0-or-later**, subject to per-file
-notices. [LICENSE](../LICENSE) contains GPLv3. Source notices and Cargo metadata
+notices. The file `LICENSE` contains GPLv3. Source notices and Cargo metadata
 record the later-version grant. The owner provided the original logo and README
-banner, and the packaged PNG icons resize that logo. [AppStream metadata](../packaging/io.github.tracerxbrhd.Karin.metainfo.xml)
+banner, and the packaged PNG icons resize that logo. AppStream metadata (`packaging/io.github.tracerxbrhd.Karin.metainfo.xml`)
 uses `CC0-1.0`. Third-party code and service materials keep their own terms.
 
 ## Upstream components
+
+Paths in this section and the provenance table refer to the corresponding source.
 
 The browser-session authorization request and token exchange retain an adaptation
 from **Cassette v0.2.4**,
 source commit `9d34251d01bcd414ffbec2bef7931090d33c9124`, Copyright 2023–2024
 Vladimir Vaskov, GPL-3.0-or-later. Preserve the complete
-[COPYING](../packaging/third-party-licenses/cassette-auth/COPYING),
-[pinned provenance](../packaging/third-party-licenses/cassette-auth/PROVENANCE.md),
-[configuration attribution](../src/auth/cassette_client.json.license) and source
+COPYING (`packaging/third-party-licenses/cassette-auth/COPYING`),
+pinned provenance (`packaging/third-party-licenses/cassette-auth/PROVENANCE.md`),
+configuration attribution (`src/auth/cassette_client.json.license`) and source
 copyright and SPDX notices. The provenance credits the legacy playback references
 and the independently implemented local-first and background cache behavior.
 
-Bundled assets include [Tabler Icons](../packaging/third-party-licenses/tabler-icons/PROVENANCE.md)
-under MIT, [Montserrat](../packaging/third-party-licenses/fonts/Montserrat-OFL.txt)
-and [Inter](../packaging/third-party-licenses/fonts/Inter-OFL.txt) under SIL OFL 1.1.
-The [font provenance](../packaging/third-party-licenses/fonts/PROVENANCE.md) records
+Bundled assets include Tabler Icons (`packaging/third-party-licenses/tabler-icons/PROVENANCE.md`)
+under MIT, Montserrat (`packaging/third-party-licenses/fonts/Montserrat-OFL.txt`)
+and Inter (`packaging/third-party-licenses/fonts/Inter-OFL.txt`) under SIL OFL 1.1.
+The font provenance (`packaging/third-party-licenses/fonts/PROVENANCE.md`) records
 the pinned official sources and hashes. Include their license and copyright
 notices in Native and Flatpak packages.
 
@@ -37,12 +39,12 @@ service access require separate evidence.
 | Area | Classification and evidence |
 | --- | --- |
 | Ordinary sign-in | `KarinProvider` and `ui::music::login` handle desktop sign-in. The attributed browser-session adapter in `src/auth/cassette.rs` provides the authorization request, token exchange and published OAuth configuration. [Initial integration](https://github.com/tracerxbrhd/karin/commit/09f76355684873f32aaf83b8050e047df6077143) |
-| Independent sign-in and storage | Karin's opt-in `--independent-auth` uses public OAuth/Yandex ID contracts, its earlier Code/S256 PKCE and account validation, and a separate credential scope. Secret Service, Secret Portal, validated restore and logout fences are Karin implementations. [Sign-in architecture](ARCHITECTURE.md#sign-in-and-private-state) |
-| Catalog, playlists and My Wave | Karin implements the catalog, playlist and Wave contracts in its own modules. Wave uses a local listening ledger and queue history. [Catalog and queue](ARCHITECTURE.md#catalog-and-queue) |
-| Audio delivery and cache | Karin implements the offer/XML/MP3 flow, shared playback worker and account-scoped cache. Protocol and cache references are recorded in the pinned provenance above. [Local engine](https://github.com/tracerxbrhd/karin/commit/226bf08) · [Playback and cache](ARCHITECTURE.md#playback-and-cache) |
-| Lyrics, related tracks and UI | Karin implements the parser, native frame highlighting and UI. Text, related data and consented LRCLIB requests use reviewed wire formats. [Presentation and desktop](ARCHITECTURE.md#presentation-and-desktop) |
-| Test code and fixtures | Karin uses synthetic wire data, text and artwork, generated WAV and CC0 fixture audio. Legacy sign-in fixtures exercise the attributed provider. [Audio generator](../src/audio.rs) · [Audio cache fixture](../src/ui/music/persistence/tests/app_cache_acceptance.rs) |
-| Build and packaging | `browser-session-auth` enables `auth-webkit` and selects the browser-session provider. Native, Flatpak and CI carry the corresponding notices. The [pinned 0.8.0 manifest](../packaging/release/0.8.0/io.github.tracerxbrhd.Karin.json) remains available for rebuilding that release. |
+| Independent sign-in and storage | Karin's opt-in `--independent-auth` uses public OAuth/Yandex ID contracts, its earlier Code/S256 PKCE and account validation, and a separate credential scope. Secret Service, Secret Portal, validated restore and logout fences are Karin implementations. Sign-in architecture (`docs/ARCHITECTURE.md#sign-in-and-private-state`) |
+| Catalog, playlists and My Wave | Karin implements the catalog, playlist and Wave contracts in its own modules. Wave uses a local listening ledger and queue history. Catalog and queue (`docs/ARCHITECTURE.md#catalog-and-queue`) |
+| Audio delivery and cache | Karin implements the offer/XML/MP3 flow, shared playback worker and account-scoped cache. Protocol and cache references are recorded in the pinned provenance above. [Local engine](https://github.com/tracerxbrhd/karin/commit/226bf08) · Playback and cache (`docs/ARCHITECTURE.md#playback-and-cache`) |
+| Lyrics, related tracks and UI | Karin implements the parser, native frame highlighting and UI. Text, related data and consented LRCLIB requests use reviewed wire formats. Presentation and desktop (`docs/ARCHITECTURE.md#presentation-and-desktop`) |
+| Test code and fixtures | Karin uses synthetic wire data, text and artwork, generated WAV and CC0 fixture audio. Legacy sign-in fixtures exercise the attributed provider. Audio generator (`src/audio.rs`) · Audio cache fixture (`src/ui/music/persistence/tests/app_cache_acceptance.rs`) |
+| Build and packaging | `browser-session-auth` enables `auth-webkit` and selects the browser-session provider. Native, Flatpak and CI carry the corresponding notices. The pinned 0.8.0 manifest (`packaging/release/0.8.0/io.github.tracerxbrhd.Karin.json`) remains available for rebuilding that release. |
 
 Git retains the earlier [authentication review](https://github.com/tracerxbrhd/karin/blob/497f9562d2b6f703cf49c873c51abf7e7fa8552d/docs/AUTHENTICATION_REVIEW.md)
 and [stream delivery review](https://github.com/tracerxbrhd/karin/blob/497f9562d2b6f703cf49c873c51abf7e7fa8552d/docs/STREAM_DELIVERY_REVIEW.md).
@@ -51,7 +53,8 @@ release provider and reassessing the affected code, features, packaging and noti
 
 ## Dependency notices
 
-[DEPENDENCY_LICENSES.md](DEPENDENCY_LICENSES.md) inventories locked Rust packages,
+The dependency inventory (`docs/DEPENDENCY_LICENSES.md` in the source,
+`third-party/DEPENDENCY_LICENSES.md` in either package) covers locked Rust packages,
 including optional and build dependencies. Run this after dependency changes.
 
 ```sh
@@ -62,32 +65,34 @@ Review the source terms and preserve supplied LICENSE, COPYING, NOTICE and
 COPYRIGHT files, including nested notices, exceptions and cumulative `AND`
 obligations. The four MIT-licensed 0.5.0 archives `javascriptcore6`,
 `javascriptcore6-sys`, `webkit6` and `webkit6-sys` omit the license text. The
-[VCS and archive provenance](../packaging/third-party-licenses/webkit6-rs-0.5.0/PROVENANCE.md)
+VCS and archive provenance (`packaging/third-party-licenses/webkit6-rs-0.5.0/PROVENANCE.md`)
 records the exact MIT text and authenticated fallback for those four archives.
 
 ## Binary and corresponding-source obligations
 
-[Source preparation](../packaging/flatpak/prepare-source.py) vendors locked crates
+Source preparation (`packaging/flatpak/prepare-source.py`) vendors locked crates
 and preserves their notice paths under `third-party-notices/`. Keep
 `packaging/third-party-licenses/` in source snapshots and binary notice bundles.
-The [runtime collector](../packaging/release/rust_runtime.py) records provenance
+The runtime collector (`packaging/release/rust_runtime.py`) records provenance
 and hashes for compiler- and target-matched Rust std/compiler-builtins notices
 in Native, Flatpak and CI packages, using library notices and matching `rust-src`.
 
 The exact GTK, Libadwaita, GLib/GIO, WebKitGTK, libsoup, GStreamer and codec
 libraries conveyed determine their own source, relinking and notice obligations.
-Native records dependencies on shared system libraries separately. Flatpak
-installs notices in `/app/share/licenses/io.github.tracerxbrhd.Karin`.
+Native records dependencies on shared system libraries separately. Native includes notices under `share/licenses/io.github.tracerxbrhd.Karin`.
+Flatpak installs the same directory under `/app`. In either format, find
+`LICENSE`, `cassette-auth/`, `tabler-icons/`, `fonts/`,
+`gtk4-layer-shell/`, `third-party/` and `rust-runtime/` next to this file.
 Flatpak also builds [GTK4 Layer Shell](https://github.com/wmww/gtk4-layer-shell/tree/v1.3.0)
 from the pinned archive in its manifest and ships its
-[MIT license](../packaging/third-party-licenses/gtk4-layer-shell/LICENSE).
+MIT license (`packaging/third-party-licenses/gtk4-layer-shell/LICENSE`).
 
 Before releasing binaries, publish the complete corresponding source, with locked
 vendor inputs, notices and build and installation instructions. Link each Native
 and Flatpak release directly to its matching archive in `tracerxbrhd/karin-source`.
 Retain past archives and verify anonymous downloads against the build receipt.
 GitHub's automatic source downloads contain the tagged repository tree.
-[Publication procedure](BUILDING.md#stable-flatpak-channel) · [GPLv3 §6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6)
+Publication procedure (`docs/BUILDING.md#stable-flatpak-channel`) · [GPLv3 §6(d)](https://www.gnu.org/licenses/gpl-3.0.html#section6)
 
 ## Integration and public-distribution gate
 

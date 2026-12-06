@@ -130,6 +130,7 @@ static RECORDER: Recorder = Recorder::new();
 /// of the number of tracks, images, requests or unexpected HTTP status values.
 pub fn enable() {
     RECORDER.enabled.store(true, Ordering::Relaxed);
+    kore::cover::observe_rejections(|| emit(Event::UriRejected));
 }
 
 pub fn emit(event: Event) {

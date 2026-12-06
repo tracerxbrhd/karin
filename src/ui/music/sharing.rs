@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::i18n::tr;
 
 #[cfg(test)]
 mod tests;
@@ -17,7 +18,7 @@ pub(super) fn copy_link(widget: &impl IsA<gtk::Widget>, link: &str) {
     {
         overlay.add_toast(
             adw::Toast::builder()
-                .title("Ссылка скопирована")
+                .title(tr!("Ссылка скопирована", "Link copied"))
                 .timeout(2)
                 .build(),
         );
@@ -25,7 +26,7 @@ pub(super) fn copy_link(widget: &impl IsA<gtk::Widget>, link: &str) {
 }
 
 pub(super) fn copy_menu_item(link: Option<String>, popover: &gtk::Popover) -> gtk::Button {
-    let button = gtk::Button::with_label("Копировать ссылку");
+    let button = gtk::Button::with_label(tr!("Копировать ссылку", "Copy Link"));
     button.set_widget_name("music-copy-link");
     button.add_css_class("flat");
     button.set_sensitive(link.is_some());

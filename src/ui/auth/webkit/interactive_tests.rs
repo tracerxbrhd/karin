@@ -250,7 +250,7 @@ struct Page {
 }
 
 impl Page {
-    fn open(fixture: &Fixture) -> Self {
+    fn open(fixture: &Fixture, context: &webkit6::WebContext) -> Self {
         let attempt = fixture.attempt();
         let errors = Rc::new(RefCell::new(Vec::new()));
         let error_reports = errors.clone();
@@ -258,7 +258,8 @@ impl Page {
         let completed_sessions = sessions.clone();
         let loaded = Rc::new(Cell::new(false));
         let page_loaded = loaded.clone();
-        let browser = AuthWebView::new(
+        let browser = AuthWebView::with_context(
+            Some(context),
             attempt.clone(),
             Rc::new(|_| panic!("session fixture returned a code")),
             Rc::new(move |cookies| {
@@ -519,9 +520,12 @@ fn native_webkit_cancelled_load_categories_are_distinct_from_transport_failure()
 #[ignore = "requires Xvfb/Openbox, xdotool and the enabled WebKit sandbox; run separately"]
 fn webkit_auth_interactive_navigation_frames_and_first_rejection() {
     gtk::init().expect("GTK startup");
+    // Libtest runs this fixture on a worker. Release its process pool on the
+    // same thread instead of leaving it to the default context's exit handler.
+    let context = webkit6::WebContext::new();
     for finish in [Finish::Valid, Finish::MissingState, Finish::WrongState] {
         let fixture = Fixture::new(finish);
-        let page = Page::open(&fixture);
+        let page = Page::open(&fixture, &context);
         let first = page.input(&fixture);
         page.cancelled_load_event();
         page.assert_active();
@@ -560,7 +564,7 @@ fn webkit_auth_interactive_navigation_frames_and_first_rejection() {
 
     // Reject an actual main-page navigation without ever fetching its target.
     let fixture = Fixture::new(Finish::Valid);
-    let page = Page::open(&fixture);
+    let page = Page::open(&fixture, &context);
     page.click(100, 248);
     pump_until(|| page.browser.inner.first_rejection.borrow().is_some());
     settle_late_events();
@@ -583,7 +587,7 @@ fn webkit_auth_interactive_navigation_frames_and_first_rejection() {
     drop(page);
 
     // about:blank is useful for children, not a trusted main document.
-    let page = Page::open(&fixture);
+    let page = Page::open(&fixture, &context);
     page.click(100, 304);
     pump_until(|| !page.errors.borrow().is_empty());
     settle_late_events();
@@ -592,7 +596,7 @@ fn webkit_auth_interactive_navigation_frames_and_first_rejection() {
     drop(page);
 
     // A cancelled pending request must not revive the view or consume a retry.
-    let page = Page::open(&fixture);
+    let page = Page::open(&fixture, &context);
     let first = page.input(&fixture);
     page.browser
         .widget()
@@ -607,7 +611,7 @@ fn webkit_auth_interactive_navigation_frames_and_first_rejection() {
     assert_eq!(page.sessions.get(), 0);
     assert_eq!(*page.browser.inner.first_rejection.borrow(), Some(first));
     drop(page);
-    let retry = Page::open(&fixture);
+    let retry = Page::open(&fixture, &context);
     retry.click(100, 192);
     pump_until(|| retry.sessions.get() != 0 || !retry.errors.borrow().is_empty());
     assert_eq!(retry.sessions.get(), 1);

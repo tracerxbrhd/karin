@@ -3,7 +3,6 @@
 //! Configuration is memory-only. Filesystem scans/eviction/reservations never
 //! run on GTK. No store callback is called while the budget gate is held.
 use std::{
-    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -12,67 +11,28 @@ use std::{
     time::SystemTime,
 };
 
+use kore::cache_policy::budget::{
+    Budget, Record, ReservationKind, ReservationTicket, Scan, check_disk_headroom,
+};
+pub use kore::cache_policy::budget::{BudgetError, Category};
+
 const MIB: u64 = 1024 * 1024;
 const MAX_SCAN: usize = 16_384;
 const MAX_RECORD: u64 = 64 * MIB + 112 + 8192;
 const MAX_AUDIO_RECORD: u64 = MAX_RECORD + crate::audio_cache::MAX_TRACK_METADATA;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Category {
-    Metadata,
-    Artwork,
-    Audio,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum BudgetError {
-    #[error("Caching is disabled")]
-    Disabled,
-    #[error("Cache budget or disk reserve is exhausted")]
-    Limit,
-    #[error("Cache storage is unavailable")]
-    Unavailable,
-    #[error("Cache budget input is invalid")]
-    InvalidInput,
-    #[error("Cache budget operation was retired")]
-    Cancelled,
-}
 type Result<T> = std::result::Result<T, BudgetError>;
-#[derive(Clone)]
-struct Pending {
-    path: PathBuf,
-    bytes: u64,
-    category: Category,
-}
-struct State {
-    enabled: bool,
-    limit: Option<u64>,
-    generation: u64,
-    serial: u64,
-    pending: BTreeMap<u64, Pending>,
-}
 pub struct CacheBudget {
     metadata: PathBuf,
     audio: PathBuf,
-    state: Mutex<State>,
+    state: Mutex<Budget<PathBuf>>,
     io: Mutex<()>,
     #[cfg(test)]
     available: Mutex<Option<(u64, u64)>>,
 }
 pub struct Reservation {
     budget: Arc<CacheBudget>,
-    id: u64,
-    generation: u64,
-    upper: u64,
-}
-struct Record {
-    path: PathBuf,
-    bytes: u64,
-    category: Category,
-    modified: SystemTime,
-}
-struct Scan {
-    records: Vec<Record>,
-    staging: u64,
+    ticket: ReservationTicket,
 }
 impl CacheBudget {
     /// Does not create directories or touch the filesystem.
@@ -86,20 +46,13 @@ impl CacheBudget {
             || !valid_root(&audio)
             || metadata.starts_with(&audio)
             || audio.starts_with(&metadata)
-            || limit == Some(0)
         {
             return Err(BudgetError::InvalidInput);
         }
         Ok(Arc::new(Self {
             metadata,
             audio,
-            state: Mutex::new(State {
-                enabled,
-                limit,
-                generation: 1,
-                serial: 0,
-                pending: BTreeMap::new(),
-            }),
+            state: Mutex::new(Budget::new(enabled, limit)?),
             io: Mutex::new(()),
             #[cfg(test)]
             available: Mutex::new(None),
@@ -107,22 +60,16 @@ impl CacheBudget {
     }
     /// Immediate admission fence; maintenance is deliberately separate.
     pub fn configure(&self, enabled: bool, limit: Option<u64>) -> Result<()> {
-        if limit == Some(0) {
-            return Err(BudgetError::InvalidInput);
-        }
-        let mut s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-        if (s.enabled, s.limit) != (enabled, limit) {
-            s.enabled = enabled;
-            s.limit = limit;
-            s.generation = s.generation.wrapping_add(1).max(1);
-        }
-        Ok(())
+        self.state
+            .lock()
+            .map_err(|_| BudgetError::Unavailable)?
+            .configure(enabled, limit)
     }
     pub fn enabled(&self) -> bool {
-        self.state.lock().is_ok_and(|s| s.enabled)
+        self.state.lock().is_ok_and(|s| s.enabled())
     }
     pub fn generation(&self) -> u64 {
-        self.state.lock().map_or(u64::MAX, |s| s.generation)
+        self.state.lock().map_or(u64::MAX, |s| s.generation())
     }
     /// Reserve the entire bounded staging record, including its header. Slow
     /// network copies retain this ticket, not the coordinator's I/O mutex.
@@ -136,7 +83,7 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(category, path, upper, false, false)
+        self.reserve_locked(category, path, upper, ReservationKind::New)
     }
     /// Reserve a whole audio response while protecting a completed target
     /// throughout the download. Replacement staging counts in full alongside
@@ -146,7 +93,7 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(Category::Audio, path, upper, true, false)
+        self.reserve_locked(Category::Audio, path, upper, ReservationKind::ReplaceAudio)
     }
     /// Opportunistic replacement of an existing audio HTTP sidecar. Reserve
     /// only its bounded temporary bytes, while retaining the completed record
@@ -167,117 +114,75 @@ impl CacheBudget {
             return Err(BudgetError::InvalidInput);
         }
         let _io = self.io.try_lock().map_err(|_| BudgetError::Unavailable)?;
-        self.reserve_locked(category, path, upper, true, true)
+        self.reserve_locked(category, path, upper, ReservationKind::UpdateSidecar)
     }
+
+    /// Return the policy bytes temporarily withdrawn from an existing audio
+    /// record. This can settle a clean network fence during Disable. It cannot
+    /// create a media record or evict another download to restore the sidecar.
+    pub(crate) fn reserve_sidecar_restore(
+        self: &Arc<Self>,
+        path: &Path,
+        upper: u64,
+    ) -> Result<Option<Reservation>> {
+        if upper == 0 || upper > 8192 || !self.record_path(Category::Audio, path) {
+            return Err(BudgetError::InvalidInput);
+        }
+        let _io = match self.io.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(BudgetError::Unavailable),
+        };
+        // A retiring reservation can drop without this I/O gate. Sample it
+        // before checking quota so a temporary Limit can still be retried.
+        let competing = self
+            .state
+            .lock()
+            .map_err(|_| BudgetError::Unavailable)?
+            .has_pending();
+        match self.reserve_locked(
+            Category::Audio,
+            path,
+            upper,
+            ReservationKind::RestoreSidecar,
+        ) {
+            Err(BudgetError::Limit) if competing => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
     fn reserve_locked(
         self: &Arc<Self>,
         category: Category,
         path: &Path,
         upper: u64,
-        protect_existing: bool,
-        require_existing: bool,
+        kind: ReservationKind,
     ) -> Result<Reservation> {
-        let (generation, limit, pending) = {
-            let s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-            if !s.enabled {
-                return Err(BudgetError::Disabled);
-            }
-            (
-                s.generation,
-                s.limit,
-                s.pending.values().cloned().collect::<Vec<_>>(),
-            )
-        };
-        if pending.iter().any(|p| p.path == path) {
-            return Err(BudgetError::Limit);
-        }
-        let reserved = pending
-            .iter()
-            .try_fold(upper, |n, p| n.checked_add(p.bytes))
-            .ok_or(BudgetError::Limit)?;
-        self.disk_room(reserved)?;
+        let plan = self
+            .state
+            .lock()
+            .map_err(|_| BudgetError::Unavailable)?
+            .plan(path.to_owned(), category, upper, kind)?;
+        self.disk_room(plan.reserved_bytes())?;
         let mut scan = self.scan()?;
-        if require_existing
-            && !scan
-                .records
-                .iter()
-                .any(|record| record.path == path && record.category == category)
-        {
-            return Err(BudgetError::Unavailable);
-        }
-        // Large in-flight audio must leave admission room for small metadata.
-        // This is a protected floor inside the ONE quota, never a second quota.
-        let floor = if category == Category::Audio
-            || pending.iter().any(|p| p.category == Category::Audio)
-        {
-            limit.map_or(0, |n| (n / 8).min(8 * MIB))
-        } else {
-            0
-        };
-        let small = scan
-            .records
-            .iter()
-            .filter(|r| r.category == Category::Metadata)
-            .map(|r| r.bytes)
-            .sum::<u64>()
-            .saturating_add(
-                pending
-                    .iter()
-                    .filter(|p| p.category == Category::Metadata)
-                    .map(|p| p.bytes)
-                    .sum::<u64>(),
-            )
-            .saturating_add(if category == Category::Metadata {
-                upper
-            } else {
-                0
-            });
-        let held_floor = floor.saturating_sub(small);
-        let mut protected = pending;
-        if protect_existing {
-            // The new ticket is installed only after eviction succeeds. Its
-            // target must nevertheless already be protected during this scan.
-            // Zero bytes avoids counting the staged sidecar reservation twice.
-            protected.push(Pending {
-                path: path.to_owned(),
-                bytes: 0,
-                category,
-            });
-        }
-        self.evict(
-            &mut scan,
-            limit,
-            reserved.saturating_add(held_floor),
-            &protected,
-            Some(category),
-        )?;
-        let mut s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-        if !s.enabled || s.generation != generation {
-            return Err(BudgetError::Cancelled);
-        }
-        s.serial = s.serial.checked_add(1).ok_or(BudgetError::Limit)?;
-        let id = s.serial;
-        s.pending.insert(
-            id,
-            Pending {
-                path: path.to_owned(),
-                bytes: upper,
-                category,
-            },
-        );
+        let prepared = plan.make_room(&mut scan, |record| self.remove_record(record))?;
+        let ticket = self
+            .state
+            .lock()
+            .map_err(|_| BudgetError::Unavailable)?
+            .admit(prepared)?;
         Ok(Reservation {
             budget: Arc::clone(self),
-            id,
-            generation,
-            upper,
+            ticket,
         })
     }
+
     /// Actual completed and recognized staging bytes; no invented Unlimited size.
     pub fn usage(&self) -> Result<crate::cache::CacheStats> {
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
         let scan = self.scan()?;
         Ok(crate::cache::CacheStats {
-            bytes: total(&scan)?,
+            bytes: scan.total()?,
             entries: scan.records.len(),
         })
     }
@@ -285,14 +190,20 @@ impl CacheBudget {
         let _io = self.io.lock().map_err(|_| BudgetError::Unavailable)?;
         let (limit, pending) = {
             let s = self.state.lock().map_err(|_| BudgetError::Unavailable)?;
-            (s.limit, s.pending.values().cloned().collect::<Vec<_>>())
+            s.trim_snapshot()
         };
         let mut scan = self.scan()?;
         // A reduced quota cancels old reservations via generation. Their
         // bounded staging bytes are removed by owners, never by a second store.
-        self.evict(&mut scan, limit, 0, &pending, None)?;
+        scan.evict(
+            limit,
+            0,
+            |key| pending.contains(key),
+            None,
+            |record| self.remove_record(record),
+        )?;
         Ok(crate::cache::CacheStats {
-            bytes: total(&scan)?,
+            bytes: scan.total()?,
             entries: scan.records.len(),
         })
     }
@@ -376,7 +287,7 @@ impl CacheBudget {
         }
         Ok(metadata(path)?.is_some_and(|m| private(&m)))
     }
-    fn scan(&self) -> Result<Scan> {
+    fn scan(&self) -> Result<Scan<PathBuf>> {
         let mut out = Scan {
             records: Vec::new(),
             staging: 0,
@@ -414,7 +325,7 @@ impl CacheBudget {
                             // typed stores own integrity repair, budget owns size.
                             let _ = f.read_exact(&mut header);
                             out.records.push(Record {
-                                path,
+                                key: path,
                                 bytes: m.len(),
                                 category: if header[8] == 7 {
                                     Category::Artwork
@@ -458,9 +369,9 @@ impl CacheBudget {
                     }
                     bytes = bytes.checked_add(m.len()).ok_or(BudgetError::Limit)?;
                     if name == "header" {
-                        bytes = bytes
-                            .checked_add(crate::audio_cache::audio_description_size(&child.path()))
-                            .ok_or(BudgetError::Limit)?;
+                        let description = crate::audio_cache::audio_description_size(&child.path())
+                            .map_err(|_| BudgetError::Unavailable)?;
+                        bytes = bytes.checked_add(description).ok_or(BudgetError::Limit)?;
                     }
                     count += 1;
                 }
@@ -474,7 +385,7 @@ impl CacheBudget {
                         modified: metadata(&path)?
                             .and_then(|m| m.modified().ok())
                             .unwrap_or(SystemTime::UNIX_EPOCH),
-                        path,
+                        key: path,
                         bytes,
                         category: Category::Audio,
                     });
@@ -483,96 +394,30 @@ impl CacheBudget {
         }
         Ok(out)
     }
-    fn evict(
-        &self,
-        scan: &mut Scan,
-        limit: Option<u64>,
-        reserved: u64,
-        pending: &[Pending],
-        incoming: Option<Category>,
-    ) -> Result<()> {
-        let Some(limit) = limit else {
-            return Ok(());
-        };
-        let reserved = reserved.saturating_add(scan.staging);
-        // Audio cannot evict the last small metadata floor. Small metadata can
-        // reclaim large audio first, so a streaming writer cannot starve it.
-        scan.records.sort_by_key(|r| {
-            (
-                if incoming == Some(Category::Metadata) {
-                    match r.category {
-                        Category::Audio => 0,
-                        Category::Artwork => 1,
-                        Category::Metadata => 2,
-                    }
-                } else {
-                    0
-                },
-                r.modified,
-            )
-        });
-        let mut completed = scan
-            .records
-            .iter()
-            .try_fold(0u64, |n, r| n.checked_add(r.bytes))
-            .ok_or(BudgetError::Limit)?;
-        let mut small = scan
-            .records
-            .iter()
-            .filter(|r| r.category == Category::Metadata)
-            .map(|r| r.bytes)
-            .sum::<u64>();
-        let protected = (limit / 8).min(8 * MIB);
-        let mut removed = Vec::new();
-        for (index, record) in scan.records.iter().enumerate() {
-            if completed.saturating_add(reserved) <= limit {
-                break;
-            }
-            if pending.iter().any(|p| p.path == record.path) {
-                continue;
-            }
-            if incoming == Some(Category::Audio)
-                && record.category == Category::Metadata
-                && small.saturating_sub(record.bytes) < protected
-            {
-                continue;
-            }
-            if !self.safe_record(&record.path)? {
-                return Err(BudgetError::Unavailable);
-            }
-            let result = if record.category == Category::Audio {
-                // Never recurse: unexpected children are preserved and fail closed.
-                (|| {
-                    for name in ["header", "media.bin", "http"] {
-                        match fs::remove_file(record.path.join(name)) {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    fs::remove_dir(&record.path)
-                })()
-            } else {
-                fs::remove_file(&record.path)
-            };
-            match result {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(BudgetError::Unavailable),
-            }
-            if record.category == Category::Metadata {
-                small = small.saturating_sub(record.bytes);
-            }
-            completed = completed.saturating_sub(record.bytes);
-            removed.push(index);
+    fn remove_record(&self, record: &Record<PathBuf>) -> Result<()> {
+        let path = &record.key;
+        if !self.safe_record(path)? {
+            return Err(BudgetError::Unavailable);
         }
-        for index in removed.into_iter().rev() {
-            scan.records.remove(index);
-        }
-        if completed.saturating_add(reserved) > limit {
-            Err(BudgetError::Limit)
+        let result = if record.category == Category::Audio {
+            // Never recurse: unexpected children are preserved and fail closed.
+            (|| {
+                for name in ["header", "media.bin", "http"] {
+                    match fs::remove_file(path.join(name)) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                fs::remove_dir(path)
+            })()
         } else {
-            Ok(())
+            fs::remove_file(path)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(BudgetError::Unavailable),
         }
     }
     fn disk_room(&self, reserved: u64) -> Result<()> {
@@ -582,7 +427,7 @@ impl CacheBudget {
             .lock()
             .map_err(|_| BudgetError::Unavailable)?
         {
-            return room(available, capacity, reserved);
+            return check_disk_headroom(available, capacity, reserved);
         }
         for root in [&self.metadata, &self.audio] {
             safe_tree(root)?;
@@ -591,7 +436,7 @@ impl CacheBudget {
                 path = path.parent().ok_or(BudgetError::Unavailable)?;
             }
             let stat = rustix::fs::statvfs(path).map_err(|_| BudgetError::Unavailable)?;
-            room(
+            check_disk_headroom(
                 stat.f_bavail.saturating_mul(stat.f_frsize),
                 stat.f_blocks.saturating_mul(stat.f_frsize),
                 reserved,
@@ -607,38 +452,37 @@ impl Reservation {
     /// Check publication without releasing target protection. Atomic audio
     /// replacement retains this ticket through final fences and rollback.
     pub(crate) fn validate(&self, actual: u64) -> Result<()> {
-        if actual > self.upper || actual == 0 {
-            return Err(BudgetError::InvalidInput);
-        }
         let _io = self
             .budget
             .io
             .lock()
             .map_err(|_| BudgetError::Unavailable)?;
-        let s = self
-            .budget
+        self.validate_locked(actual)
+    }
+
+    pub(crate) fn try_validate(&self, actual: u64) -> Result<bool> {
+        let _io = match self.budget.io.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(BudgetError::Unavailable),
+        };
+        self.validate_locked(actual).map(|()| true)
+    }
+
+    fn validate_locked(&self, actual: u64) -> Result<()> {
+        self.ticket.check_size(actual)?;
+        self.budget
             .state
             .lock()
-            .map_err(|_| BudgetError::Unavailable)?;
-        if !s.enabled || s.generation != self.generation || !s.pending.contains_key(&self.id) {
-            return Err(BudgetError::Cancelled);
-        }
-        Ok(())
+            .map_err(|_| BudgetError::Unavailable)?
+            .validate(&self.ticket)
     }
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Ok(mut s) = self.budget.state.lock() {
-            s.pending.remove(&self.id);
+            s.release(&self.ticket);
         }
-    }
-}
-fn room(available: u64, capacity: u64, reserved: u64) -> Result<()> {
-    let margin = (capacity / 100).clamp(64 * MIB, 512 * MIB);
-    if available < reserved.saturating_add(margin) {
-        Err(BudgetError::Limit)
-    } else {
-        Ok(())
     }
 }
 fn valid_root(path: &Path) -> bool {
@@ -698,12 +542,5 @@ fn children(path: &Path, visited: &mut usize) -> Result<Vec<fs::DirEntry>> {
     }
     Ok(result)
 }
-fn total(scan: &Scan) -> Result<u64> {
-    scan.records
-        .iter()
-        .try_fold(scan.staging, |n, r| n.checked_add(r.bytes))
-        .ok_or(BudgetError::Limit)
-}
-
 #[cfg(test)]
 mod tests;

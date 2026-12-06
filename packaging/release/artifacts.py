@@ -181,6 +181,23 @@ def native_libraries(binary: Path) -> dict:
             "distribution": "No shared libraries are bundled; the target distribution supplies their licenses and sources"}
 
 
+def native_building_doc(stage: Path, revision: str) -> bytes:
+    text = (stage / "docs/BUILDING.md").read_text(encoding="utf-8")
+    repository = f"https://github.com/tracerxbrhd/karin/blob/{revision}/"
+
+    def resolve_link(match: re.Match[str]) -> str:
+        target = match[1]
+        if target == "LICENSING.md":
+            target = f"share/licenses/{APP_ID}/LICENSING.md"
+        elif target.startswith("../"):
+            target = repository + target.removeprefix("../")
+        elif target.startswith("ARCHITECTURE.md"):
+            target = repository + "docs/" + target
+        return f"]({target})"
+
+    return re.sub(r"\]\(([^\s)]+)\)", resolve_link, text).encode("utf-8")
+
+
 def native_artifact(repository: Path, revision: str, binary: Path,
                     stage: Path, output: Path) -> Path:
     metadata = identity(repository, revision)
@@ -199,13 +216,16 @@ def native_artifact(repository: Path, revision: str, binary: Path,
             "packaging_host_architecture": platform.machine(),
             "native_libraries": native_libraries(binary),
             "corresponding_source": {"file": source.name, "sha256": sha256(source)}}
-    entries = {"karin": binary, "BUILD-INFO.json": json_bytes(info)}
+    entries = {
+        "karin": binary,
+        "BUILD-INFO.json": json_bytes(info),
+        "BUILDING.md": native_building_doc(stage, revision),
+    }
     for source_name, target in {
         f"packaging/{APP_ID}.desktop": f"share/applications/{APP_ID}.desktop",
         f"packaging/{APP_ID}.metainfo.xml": f"share/metainfo/{APP_ID}.metainfo.xml",
         "LICENSE": f"share/licenses/{APP_ID}/LICENSE",
         "docs/LICENSING.md": f"share/licenses/{APP_ID}/LICENSING.md",
-        "docs/BUILDING.md": "BUILDING.md",
     }.items():
         entries[target] = stage / source_name
     for size in APP_ICON_SIZES:

@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::audio_cache::{AudioCache, Lease, Presence, ResourceKey};
+use crate::i18n::{Text, tr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},
@@ -14,8 +15,11 @@ use std::{
 
 const REFRESH: Duration = Duration::from_millis(500);
 const MAX_KEYS: usize = 2000;
-const SAVED: &str = "Аудио сохранено в кеше. При воспроизведении проверяется доступ.";
-const SAVING: &str = "Сохраняем аудио в кеш…";
+const SAVED: Text = Text::new(
+    "Аудио сохранено в кеше. При воспроизведении проверяется доступ.",
+    "Audio is cached. Karin checks access on playback.",
+);
+const SAVING: Text = Text::new("Сохраняем аудио в кеш…", "Saving audio to cache…");
 
 struct Binding {
     track: String,
@@ -49,14 +53,14 @@ pub(super) fn indicator(name: &str) -> gtk::Box {
     saving.set_widget_name("music-audio-cache-saving");
     saving.set_size_request(16, 16);
     saving.set_visible(false);
-    saving.update_property(&[gtk::accessible::Property::Label(SAVING)]);
+    saving.update_property(&[gtk::accessible::Property::Label(SAVING.get())]);
     let saved = gtk::Image::from_icon_name("karin-download-symbolic");
     saved.set_widget_name("music-audio-cache-stored");
     saved.set_pixel_size(16);
     saved.add_css_class("dim-label");
     saved.set_visible(false);
-    saved.update_property(&[gtk::accessible::Property::Label(SAVED)]);
-    saved.set_tooltip_text(Some(SAVED));
+    saved.update_property(&[gtk::accessible::Property::Label(SAVED.get())]);
+    saved.set_tooltip_text(Some(SAVED.get()));
     slot.append(&saving);
     slot.append(&saved);
     slot
@@ -84,11 +88,11 @@ pub(super) fn present(slot: &gtk::Box, state: Presence) {
     saved.set_visible(stored);
     // Reset the saved image's own accessible name as well as its parent. In
     // particular, a previous local-play cue must not survive Clear and resave.
-    saved.set_tooltip_text(Some(SAVED));
-    saved.update_property(&[gtk::accessible::Property::Label(SAVED)]);
+    saved.set_tooltip_text(Some(SAVED.get()));
+    saved.update_property(&[gtk::accessible::Property::Label(SAVED.get())]);
     slot.set_tooltip_text(match state {
-        Presence::Stored => Some(SAVED),
-        Presence::Downloading => Some(SAVING),
+        Presence::Stored => Some(SAVED.get()),
+        Presence::Downloading => Some(SAVING.get()),
         Presence::Missing => None,
     });
     slot.set_visible(downloading || stored);
@@ -428,12 +432,12 @@ impl Controller {
                 )
         });
         let tooltip = if local {
-            concat!(
-                "Аудио сохранено в кеше. При воспроизведении проверяется доступ.",
-                "\nВоспроизводится из локального кеша"
+            tr!(
+                "Аудио сохранено в кеше. При воспроизведении проверяется доступ.\nВоспроизводится из локального кеша",
+                "Audio is cached. Karin checks access on playback.\nPlaying from the local cache",
             )
         } else {
-            SAVED
+            SAVED.get()
         };
         if self.widgets.current_cache.tooltip_text().as_deref() != Some(tooltip) {
             self.widgets.current_cache.set_tooltip_text(Some(tooltip));

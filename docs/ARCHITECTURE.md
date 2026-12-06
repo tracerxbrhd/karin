@@ -9,11 +9,14 @@ WebKitGTK6 serves the browser-session sign-in.
 
 ```mermaid
 flowchart TD
-    UI[GTK coordinator] --> Service[MusicService]
-    UI --> Queue[MusicQueue]
-    UI --> Source[StreamResolver and cache]
+    UI[GTK coordinator] --> KORE[KORE Rust crate]
+    KORE --> Service[MusicService]
+    KORE --> Queue[MusicQueue]
+    UI --> Source[StreamResolver and cache adapters]
+    Source --> KORE
     Source --> Playback[PlaybackController]
     Playback --> GStreamer[GStreamer worker]
+    Playback --> KORE
     MPRIS[MPRIS] <--> UI
     UI --> Discord[Discord IPC]
 ```
@@ -22,11 +25,10 @@ flowchart TD
 
 | Area | Modules | Responsibility |
 | --- | --- | --- |
-| Catalog | `music`, `api` | Account-bound transport, search and confirmed writes |
 | Sign-in | `ui::music::login`, `ui::auth`, `auth`, `oauth`, `independent_auth` | Dialog lifecycle, credential admission and provider-specific flows |
-| Private state | `session`, `credentials`, `session_lifecycle`, `settings` | Protected storage, preferences and forgetting |
-| Playback | `queue`, `playback_session`, `stream`, `playback` | Queue occurrences, source admission and one player |
-| Cache | `cache_budget`, `catalog_cache`, `artwork`, `audio_cache` | Shared budget and storage policy |
+| Private state | `credentials`, `session_lifecycle`, `settings` | Protected storage, preferences and forgetting |
+| Playback effects | `ui::music::player`, `ui::music::playback_restore`, `playback_session`, `stream`, `playback` | Apply decisions, persist continuation, admit sources and run one player |
+| Cache adapters | `cache_budget`, `catalog_cache`, `artwork`, `audio_cache` | Disk inventory, account-scoped stores and file operations |
 | Desktop | `ui`, `mpris`, `discord_presence`, `updates` | Presentation, tray, media controls, presence and release checks |
 
 Widgets send typed intents. HTTP, parsing and file I/O run on bounded workers
@@ -40,6 +42,26 @@ The audio worker owns GStreamer. Shutdown bypasses the command queue and
 transitions to Null without blocking GTK on a join. Application holds let
 admitted durable operations settle before conflicting I/O begins. Native
 plugin calls can delay cooperative shutdown.
+
+## KORE workspace crate
+
+The Linux client depends on [`kore`](../crates/kore/Cargo.toml). The shared crate
+can build and run its tests without GTK, Libadwaita, WebKitGTK or GStreamer.
+Native and Flatpak use the same Rust implementations through their ordinary
+application paths. The GTK coordinator owns one Music service and one queue.
+The GStreamer worker owns the playback pipeline and supplies confirmed state to
+MPRIS through the desktop coordinator.
+
+| Area | Shared implementation | Linux entry point and behavior checked by fixtures |
+| --- | --- | --- |
+| Auth and session | [`session`](../crates/kore/src/session.rs), [`music`](../crates/kore/src/music.rs) | [Request completion](../src/ui/music.rs) and [offline admission and reconnect](../src/ui/music/persistence/offline.rs) use account, token lifetime and generation checks. Tests cover local expiry, confirmed refusal and stale replies. The browser and secure credential backends remain in the desktop client. |
+| Music API | [`music`](../crates/kore/src/music.rs), [`cover`](../crates/kore/src/cover.rs) | [Linux service construction](../src/music.rs) supplies the localized fallback. Loopback service tests cover validation, request handling, response normalization and errors. The Linux stream resolver retains media origin and protection checks. |
+| Playback control | [`playback_intent`](../crates/kore/src/playback_intent.rs) | The [GTK player](../src/ui/music/player.rs), [continuation store](../src/playback_session.rs) and [GStreamer worker](../src/playback.rs) apply shared Play, Retry, Resume, Seek and Restore decisions. Tests cover occurrence, quality, position and native seek acknowledgements. |
+| Queue and Wave | [`queue`](../crates/kore/src/queue.rs), [`music::wave`](../crates/kore/src/music/wave.rs) | The [player](../src/ui/music/player.rs) selects occurrences and the [radio coordinator](../src/ui/music/radio.rs) feeds events from the same player into Wave. Tests cover duplicates, order, repeat, shuffle, and a single start POST after an ambiguous reply. |
+| Cache management | [`cache_policy`](../crates/kore/src/cache_policy/mod.rs) | [Budget enforcement](../src/cache_budget.rs), [offline reads](../src/audio_cache/offline.rs) and [refusal recovery](../src/audio_cache/suspension.rs) apply the shared quota, eligibility and fencing rules. The filesystem adapters retain durable writes and exact record identity. |
+| Library and search | [`music` and its operation modules](../crates/kore/src/music.rs), [`music::library_index`](../crates/kore/src/music/library_index.rs) | [Search](../src/ui/music/search_view.rs) and [collection loading](../src/ui/music/continuous_loading.rs) use the shared service, normalized models and pagination. Tests cover ordered hydration, bounded page progress and stale requests. |
+| Audio DSP | [`audio_dsp`](../crates/kore/src/audio_dsp.rs) | The [GStreamer tap](../src/playback/visualization.rs) submits decoded PCM and playback-clock timing. Tests cover frequency levels, Wave sector placement and retirement of stale measurements. |
+| Adaptive visuals | [`visuals`](../crates/kore/src/visuals.rs) | The [artwork loader](../src/artwork.rs) uses the shared palette and the [Now Playing backdrop](../src/ui/music/now_playing/background.rs) uses shared interpolation and rasterization. Tests cover palette extraction, dither and visual transitions. GTK retains frame clocks and GSK rendering. |
 
 ## Sign-in and private state
 
@@ -66,7 +88,11 @@ same bytes before completing a protected save. The D-Bus fixture covers legacy
 text tokens and the binary account envelope ([PR #63](https://github.com/tracerxbrhd/karin/pull/63)).
 Unavailable storage permits memory-only login. Online restore requires fresh
 Music validation. The offline admission rules below use a previously verified
-account. Logout fences late work, drops the credential and purges retired
+account. Local token expiry and transport failure preserve eligible saved data.
+A provider denial of the current bound session takes precedence even if its
+local token expires while a request is running. The service and GTK check the
+session binding before applying the outcome. Explicit logout and confirmed
+session refusal take the existing durable cleanup path. Logout fences late work, drops the credential and purges retired
 personal data. An uncertain cleanup keeps a visible Retry and prevents restore. Ordinary playback continuation stores bounded,
 account-bound selectors, order and position. A normal exit also records whether
 the current track was playing. After fresh account and track validation, Karin
@@ -127,12 +153,37 @@ StreamResolver admits supported, unprotected full MP3 offers over HTTPS under
 exact origin and path checks. Descriptor/XML work is bounded. Music credentials
 stay off CDN requests and signed media URLs stay in memory. PlaybackController
 owns one GStreamer pipeline. An explicit Resume can renew an expired source
-once for the same occurrence and then restore the confirmed position.
+once for the same occurrence and then restore the confirmed position. MPRIS
+publishes the selected occurrence's path. An offline transition can invalidate
+pending work while retaining the path of the same selected occurrence. Native
+playback state and seek acknowledgements come from the source bound to that
+occurrence and its serial.
+
+### KORE playback boundary
+
+[Playback decisions](../crates/kore/src/playback_intent.rs) take exact queue
+occurrences, normalized tracks and source facts. A playback plan carries the
+selected occurrence, track ID, quality, position and autoplay intent. An
+unavailable or missing selection cannot produce a plan.
+
+| Path | Decision |
+| --- | --- |
+| Play | A queue row selects its exact position, including duplicates. A play action with a bare track reuses the first matching queue entry or appends it. A new play reads the current quality preference. |
+| Retry | Reuses the captured quality for the same occurrence. Transport Play on a failed source uses its last confirmed position when available, then the continuation bound to that occurrence. Seek planning checks the admitted source's duration and seekability. |
+| Restore | Projects the version 1 queue snapshot through admitted tracks. Only the original occurrence retains its saved position and can resume automatically. The position is bounded by the track duration when known. A replacement starts at zero and waits for Play. Older snapshots with no autoplay field restore paused. |
+
+GTK supplies facts, checks account and request generations and applies the
+decision to its one queue and one playback controller. The catalog provider
+and stream resolver validate metadata and admit sources. The continuation
+worker reads and writes the account-scoped version 1 format used by Karin
+1.0.0. GStreamer owns pipeline state and seek completion, which MPRIS
+publishes for the selected occurrence.
 
 The audio quality preference in [issue #50](https://github.com/tracerxbrhd/karin/issues/50)
-is captured for each new playback occurrence and kept for retries and source
-renewal of that occurrence. Playback settings list all three modes and their
-bitrate descriptions directly, with one active choice. High chooses the
+is captured on a new play request and kept on retry and source renewal for
+that exact occurrence. Repeat One starts a new cycle of the occurrence and
+reads the current setting. Playback settings list the three modes and their
+bitrate descriptions. High chooses the
 greatest available MP3 bitrate.
 Standard and Economy prefer the greatest known bitrate up to 192 and 128 kbit/s
 respectively, then the smallest higher known bitrate if needed. Unknown bitrate
@@ -170,8 +221,8 @@ bounded catalog snapshot rather than the visible page (PR #63). It uses the
 selected quality, shared quota and the same MP3 storage admission. The job
 confirms membership of a foreign liked playlist again before requesting
 audio. Completion reports the distinct records still in the cache and which
-of those qualify for offline playback. Storage errors leave admitted online
-playback usable.
+of those qualify for offline playback. A cache write failure can leave an
+already admitted playback pipeline usable.
 
 A track has three separate cache states. **Presence** describes complete,
 integrity-checked local bytes. **Online reuse** compares the current Music
@@ -187,11 +238,38 @@ its authenticated application binding and a reliable recorded age. Fresh
 responses use the private HTTP freshness calculation. While disconnected,
 otherwise eligible stale responses can play up to 30 days of corrected age.
 That limit is Karin's local policy. Responses requiring validation through
-`no-cache` or stale `must-revalidate` stay unavailable offline. `no-store`
-retires local data. An explicit provider refusal fences local playback,
-including across process restarts. A connection failure preserves an eligible
-record and triggers offline resolution when network loss is confirmed.
-Independently licensed exact bytes can use their own offline grant.
+`no-cache` or stale `must-revalidate` stay unavailable offline. A `no-store`
+response blocks reuse and triggers retirement of cached data. Before a
+private HTTP request can deny access, the cache worker fences existing local
+opens for the exact account and resource. Foreground resolution, Downloads
+and the native remote pipeline hold this fence through their requests.
+A validated account can start network playback during a pending protected
+sign-in save or retry. The current account retains the network refusal
+fence. The credential barrier continues to block cache reads and fills
+and to withhold cold restore until the protected save is confirmed. If the
+save changes the shared budget generation before GStreamer takes the source,
+the refusal guard can use the current budget generation. The original owner,
+account, audio-cache generation and lifetime still govern that handoff.
+A newly verified publication can be used in the current process while a
+remote pipeline is active. The response latch stops
+new opens at confirmed denial or a native response prohibiting reuse.
+A durable header attribute, or withdrawal
+of the canonical policy sidecar on a filesystem without attributes, preserves
+the boundary across crashes and rollback to 1.0.0. Publication under an
+active suspension carries the same protection. A request waits for the
+durable step before network I/O. If the step fails, the request can be retried
+after storage recovers. A completed check without a refusal can remove
+its own temporary marker or restore its withdrawn sidecar within quota.
+A cache setting change invalidates old read and write leases. A worker can
+still settle a clean fence for the same account lifetime and record, including
+during normal shutdown. If caching is disabled, that settlement can return
+only the existing record's withdrawn policy bytes under the current quota and
+disk reserve. Clear, logout and account changes retire settlement ownership.
+A confirmed response that prohibits storage keeps the fence even when a
+setting change has already invalidated the request's write lease.
+A confirmed refusal or interrupted process needs fresh revalidation or a
+verified replacement. Independently licensed
+exact bytes can use their own offline grant.
 
 The private HTTP path uses the response policy and authenticated representation
 saved by the existing cache format. A prior Yandex CDN response with a strong
@@ -217,10 +295,20 @@ cached artwork and the eligible occurrences of the saved queue. Offline cache
 reads retry brief disk contention on their worker. A still-busy store leaves
 the saved queue eligible for retry. The original position is restored for the
 same occurrence. If that entry is unavailable, the next available local
-selection stays paused. A lapsed online token can
+selection stays paused. The temporary playable list can omit saved items.
+Periodic writes and normal close keep the full saved order until an explicit
+queue edit. When the original occurrence survives, its position and paused
+state can still be saved. A lapsed online token can
 still carry the previously verified local identity. Reconnect revalidates
 the account before enabling online actions and preserves current local
-playback. An explicit account denial or logout retires the saved session.
+playback. Confirmed access loss retires the saved session only for the
+matching account and service generation. The offline transition stops new
+catalog requests and retains that generation until revalidation. A provider
+denial already received by an in-flight job still applies if local expiry or
+the offline transition reached GTK first. An inconclusive reconnect keeps
+the receipt binding while ordinary network operations remain suspended.
+Transport loss and local expiry
+preserve the verified local account. Logout explicitly retires the session.
 Primary navigation stays available offline. Routes that need live catalog
 access use an offline status page while My Collection exposes the saved
 library. A six-second timer checks connectivity during offline sessions,
@@ -231,6 +319,14 @@ See [PR #63](https://github.com/tracerxbrhd/karin/pull/63).
 [HTTP caching](https://www.rfc-editor.org/rfc/rfc9111.html) · [Licensing](LICENSING.md)
 
 ## Presentation and desktop
+
+Karin selects Russian or English from GLib's desktop language list at
+startup, with Russian as the fallback. Translated actions and accessible
+names keep their widget and action identities. Rust checks the arguments
+of both variants of each formatted presentation message. The two exact
+placeholder names from saved account records follow the current UI language.
+Provider titles, lyrics and release note content keep their supplied language.
+
 
 One pinned Info, Lyrics and Queue panel preserves intent across navigation and
 resize. Lyrics follows the actual position of the current occurrence. Yandex
@@ -475,3 +571,21 @@ verification of the in-app transition after 0.8.3 is tracked in
 Record changes to these contracts under the relevant heading with the reason
 and a link to the deciding PR. The [original decision records](https://github.com/tracerxbrhd/karin/tree/36ac6820d619fb9aa6c7e235a445ef66f55c610e/docs/adr)
 remain available in the 0.8.3 source tree.
+
+### Foundation Update
+
+| Contract | Decision and verification |
+| --- | --- |
+| Token lifetime and durable account data | The earlier flow could treat a local clock expiry like confirmed refusal of the current session. Keep separate outcomes at the service boundary and check the account and generation before the GTK owner schedules cleanup. Revisit after a provider-supported refresh or revocation mechanism is available. The loopback catalog and native persistence fixtures exercise expiry, refusal and retired replies. Local decision `e049f63`. |
+| Playback intent and desktop state | Ordinary Play, Retry and Restore now share data-only selection and continuation rules. This preserves one queue and engine, exact occurrence identity through source changes and the version 1 snapshot format. Headless playback-intent tests and native Retry and MPRIS fixtures exercise the rule and effect boundaries. Local decisions `ef52dc3`, `c09800b`, `11050d0`, `31fa3eb`. |
+| Playback during protected sign-in save | The protected save barrier previously blocked manual network Play. Preserve the refusal fence for the current validated account and keep cache admission and cold restore behind the credential barrier. The native process-restart fixture holds the save while starting and seeking a stream. The resolver-to-engine regression covers completion before preparation and source retirement on logout. Local decisions `0562093` and `dfa7505`. |
+| Saved account label | Karin 1.0.0 saved its placeholder as display text. Rendering either known placeholder in the current locale keeps the saved-profile format intact. The compatibility test checks that reading and presenting a record leaves its bytes intact. Local decision `9a33500`. |
+| Offline continuation | A filtered offline restore used to replace the durable queue on quit. The GTK continuation owner holds the version 1 snapshot and uses a playable view. An explicit queue edit can supersede it. A surviving selected occurrence still updates its position and paused state. The persistence fixture covers a missing current occurrence, quit and online restore. Local decision `8a407d4`. |
+
+### KORE workspace decision
+
+The local KORE extraction makes the shared implementation buildable by future
+clients independently of the Linux application. The eight paths above retain
+their existing desktop owners for platform effects and keep continuation and
+credential formats compatible with 1.0.0. The workspace dependency runs from
+`karin` to `kore`.

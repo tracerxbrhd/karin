@@ -2,6 +2,7 @@
 //! One native footer around the existing controller; no playback ownership.
 
 use super::*;
+use crate::i18n::tr;
 
 mod responsive_layout;
 pub(super) use responsive_layout::{allow_child_to_shrink, toolbar_frame};
@@ -84,7 +85,7 @@ impl PlayerBarParts {
         let current_art_button = gtk::Button::builder()
             .has_frame(false)
             .child(&current_track)
-            .tooltip_text("Открыть «Сейчас играет»")
+            .tooltip_text(tr!("Открыть «Сейчас играет»", "Open Now Playing"))
             .sensitive(false)
             .build();
         current_art_button.add_css_class("flat");
@@ -94,16 +95,24 @@ impl PlayerBarParts {
         current_art_button.set_halign(gtk::Align::Fill);
         current_art_button.set_hexpand(true);
         current_art_button.set_widget_name("music-now-playing-open");
-        current_art_button
-            .update_property(&[gtk::accessible::Property::Label("Открыть «Сейчас играет»")]);
+        current_art_button.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Открыть «Сейчас играет»",
+            "Open Now Playing"
+        ))]);
         metadata.append(&current_art_button);
         let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
         labels.set_valign(gtk::Align::Center);
         labels.set_hexpand(false);
         labels.set_widget_name("music-current-labels");
-        let current = metadata_label("Трек не выбран", "music-current-title");
+        let current = metadata_label(
+            tr!("Трек не выбран", "No track selected"),
+            "music-current-title",
+        );
         current.add_css_class("music-player-title");
-        let current_artist = metadata_label("Выберите трек", "music-current-artist");
+        let current_artist = metadata_label(
+            tr!("Выберите трек", "Choose a track"),
+            "music-current-artist",
+        );
         current.set_max_width_chars(26);
         current_artist.set_max_width_chars(26);
         current_artist.add_css_class("music-player-artist");
@@ -147,18 +156,28 @@ impl PlayerBarParts {
         let shuffle = gtk::ToggleButton::new();
         shuffle.set_icon_name("karin-arrows-shuffle-symbolic");
         shuffle.set_widget_name("music-shuffle");
-        shuffle.set_tooltip_text(Some("Перемешать очередь"));
-        shuffle.update_property(&[gtk::accessible::Property::Label("Перемешать очередь")]);
+        shuffle.set_tooltip_text(Some(tr!("Перемешать очередь", "Shuffle Queue")));
+        shuffle.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Перемешать очередь",
+            "Shuffle Queue"
+        ))]);
         shuffle.add_css_class("flat");
         shuffle.set_size_request(44, 44);
-        let previous = icon_button("karin-player-skip-back-symbolic", "Предыдущий трек");
+        let previous = icon_button(
+            "karin-player-skip-back-symbolic",
+            tr!("Предыдущий трек", "Previous Track"),
+        );
         previous.set_widget_name("music-previous");
         let play = gtk::Button::new();
         play.set_valign(gtk::Align::Center);
-        play.set_tooltip_text(Some("Воспроизвести выбранный трек"));
-        play.update_property(&[gtk::accessible::Property::Label(
+        play.set_tooltip_text(Some(tr!(
             "Воспроизвести выбранный трек",
-        )]);
+            "Play Selected Track"
+        )));
+        play.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Воспроизвести выбранный трек",
+            "Play Selected Track"
+        ))]);
         let play_surface = gtk::Overlay::new();
         let play_icon = gtk::Image::from_icon_name("karin-player-play-symbolic");
         play_icon.set_pixel_size(16);
@@ -178,7 +197,10 @@ impl PlayerBarParts {
         play.add_css_class("circular");
         play.add_css_class("suggested-action");
         play.set_size_request(48, 48);
-        let next = icon_button("karin-player-skip-forward-symbolic", "Следующий трек");
+        let next = icon_button(
+            "karin-player-skip-forward-symbolic",
+            tr!("Следующий трек", "Next Track"),
+        );
         next.set_widget_name("music-next");
         let repeat = repeat_button();
         repeat.set_valign(gtk::Align::Center);
@@ -206,8 +228,11 @@ impl PlayerBarParts {
         progress.set_hexpand(true);
         progress.set_sensitive(false);
         progress.set_widget_name("music-progress");
-        progress.set_tooltip_text(Some("Позиция воспроизведения"));
-        progress.update_property(&[gtk::accessible::Property::Label("Позиция воспроизведения")]);
+        progress.set_tooltip_text(Some(tr!("Позиция воспроизведения", "Playback Position")));
+        progress.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Позиция воспроизведения",
+            "Playback Position"
+        ))]);
         let position = text("— / —", "caption");
         position.set_wrap(false);
         position.set_hexpand(false);
@@ -229,7 +254,10 @@ impl PlayerBarParts {
         utilities.set_hexpand(true);
         let current_info = icon_button(
             "karin-info-circle-symbolic",
-            "Показать сведения о текущем треке",
+            tr!(
+                "Показать сведения о текущем треке",
+                "Show Current Track Info"
+            ),
         );
         current_info.set_widget_name("music-current-info");
         current_info.add_css_class("flat");
@@ -239,13 +267,19 @@ impl PlayerBarParts {
         let lyrics = gtk::ToggleButton::new();
         lyrics.set_icon_name("karin-file-text-symbolic");
         lyrics.set_widget_name("music-lyrics-toggle");
-        lyrics.set_tooltip_text(Some("Текст песни"));
-        lyrics.update_property(&[gtk::accessible::Property::Label("Текст песни")]);
+        lyrics.set_tooltip_text(Some(tr!("Текст песни", "Lyrics")));
+        lyrics.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Текст песни",
+            "Lyrics"
+        ))]);
         lyrics.add_css_class("flat");
         lyrics.set_size_request(44, 44);
         lyrics.set_sensitive(false);
         utilities.append(&lyrics);
-        let queue = icon_button("karin-playlist-symbolic", "Показать очередь");
+        let queue = icon_button(
+            "karin-playlist-symbolic",
+            tr!("Показать очередь", "Show Queue"),
+        );
         queue.set_widget_name("music-queue-toggle");
         queue.set_action_name(Some("win.music-queue"));
         queue.add_css_class("flat");
@@ -278,7 +312,10 @@ impl PlayerBarParts {
 
         // Stop remains an internal/system command. Keeping its existing object
         // preserves controller/test hooks without placing it in the music UI.
-        let stop = icon_button("karin-player-stop-symbolic", "Остановить воспроизведение");
+        let stop = icon_button(
+            "karin-player-stop-symbolic",
+            tr!("Остановить воспроизведение", "Stop Playback"),
+        );
         stop.set_widget_name("music-stop");
         stop.set_visible(false);
         stop.set_sensitive(false);
@@ -453,8 +490,11 @@ pub(in crate::ui) fn repeat_button() -> gtk::Button {
     surface.set_measure_overlay(&one, false);
     button.set_child(Some(&surface));
     button.add_css_class("music-repeat-control");
-    button.set_tooltip_text(Some("Повтор выключен"));
-    button.update_property(&[gtk::accessible::Property::Label("Повтор выключен")]);
+    button.set_tooltip_text(Some(tr!("Повтор выключен", "Repeat Off")));
+    button.update_property(&[gtk::accessible::Property::Label(tr!(
+        "Повтор выключен",
+        "Repeat Off"
+    ))]);
     button
 }
 
@@ -477,14 +517,14 @@ pub(in crate::ui) fn set_order_presentation(
         repeat.add_css_class("active");
     }
     let shuffle_label = if shuffle_active {
-        "Перемешивание включено"
+        tr!("Перемешивание включено", "Shuffle On")
     } else {
-        "Перемешивание выключено"
+        tr!("Перемешивание выключено", "Shuffle Off")
     };
     let repeat_label = match repeat_mode {
-        RepeatMode::Off => "Повтор выключен",
-        RepeatMode::Queue => "Повтор очереди",
-        RepeatMode::One => "Повтор одного трека",
+        RepeatMode::Off => tr!("Повтор выключен", "Repeat Off"),
+        RepeatMode::Queue => tr!("Повтор очереди", "Repeat Queue"),
+        RepeatMode::One => tr!("Повтор одного трека", "Repeat One"),
     };
     for (control, label) in [
         (shuffle.upcast_ref::<gtk::Widget>(), shuffle_label),

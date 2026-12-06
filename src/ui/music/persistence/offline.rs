@@ -2,7 +2,9 @@
 //! Offline access is local and never installs a freshly validated Music session.
 
 use super::*;
+use crate::i18n::tr;
 use crate::{credentials::SavedAccount, session_lifecycle::PersistenceState};
+use kore::session::{OfflineAccess, OfflineAdmission, Reconnect};
 
 const RECONNECT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6);
 
@@ -64,9 +66,11 @@ impl Controller {
     }
 
     pub(in crate::ui::music) fn online_credential_expired(&self) -> bool {
-        self.model.borrow().token.as_ref().is_some_and(|token| {
-            !token.is_invalidated() && token.is_expired() && token.saved_account().is_some()
-        })
+        self.model
+            .borrow()
+            .token
+            .as_ref()
+            .is_some_and(AccessToken::retains_expired_account)
     }
 
     pub(in crate::ui::music) fn retain_expired_local_account(self: &Rc<Self>) -> bool {
@@ -141,36 +145,37 @@ impl Controller {
             model
                 .token
                 .as_ref()
-                .filter(|token| !token.is_invalidated())
-                .and_then(AccessToken::saved_account)
+                .and_then(AccessToken::offline_account)
                 .cloned()
         };
         let Some(account) = account else { return false };
         {
             let mut p = self.persistence.borrow_mut();
-            if !p.enabled
-                || !p.ready
-                || p.closed
-                || p.critical
-                || p.values.forget_pending
-                || !p.values.remember_login
-            {
-                return false;
-            }
             let Some(manager) = &p.manager else {
                 return false;
             };
-            if restoring {
-                if !p
-                    .restore_ticket
-                    .as_ref()
-                    .is_some_and(|ticket| manager.is_current(ticket))
-                {
-                    return false;
+            let admission = if restoring {
+                OfflineAdmission::Restore {
+                    current_ticket: p
+                        .restore_ticket
+                        .as_ref()
+                        .is_some_and(|ticket| manager.is_current(ticket)),
                 }
-                // A local account is not proof of fresh provider validation.
-            } else if manager.state() != PersistenceState::Remembered
-                || p.scope.as_ref() != Some(&account.scope)
+            } else {
+                OfflineAdmission::Suspend {
+                    remembered: manager.state() == PersistenceState::Remembered,
+                    scope: p.scope.as_ref(),
+                }
+            };
+            if !(OfflineAccess {
+                enabled: p.enabled,
+                ready: p.ready,
+                closed: p.closed,
+                critical: p.critical,
+                forget_pending: p.values.forget_pending,
+                remember_login: p.values.remember_login,
+            })
+            .permits(&account, admission)
             {
                 return false;
             }
@@ -178,9 +183,15 @@ impl Controller {
             p.phase = Phase::Idle;
             p.retry = Retry::Restore;
             p.status = if expired {
-                "Срок входа в Яндекс Музыку истёк. Сохранённая коллекция доступна."
+                tr!(
+                    "Срок входа в Яндекс Музыку истёк. Сохранённая коллекция доступна.",
+                    "Your Yandex Music sign-in expired. Your saved collection is available."
+                )
             } else {
-                "Нет подключения. Доступна сохранённая коллекция на этом устройстве."
+                tr!(
+                    "Нет подключения. Доступна сохранённая коллекция на этом устройстве.",
+                    "You are offline. Your saved collection is available on this device."
+                )
             }
             .into();
             if let Some(cache) = &p.cache
@@ -194,11 +205,19 @@ impl Controller {
         }
         {
             let mut model = self.model.borrow_mut();
+            model.suspended_generation = (!restoring).then_some(model.generation);
             model.generation = model.generation.wrapping_add(1);
             model.account_valid = true;
             model.offline = true;
             model.auth_busy = false;
             model.busy = false;
+        }
+        if let Some(service) = &self.service {
+            if restoring {
+                service.clear_session();
+            } else {
+                service.suspend_session();
+            }
         }
         self.requests.borrow_mut().invalidate_all();
         self.mutation_busy.set(false);
@@ -219,15 +238,18 @@ impl Controller {
         self.cancel_music_cache(crate::audio_cache::diagnostic::Cause::AccountChanged);
         self.cancel_delivery();
         self.retire_playlist_management();
-        self.retire_playback_restore();
-        if let Some(service) = &self.service {
-            service.clear_session();
+        if restoring {
+            self.retire_playback_restore();
+        } else {
+            self.suspend_playback_restore_offline();
         }
         let settings = self.persistence.borrow().settings.clone();
         self.bind_home_account(account.scope.clone(), settings);
         self.bind_playback_account(account.scope.clone());
         self.apply_persistence_policy();
-        self.widgets.account.set_text(&account.display_name);
+        self.widgets
+            .account
+            .set_text(account.display_name(crate::credentials::saved_account_fallback_name()));
         self.reset_status();
         self.dismiss_login();
         self.offline_mode_changed();
@@ -236,7 +258,7 @@ impl Controller {
         if restoring {
             self.start_playback_restore(account.scope);
         } else if let Some((autoplay, position)) = interrupted {
-            self.request_music(autoplay, position);
+            self.retry_current_music(autoplay, position);
         }
         true
     }
@@ -249,9 +271,11 @@ impl Controller {
             return;
         }
         if self.online_credential_expired() {
-            self.persistence.borrow_mut().status =
-                "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова."
-                    .into();
+            self.persistence.borrow_mut().status = tr!(
+                "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.",
+                "Your saved collection is available. Sign in to Yandex Music again to reconnect."
+            )
+            .into();
             self.render_controls();
             self.render_persistence();
             return;
@@ -264,27 +288,23 @@ impl Controller {
                 Ok(SavedAccount::new(scope, &account.display_name))
             },
             |this, result| {
-                if this.online_credential_expired() && result == Err(MusicError::Unauthenticated) {
-                    // A wall-clock expiry during the attempt is not a service refusal.
-                    this.persistence.borrow_mut().status =
-                        "Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.".into();
-                    this.render_controls();
-                    this.render_persistence();
-                    return;
-                }
-                let account = match result {
-                    Ok(account) if this.persistence.borrow().scope.as_ref() == Some(&account.scope) => account,
-                    Ok(_) | Err(
-                        MusicError::AccessDenied | MusicError::Unauthenticated
-                        | MusicError::Forbidden | MusicError::MissingScopes | MusicError::Restricted
-                        | MusicError::Http(401 | 403 | 451)
-                    ) => {
+                let decision = Reconnect::decide(result, this.persistence.borrow().scope.as_ref());
+                let account = match decision {
+                    Reconnect::Verified(account) => account,
+                    Reconnect::Retire => {
                         this.logout();
                         return;
                     }
-                    Err(_) => {
+                    Reconnect::Expired => {
                         this.persistence.borrow_mut().status =
-                            "Не удалось восстановить подключение. Сохранённая коллекция остаётся доступной.".into();
+                            tr!("Сохранённая коллекция доступна. Для подключения войдите в Яндекс Музыку снова.", "Your saved collection is available. Sign in to Yandex Music again to reconnect.").into();
+                        this.render_controls();
+                        this.render_persistence();
+                        return;
+                    }
+                    Reconnect::Inconclusive => {
+                        this.persistence.borrow_mut().status =
+                            tr!("Не удалось восстановить подключение. Сохранённая коллекция остаётся доступной.", "Could not reconnect. Your saved collection is still available.").into();
                         this.render_persistence();
                         return;
                     }
@@ -301,6 +321,7 @@ impl Controller {
                 {
                     let mut model = this.model.borrow_mut();
                     model.offline = false;
+                    model.suspended_generation = None;
                     if let Some(token) = model.token.as_mut() {
                         token.set_saved_account(account.clone());
                     }
@@ -312,11 +333,11 @@ impl Controller {
                         manager.accept_restored(&ticket).is_ok()
                     });
                     p.retry = Retry::None;
-                    p.status = "Подключение восстановлено. Вход проверен Яндекс Музыкой.".into();
+                    p.status = tr!("Подключение восстановлено. Вход проверен Яндекс Музыкой.", "Connection restored. Yandex Music verified your sign-in.").into();
                     restored
                 };
                 this.can_create_playlist.set(true);
-                this.widgets.account.set_text(&account.display_name);
+                this.widgets.account.set_text(account.display_name(crate::credentials::saved_account_fallback_name()));
                 this.offline_mode_changed();
                 this.render_controls();
                 this.render_persistence();
@@ -340,6 +361,7 @@ mod tests {
         }
         for error in [
             MusicError::Unauthenticated,
+            MusicError::SessionExpired,
             MusicError::AccessDenied,
             MusicError::Http(403),
             MusicError::Http(503),

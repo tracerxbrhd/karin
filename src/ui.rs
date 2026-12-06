@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native presentation layer. Network transport details never enter this module.
 
+use crate::i18n::tr;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -29,6 +30,14 @@ mod volume_readout;
 pub use fonts::FontError;
 pub use icons::APP_ICON;
 pub use updates::install_update_action;
+
+/// Product description for the desktop About dialog.
+pub fn about_comments() -> &'static str {
+    tr!(
+        "Неофициальный музыкальный клиент для Linux: библиотека, поиск, персональное радио, очередь и воспроизведение. Проверенный вход можно сохранять в защищённом системном хранилище; настройки и кеш управляются отдельно.",
+        "Unofficial music client for Linux with a library, search, personalized radio, a queue and playback. Save a verified sign-in in protected system storage. Manage preferences and cache separately.",
+    )
+}
 
 /// Register the bundled typefaces before creating GTK/Pango objects.
 /// This is startup-only resource loading, independent of account and playback.
@@ -434,27 +443,48 @@ fn build_shell(
     let focus_epoch = Rc::new(Cell::new(0_u64));
     let menu = gio::Menu::new();
     let music_menu = gio::Menu::new();
-    menu.append(Some("Проверить обновления"), Some("app.check-updates"));
-    menu.append(Some("Настройки"), Some("win.preferences"));
     menu.append(
-        Some("Скрывать активность в Discord"),
+        Some(tr!("Проверить обновления", "Check for Updates")),
+        Some("app.check-updates"),
+    );
+    menu.append(
+        Some(tr!("Настройки", "Preferences")),
+        Some("win.preferences"),
+    );
+    menu.append(
+        Some(tr!(
+            "Скрывать активность в Discord",
+            "Hide Discord Activity"
+        )),
         Some("app.private-listening"),
     );
-    menu.append(Some("Открыть ссылку…"), Some("win.open-catalog-link"));
-    menu.append(Some("Сочетания клавиш"), Some("win.shortcuts"));
+    menu.append(
+        Some(tr!("Открыть ссылку…", "Open Link…")),
+        Some("win.open-catalog-link"),
+    );
+    menu.append(
+        Some(tr!("Сочетания клавиш", "Keyboard Shortcuts")),
+        Some("win.shortcuts"),
+    );
     menu.append_section(None, &music_menu);
     if diagnostics_service.is_some() {
-        menu.append(Some("Диагностика"), Some("win.diagnostics"));
+        menu.append(
+            Some(tr!("Диагностика", "Diagnostics")),
+            Some("win.diagnostics"),
+        );
     }
-    menu.append(Some("О Karin"), Some("app.about"));
-    menu.append(Some("Выйти из Karin"), Some("app.quit"));
+    menu.append(Some(tr!("О Karin", "About Karin")), Some("app.about"));
+    menu.append(Some(tr!("Выйти из Karin", "Quit Karin")), Some("app.quit"));
     let menu_button = gtk::MenuButton::builder()
         .icon_name("karin-menu-2-symbolic")
-        .tooltip_text("Меню приложения")
+        .tooltip_text(tr!("Меню приложения", "Application Menu"))
         .has_frame(false)
         .menu_model(&menu)
         .build();
-    menu_button.update_property(&[gtk::accessible::Property::Label("Меню приложения")]);
+    menu_button.update_property(&[gtk::accessible::Property::Label(tr!(
+        "Меню приложения",
+        "Application Menu"
+    ))]);
     let end_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     end_group.append(&menu_button);
     header.pack_end(&end_group);
@@ -482,19 +512,22 @@ fn build_shell(
     let brand_home = gtk::Button::builder()
         .child(&brand)
         .action_name("win.music-home")
-        .tooltip_text("На главную")
+        .tooltip_text(tr!("На главную", "Go to Home"))
         .has_frame(false)
         .valign(gtk::Align::Center)
         .build();
     brand_home.set_widget_name("karin-header-home");
     brand_home.add_css_class("music-header-control");
-    brand_home.update_property(&[gtk::accessible::Property::Label("На главную")]);
+    brand_home.update_property(&[gtk::accessible::Property::Label(tr!(
+        "На главную",
+        "Go to Home"
+    ))]);
     let refresh = header_refresh_button(&window);
     let (back_content, back_label) = music::back_button_content();
     let music_back = gtk::Button::builder()
         .child(&back_content)
         .action_name("win.music-back")
-        .tooltip_text("Назад")
+        .tooltip_text(tr!("Назад", "Back"))
         .focus_on_click(false)
         .has_frame(false)
         .valign(gtk::Align::Center)
@@ -502,7 +535,7 @@ fn build_shell(
     music_back.set_widget_name("music-header-back");
     music_back.add_css_class("music-header-control");
     music_back.add_css_class("music-back-button");
-    music_back.update_property(&[gtk::accessible::Property::Label("Назад")]);
+    music_back.update_property(&[gtk::accessible::Property::Label(tr!("Назад", "Back"))]);
     let music_navigation = music.header_navigation();
     let start_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     start_group.add_css_class("karin-font-primary");
@@ -512,7 +545,7 @@ fn build_shell(
     header.pack_start(&start_group);
     let header_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header_center.append(music_navigation);
-    let diagnostics_title = adw::WindowTitle::new("Диагностика", "");
+    let diagnostics_title = adw::WindowTitle::new(tr!("Диагностика", "Diagnostics"), "");
     diagnostics_title.set_visible(false);
     header_center.append(&diagnostics_title);
     header.set_title_widget(Some(&header_center));
@@ -624,9 +657,15 @@ fn build_shell(
                 back.set_visible(!home_visible);
             }
             if music_visible && music_menu.n_items() == 0 {
-                music_menu.append(Some("Сведения о треке"), Some("win.music-info"));
-                music_menu.append(Some("Очередь"), Some("win.music-queue"));
-                music_menu.append(Some("Обновить данные"), Some("win.music-refresh"));
+                music_menu.append(
+                    Some(tr!("Сведения о треке", "Track Info")),
+                    Some("win.music-info"),
+                );
+                music_menu.append(Some(tr!("Очередь", "Queue")), Some("win.music-queue"));
+                music_menu.append(
+                    Some(tr!("Обновить данные", "Refresh Data")),
+                    Some("win.music-refresh"),
+                );
             } else if !music_visible && music_menu.n_items() != 0 {
                 music_menu.remove_all();
             }
@@ -674,10 +713,14 @@ fn build_shell(
     let home_scroll = scroll_music_page(&home);
     music.attach_content_scroll(&home_scroll);
     stack
-        .add_titled(&home_scroll, Some("home"), "Музыка")
+        .add_titled(&home_scroll, Some("home"), tr!("Музыка", "Music"))
         .set_icon_name(Some("karin-home-symbolic"));
     if let Some(diagnostics) = &diagnostics {
-        stack.add_titled(&diagnostics.scroll, Some("diagnostics"), "Диагностика");
+        stack.add_titled(
+            &diagnostics.scroll,
+            Some("diagnostics"),
+            tr!("Диагностика", "Diagnostics"),
+        );
         let stop_preview = diagnostics.player.stop_callback();
         stack.connect_visible_child_name_notify(move |stack| {
             if stack.visible_child_name().as_deref() != Some("diagnostics") {
@@ -957,7 +1000,7 @@ fn header_refresh_button(window: &adw::ApplicationWindow) -> gtk::Button {
     let refresh = gtk::Button::builder()
         .child(&indicator)
         .action_name("win.music-refresh")
-        .tooltip_text("Обновить")
+        .tooltip_text(tr!("Обновить", "Refresh"))
         .focus_on_click(false)
         .has_frame(false)
         .margin_start(4)
@@ -967,7 +1010,7 @@ fn header_refresh_button(window: &adw::ApplicationWindow) -> gtk::Button {
         .build();
     refresh.set_widget_name("music-header-refresh");
     refresh.add_css_class("music-header-control");
-    refresh.update_property(&[gtk::accessible::Property::Label("Обновить")]);
+    refresh.update_property(&[gtk::accessible::Property::Label(tr!("Обновить", "Refresh"))]);
     if let Some(action) = window.lookup_action("music-refresh") {
         let indicator = indicator.downgrade();
         action.connect_state_notify(move |action| {

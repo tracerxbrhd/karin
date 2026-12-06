@@ -3,6 +3,7 @@
 
 use super::catalog_layout::{ROW_ARRIVAL_LIMIT, RowArrival};
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::music::interactions::InteractionError;
 use crate::music::library_index::{
     CollectionSnapshot, CollectionSource, IndexedBatch, bare_track_id, track_matches_selector,
@@ -424,7 +425,7 @@ impl FeedSource {
             Self::SearchPlaylist(playlist) => &playlist.title,
             Self::Artist(artist) => &artist.name,
             Self::Album(album) => &album.title,
-            Self::Disliked => return Some(Arc::from("Мои дизлайки")),
+            Self::Disliked => return Some(Arc::from(tr!("Мои дизлайки", "My Dislikes"))),
             Self::Liked | Self::Search(_) => return None,
         };
         let label = label.trim();
@@ -993,26 +994,30 @@ impl Controller {
         let message = if !active {
             String::new()
         } else if feed.restart_required.get() {
-            format!("Коллекция изменилась · В загруженной части: {count}")
+            tr_format!(
+                "Коллекция изменилась · В загруженной части: {count}",
+                "The collection changed · In the loaded portion: {count}"
+            )
         } else if partial {
-            format!(
+            tr_format!(
                 "В загруженной части ({}): найдено {count}",
+                "In the loaded portion ({}): {count} found",
                 track_count_text(data.items.len() as u64)
             )
         } else if count == 0 {
-            "Совпадений нет".into()
+            tr!("Совпадений нет", "No matches").into()
         } else {
-            format!("Найдено: {count}")
+            tr_format!("Найдено: {count}", "Matches: {count}")
         };
         let action = if active && feed.restart_required.get() && index::source(feed).is_some() {
-            Some("Обновить")
+            Some(tr!("Обновить", "Refresh"))
         } else if active
             && !data.loading
             && feed.index_debounce.borrow().is_none()
             && (index::source(feed).is_some() && partial
                 || index::source(feed).is_none() && data.can_request())
         {
-            Some("Продолжить")
+            Some(tr!("Продолжить", "Continue"))
         } else {
             None
         };
@@ -1036,9 +1041,12 @@ impl Controller {
             .library_hero
             .remove_css_class("music-library-summary");
         let play = self.feed_play_button(feed);
-        let wave = gtk::Button::with_label("Моя волна");
+        let wave = gtk::Button::with_label(tr!("Моя волна", "My Wave"));
         wave.set_widget_name("music-liked-wave");
-        wave.set_tooltip_text(Some("Моя волна по коллекции «Мне нравится»"));
+        wave.set_tooltip_text(Some(tr!(
+            "Моя волна по коллекции «Мне нравится»",
+            "My Wave from Liked Tracks"
+        )));
         let weak = Rc::downgrade(self);
         let source_feed = Rc::downgrade(feed);
         wave.connect_clicked(move |_| {
@@ -1278,7 +1286,7 @@ impl Controller {
     }
 
     pub(super) fn feed_play_button(self: &Rc<Self>, feed: &Feed) -> gtk::Button {
-        let button = gtk::Button::with_label("Слушать");
+        let button = gtk::Button::with_label(tr!("Слушать", "Listen"));
         button.add_css_class("suggested-action");
         button.set_widget_name("music-collection-play");
         feed.play_button.replace(button.downgrade());
@@ -1345,7 +1353,10 @@ impl Controller {
             play.set_sensitive(
                 self.feed_is_current(feed) && data.first_playable().is_some() && !waiting,
             );
-            play.set_tooltip_text(waiting.then_some("Для перемешивания нужна вся коллекция"));
+            play.set_tooltip_text(waiting.then_some(tr!(
+                "Для перемешивания нужна вся коллекция",
+                "Shuffle requires the full collection"
+            )));
         }
     }
 
@@ -1378,7 +1389,10 @@ impl Controller {
         clear_box(&feed.status);
         if !feed.unconfirmed_likes.borrow().is_empty() {
             let status = text(
-                "Изменение не подтверждено. Нажмите сердечко ещё раз, чтобы проверить отметку.",
+                tr!(
+                    "Изменение не подтверждено. Нажмите сердечко ещё раз, чтобы проверить отметку.",
+                    "The change could not be verified. Select the heart again to check the reaction."
+                ),
                 "error",
             );
             status.set_wrap(true);
@@ -1390,12 +1404,12 @@ impl Controller {
             let count = data.items.len();
             let label = if data.has_more || data.incomplete || data.error.is_some() {
                 if count == 0 {
-                    "Треки".to_owned()
+                    tr!("Треки", "Tracks").to_owned()
                 } else {
-                    format!("Треки · {count}+")
+                    tr_format!("Треки · {count}+", "Tracks · {count}+")
                 }
             } else {
-                format!("Треки · {count}")
+                tr_format!("Треки · {count}", "Tracks · {count}")
             };
             tab.set_label(&label);
         }
@@ -1414,16 +1428,22 @@ impl Controller {
         } else if data.error.is_some() {
             feed.status.append(&text(
                 if feed.restart_required.get() {
-                    "Библиотека изменилась. Обновите список."
+                    tr!(
+                        "Библиотека изменилась. Обновите список.",
+                        "The library changed. Refresh the list."
+                    )
                 } else {
-                    "Не удалось загрузить следующие треки."
+                    tr!(
+                        "Не удалось загрузить следующие треки.",
+                        "Could not load more tracks."
+                    )
                 },
                 "dim-label",
             ));
             let retry = gtk::Button::with_label(if feed.restart_required.get() {
-                "Обновить"
+                tr!("Обновить", "Refresh")
             } else {
-                "Повторить"
+                tr!("Повторить", "Retry")
             });
             retry.set_widget_name("music-feed-retry");
             retry.set_halign(gtk::Align::Center);
@@ -1442,23 +1462,32 @@ impl Controller {
             feed.status.append(&retry);
         } else if data.has_more && data.at_limit() {
             feed.status.append(&text(
-                "Показана ограниченная часть коллекции. Остальные треки пока не загружены.",
+                tr!(
+                    "Показана ограниченная часть коллекции. Остальные треки пока не загружены.",
+                    "Only part of the collection is shown. More tracks have yet to load."
+                ),
                 "dim-label",
             ));
         } else if !data.has_more && !data.filter.active() {
             feed.status.append(&text(
                 if data.items.is_empty() {
-                    "Треков пока нет."
+                    tr!("Треков пока нет.", "There are no tracks yet.")
                 } else if data.incomplete {
-                    "Доступные результаты загружены. Часть треков недоступна."
+                    tr!(
+                        "Доступные результаты загружены. Часть треков недоступна.",
+                        "All available results loaded. Some tracks are unavailable."
+                    )
                 } else {
-                    "Все доступные треки загружены"
+                    tr!(
+                        "Все доступные треки загружены",
+                        "All available tracks loaded"
+                    )
                 },
                 "dim-label",
             ));
         } else if data.items.is_empty() {
             feed.status.append(&text(
-                "В этой части коллекции нет доступных треков. Прокрутите вниз, чтобы продолжить.",
+                tr!("В этой части коллекции нет доступных треков. Прокрутите вниз, чтобы продолжить.", "No playable tracks in this part of the collection. Scroll down to continue."),
                 "dim-label",
             ));
         }
@@ -1541,11 +1570,17 @@ impl Controller {
                     if page.items.len() >= VIEW_LIMIT
                         || self.playlist_pages.get()[usize::from(liked)] >= PAGE_LIMIT - 1
                     {
-                        let label = text("Показана ограниченная часть плейлистов.", "dim-label");
+                        let label = text(
+                            tr!(
+                                "Показана ограниченная часть плейлистов.",
+                                "Only part of the playlist collection is shown."
+                            ),
+                            "dim-label",
+                        );
                         label.set_widget_name("music-playlist-more");
                         grid.widget.append(&label);
                     } else {
-                        let more = gtk::Button::with_label("Ещё плейлисты");
+                        let more = gtk::Button::with_label(tr!("Ещё плейлисты", "More Playlists"));
                         more.set_widget_name("music-playlist-more");
                         more.set_halign(gtk::Align::Start);
                         let weak = Rc::downgrade(self);
@@ -1664,7 +1699,10 @@ impl Controller {
                             &this.playlist_grid
                         };
                         let message = text(
-                            "Не удалось загрузить следующие плейлисты. Попробуйте ещё раз.",
+                            tr!(
+                                "Не удалось загрузить следующие плейлисты. Попробуйте ещё раз.",
+                                "Could not load more playlists. Try again."
+                            ),
                             "dim-label",
                         );
                         message.set_widget_name("music-playlist-more");
@@ -1868,9 +1906,9 @@ impl Controller {
 
     pub(super) fn update_loaded_like_button(button: &gtk::Button, error: Option<InteractionError>) {
         let label = if error.is_some() {
-            "Проверить отметку «Нравится»"
+            tr!("Проверить отметку «Нравится»", "Check Like")
         } else {
-            "Убрать отметку «Нравится»"
+            tr!("Убрать отметку «Нравится»", "Remove Like")
         };
         let icon = gtk::Image::from_icon_name(if error.is_some() {
             interactions::like_icon_name(None)
@@ -1910,11 +1948,14 @@ impl Controller {
                 return;
             }
             if this.mutation_busy.replace(true) {
-                button.set_tooltip_text(Some("Другая правка библиотеки ещё выполняется."));
+                button.set_tooltip_text(Some(tr!(
+                    "Другая правка библиотеки ещё выполняется.",
+                    "Another library edit is in progress."
+                )));
                 return;
             }
             let recheck = feed.unconfirmed_likes.borrow().contains(bare_track_id(&id));
-            button.set_tooltip_text(Some("Проверяем отметку…"));
+            button.set_tooltip_text(Some(tr!("Проверяем отметку…", "Checking reaction…")));
             this.submit_liked_membership(id.clone(), (!recheck).then_some(false), |_, _| {});
         });
         button

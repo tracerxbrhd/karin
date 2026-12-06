@@ -136,6 +136,18 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "complete Cargo"):
             self.source()
 
+    def test_native_build_guide_links_to_local_notices_and_exact_source(self):
+        doc = self.stage / "docs/BUILDING.md"
+        source = ("[license](LICENSING.md) [architecture](ARCHITECTURE.md#playback-and-cache) "
+                  "[CI](../.github/workflows/ci.yml) [rustup](https://rustup.rs/)")
+        doc.write_text(source)
+        base = f"https://github.com/tracerxbrhd/karin/blob/{REVISION}/"
+        expected = (f"[license](share/licenses/{artifacts.APP_ID}/LICENSING.md) "
+                    f"[architecture]({base}docs/ARCHITECTURE.md#playback-and-cache) "
+                    f"[CI]({base}.github/workflows/ci.yml) [rustup](https://rustup.rs/)")
+        self.assertEqual(artifacts.native_building_doc(self.stage, REVISION), expected.encode())
+        self.assertEqual(doc.read_text(), source)
+
     def test_native_packages_verified_elf_metadata_icon_and_all_notices(self):
         binary = self.root / "actual-karin"
         binary.write_bytes(b"\x7fELFactual compiled bytes")

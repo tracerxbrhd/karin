@@ -1162,10 +1162,10 @@ fn speculative_lookup_contention_retains_complete_records_without_another_media_
         let service = MusicService::for_test(&http.origin);
         let token = token();
         service.account(&token).unwrap();
-        // Force the actual speculative lookup to return Busy while fresh online
-        // source resolution proceeds. The first save must still be admitted;
-        // an existing modern complete file must not be blindly overwritten.
-        let gate = cache.io().unwrap();
+        // A contended speculative worker does not prevent preflight from
+        // fencing the record first. The ordinary fill still distinguishes a
+        // miss from a modern file, without another complete media response.
+        assert!(!cache.0.lookup_running.swap(true, Ordering::AcqRel));
         let selected = resolve(
             http.resolver(),
             &service,
@@ -1175,19 +1175,59 @@ fn speculative_lookup_contention_retains_complete_records_without_another_media_
             Some((cache.clone(), lease.clone())),
         )
         .unwrap();
-        drop(gate);
+        cache.0.lookup_running.store(false, Ordering::Release);
         assert!(!selected.source.is_cached());
         let fill = selected
             .fill
             .expect("speculative worker must distinguish miss from a retained record");
         assert!(fill.mode == FillMode::Speculative);
-        assert_eq!(
-            fill.download(&mut None, &mut None).unwrap(),
-            !already_stored
-        );
+        fill.run().unwrap();
         assert_eq!(http.requested(), before + usize::from(!already_stored));
         assert_eq!(cache.stats().unwrap().entries, 1);
     }
+}
+
+#[test]
+fn unavailable_durable_preflight_prevents_requests_and_preserves_a_healthy_record() {
+    let directory = Directory::new();
+    let http = Http::with_delivery_profile(
+        media(),
+        200,
+        "Cache-Control: private, max-age=3600\r\nETag: \"retained-record\"\r\n",
+        1234,
+        true,
+    );
+    let cache = AudioCache::open(
+        directory.0.join("audio"),
+        Arc::new(OnlineStreamAuthority::with_storage_permission(Arc::new(
+            crate::audio_cache::PrivateHttpCachePolicy,
+        ))),
+        CachePolicy::default(),
+    )
+    .unwrap();
+    let lease = cache.bind(Some(scope())).unwrap().unwrap();
+    cache_from_playback(http.select(&cache, &lease)).unwrap();
+    let service = MusicService::for_test(&http.origin);
+    let token = token();
+    service.account(&token).unwrap();
+    let delivery = http.delivery_requests.load(Ordering::Acquire);
+    let media = http.requested();
+
+    assert!(cache.offline_availability(&lease, key()).unwrap());
+    let gate = cache.io().unwrap();
+    let result = resolve(
+        http.resolver(),
+        &service,
+        &token,
+        "123",
+        &DeliveryCancellation::new(),
+        Some((cache.clone(), lease.clone())),
+    );
+    drop(gate);
+    assert!(matches!(result, Err(error) if error.category == DeliveryCategory::Configuration));
+    assert_eq!(http.delivery_requests.load(Ordering::Acquire), delivery);
+    assert_eq!(http.requested(), media);
+    assert!(cache.offline_availability(&lease, key()).unwrap());
 }
 
 struct RebaseFixture {
@@ -1283,6 +1323,69 @@ impl RebaseFixture {
             previous,
             current: *fresh,
         }
+    }
+}
+
+#[test]
+fn credential_save_completion_keeps_network_only_play_admissible() {
+    for save_finishes_before_resolution in [false, true] {
+        let fixture = RebaseFixture::new();
+        let service = MusicService::for_test(&fixture.http.origin);
+        let token = token();
+        service.account(&token).unwrap();
+
+        fixture.budget.configure(false, None).unwrap();
+        let during_save = fixture.cache.lease().unwrap();
+        if save_finishes_before_resolution {
+            fixture.budget.configure(true, None).unwrap();
+        }
+        let selected = resolve_with_policy(
+            fixture.http.resolver(),
+            &service,
+            &token,
+            "123",
+            &DeliveryCancellation::new(),
+            Some((fixture.cache.clone(), during_save.clone())),
+            OnlineCachePolicy::NetworkOnly,
+        )
+        .unwrap();
+        assert!(selected.fill.is_none());
+        assert!(!selected.source.is_cached());
+
+        if !save_finishes_before_resolution {
+            fixture.budget.configure(true, None).unwrap();
+        }
+        // Existing read and fill leases remain invalid after the save.
+        assert!(matches!(
+            fixture.cache.begin_online_check(&during_save, key()),
+            Err(CacheError::Cancelled)
+        ));
+        let before = fixture.http.requested();
+        let retired_source = selected.source.clone();
+        let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+        player.prepare(selected.source).unwrap();
+        wait(&player, |snapshot| snapshot.state == PlaybackState::Ready);
+        player.play().unwrap();
+        wait(&player, |snapshot| {
+            snapshot.state == PlaybackState::Playing && !snapshot.playing_time.is_zero()
+        });
+        shutdown(&player);
+        assert_eq!(fixture.http.requested(), before + 1);
+
+        // Re-entering the same account after logout does not restore authority
+        // to prepare the old source, even if its URL is still fresh.
+        fixture.cache.bind(None).unwrap();
+        fixture.cache.bind(Some(scope())).unwrap();
+        let player = PlaybackController::new(PlaybackOutput::Fakesink).unwrap();
+        player.prepare(retired_source).unwrap();
+        let result = wait_or_error(&player, |snapshot| snapshot.state == PlaybackState::Ready);
+        assert_eq!(result.state, PlaybackState::Error);
+        assert_eq!(
+            result.last_error,
+            Some(crate::playback::PlaybackError::SourceUnavailable)
+        );
+        shutdown(&player);
+        assert_eq!(fixture.http.requested(), before + 1);
     }
 }
 

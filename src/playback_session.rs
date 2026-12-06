@@ -10,6 +10,7 @@ use crate::{
     music::Track,
     queue::{MusicQueue, PlaybackOrigin, QueueSnapshot},
 };
+use kore::playback_intent::{self, RestoreOutcome};
 use ring::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
@@ -47,14 +48,6 @@ pub(crate) struct PlaybackSnapshot {
     resume_playing: bool,
 }
 
-pub(crate) struct RestoreOutcome {
-    pub queue: MusicQueue,
-    pub position: Duration,
-    pub omitted: usize,
-    pub current_changed: bool,
-    pub resume_playing: bool,
-}
-
 impl PlaybackSnapshot {
     pub(crate) fn capture(
         queue: &MusicQueue,
@@ -75,6 +68,17 @@ impl PlaybackSnapshot {
         snapshot.validate()?;
         Ok(Some(snapshot))
     }
+    pub(crate) fn with_position(&self, position: Duration) -> Result<Self, SnapshotError> {
+        let position_ms =
+            u64::try_from(position.as_millis()).map_err(|_| SnapshotError::InvalidSnapshot)?;
+        if position_ms > MAX_POSITION_MS {
+            return Err(SnapshotError::InvalidSnapshot);
+        }
+        let mut snapshot = self.clone();
+        snapshot.position_ms = position_ms;
+        Ok(snapshot)
+    }
+
     pub(crate) fn with_playing_state(mut self, playing: bool) -> Self {
         self.resume_playing = playing;
         self
@@ -90,27 +94,13 @@ impl PlaybackSnapshot {
     }
     pub(crate) fn restore(&self, normalized: &[Track]) -> Result<RestoreOutcome, SnapshotError> {
         self.validate()?;
-        let result = self
-            .queue
-            .restore(normalized)
-            .map_err(|_| SnapshotError::InvalidSnapshot)?;
-        let mut position = if result.current_changed {
-            Duration::ZERO
-        } else {
-            self.position()
-        };
-        if let Some(duration) = result.queue.current().and_then(|track| track.duration_ms) {
-            position = position.min(Duration::from_millis(duration.saturating_sub(250)));
-        }
-        let resume_playing =
-            self.resume_playing && !result.current_changed && result.queue.current().is_some();
-        Ok(RestoreOutcome {
-            queue: result.queue,
-            position,
-            omitted: result.omitted,
-            current_changed: result.current_changed,
-            resume_playing,
-        })
+        playback_intent::restore(
+            &self.queue,
+            normalized,
+            self.position(),
+            self.resume_playing,
+        )
+        .map_err(|_| SnapshotError::InvalidSnapshot)
     }
     fn validate(&self) -> Result<(), SnapshotError> {
         if self.position_ms > MAX_POSITION_MS {

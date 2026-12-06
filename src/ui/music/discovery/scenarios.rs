@@ -4,6 +4,7 @@ use super::super::{
     radio::RadioPhase,
     wrap_row::{RowAlignment, WrapRow},
 };
+use crate::i18n::{tr, tr_format};
 use crate::{
     artwork::CoverArt,
     music::wave::{WaveDiscovery, WaveScenarioKind, WaveSource},
@@ -37,11 +38,11 @@ impl Category {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Recommendation => "Рекомендации",
-            Self::Genre => "Жанры",
-            Self::Mood => "Настроение",
-            Self::Activity => "Занятия",
-            Self::Epoch => "Эпохи",
+            Self::Recommendation => tr!("Рекомендации", "Recommendations"),
+            Self::Genre => tr!("Жанры", "Genres"),
+            Self::Mood => tr!("Настроение", "Mood"),
+            Self::Activity => tr!("Занятия", "Activities"),
+            Self::Epoch => tr!("Эпохи", "Eras"),
         }
     }
 }
@@ -96,7 +97,11 @@ impl Scenarios {
         widget.add_css_class("music-discovery-scenarios");
         widget.set_visible(false);
         if only.is_none() {
-            widget.append(&super::heading("Больше открытий", "title-3", 2));
+            widget.append(&super::heading(
+                tr!("Больше открытий", "More Discoveries"),
+                "title-3",
+                2,
+            ));
         }
 
         let filters = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -125,7 +130,7 @@ impl Scenarios {
         grid.set_focusable(false);
         widget.append(&grid);
 
-        let more = gtk::Button::with_label("Ещё сценарии");
+        let more = gtk::Button::with_label(tr!("Ещё сценарии", "More Modes"));
         more.add_css_class("flat");
         more.set_halign(gtk::Align::Start);
         widget.append(&more);
@@ -350,7 +355,10 @@ impl ScenarioWidgets {
                 card.button.add_css_class(ACTIVE_CLASS);
                 card.action.set_icon_name(Some("karin-waveform-symbolic"));
                 card.button
-                    .update_property(&[gtk::accessible::Property::Description("Текущая волна")]);
+                    .update_property(&[gtk::accessible::Property::Description(tr!(
+                        "Текущая волна",
+                        "Current Wave"
+                    ))]);
             } else {
                 card.button.remove_css_class(ACTIVE_CLASS);
                 card.action
@@ -370,8 +378,9 @@ fn scenario_card(entry: &Scenario, controller: &Weak<Controller>, generation: u6
     button.set_size_request(156, 54);
     button.set_cursor_from_name(Some("pointer"));
     button.set_tooltip_text(Some(&entry.title));
-    button.update_property(&[gtk::accessible::Property::Label(&format!(
+    button.update_property(&[gtk::accessible::Property::Label(&tr_format!(
         "Слушать «{}»",
+        "Listen to {}",
         entry.title
     ))]);
 

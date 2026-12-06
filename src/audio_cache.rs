@@ -274,6 +274,8 @@ pub(crate) use library::{MAX_TRACK_METADATA, size as audio_description_size};
 mod online;
 pub use online::OnlineStreamAuthority;
 mod offline;
+mod suspension;
+pub(crate) use suspension::{NetworkFence, NetworkGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CachePolicy {
@@ -362,6 +364,8 @@ struct State {
     offline_revision: u64,
     offline_retiring: BTreeMap<Key, u64>,
     offline_readers: BTreeMap<Key, Weak<()>>,
+    network_lifetime: Arc<()>,
+    network_checks: BTreeMap<Key, suspension::ActiveNetwork>,
 }
 struct Inner {
     sandbox: Arc<Sandbox>,
@@ -862,6 +866,8 @@ impl AudioCache {
                 offline_revision: 0,
                 offline_retiring: BTreeMap::new(),
                 offline_readers: BTreeMap::new(),
+                network_lifetime: Arc::new(()),
+                network_checks: BTreeMap::new(),
             }),
             io: Mutex::new(()),
             writer: Mutex::new(()),
@@ -894,8 +900,13 @@ impl AudioCache {
         let account = account.map(|scope| scope.audio_cache_key());
         let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        if state.account != account {
+            state.retire_network_lifetime();
+        }
         state.account = account;
-        state.retirement = diagnostic::Cause::AccountChanged;
+        if !state.clearing {
+            state.retirement = diagnostic::Cause::AccountChanged;
+        }
         state.pending.clear();
         state.downloading.clear();
         Ok(account.map(|account| Lease {
@@ -1000,10 +1011,23 @@ impl AudioCache {
     }
 
     pub fn fence(&self) -> Result<()> {
+        self.fence_admission(false)
+    }
+
+    pub(crate) fn fence_for_shutdown(&self) -> Result<()> {
+        self.fence_admission(true)
+    }
+
+    fn fence_admission(&self, shutdown: bool) -> Result<()> {
         let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        state.retirement = if shutdown && !state.clearing {
+            diagnostic::Cause::Shutdown
+        } else {
+            state.retire_network_lifetime();
+            diagnostic::Cause::CacheCleared
+        };
         state.clearing = true;
-        state.retirement = diagnostic::Cause::CacheCleared;
         state.pending.clear();
         state.downloading.clear();
         Ok(())
@@ -1017,13 +1041,16 @@ impl AudioCache {
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
         state.pending.clear();
         state.downloading.clear();
-        state.retirement = diagnostic::Cause::PolicyChanged;
+        if !state.clearing {
+            state.retirement = diagnostic::Cause::PolicyChanged;
+        }
         self.0.budget.store(policy.max_bytes, Ordering::Release);
         // A budget change cannot clear a failed/in-flight cleanup fence.
         Ok(())
     }
     pub fn trim(&self) -> Result<Stats> {
         let _io = self.io()?;
+        self.settle_idle_network_checks();
         // Recover retired staging before the shared budget chooses victims;
         // counted orphans must not evict otherwise useful completed media.
         let entries = self.scan()?;
@@ -1055,6 +1082,14 @@ impl AudioCache {
         Ok(())
     }
     fn lease_scope_current_locked(&self, lease: &Lease, state: &State) -> Result<()> {
+        self.lease_same_scope_locked(lease, state)?;
+        if state.clearing || state.generation != lease.generation {
+            return Err(CacheError::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn lease_same_scope_locked(&self, lease: &Lease, state: &State) -> Result<()> {
         if self.0.owner_pid != std::process::id()
             || self
                 .0
@@ -1062,8 +1097,6 @@ impl AudioCache {
                 .as_ref()
                 .is_some_and(|budget| budget.generation() != lease.budget_generation)
             || !lease.owner.ptr_eq(&Arc::downgrade(&self.0))
-            || state.clearing
-            || state.generation != lease.generation
             || state.account != Some(lease.account)
         {
             return Err(CacheError::Cancelled);
@@ -1079,7 +1112,23 @@ impl AudioCache {
     }
     fn check_read(&self, lease: &Lease, admission: &ReadAdmission) -> Result<()> {
         let permit = match admission {
-            ReadAdmission::Online(permit) => return self.check(lease, *permit),
+            ReadAdmission::Online(permit) => {
+                if self.0.authority.private_http() {
+                    let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+                    self.lease_current_locked(lease, &state)?;
+                    let key = permit.identity.key();
+                    if state.network_checks.contains_key(&key)
+                        || state.offline_retiring.contains_key(&key)
+                    {
+                        return Err(CacheError::Revoked);
+                    }
+                    if permit.identity != self.identity(lease, permit.identity.track)? {
+                        return Err(CacheError::Cancelled);
+                    }
+                    return self.0.authority.check(permit);
+                }
+                return self.check(lease, *permit);
+            }
             ReadAdmission::LicensedLocal(permit) => *permit,
             ReadAdmission::PrivateHttp(admission) => return self.check_http_read(lease, admission),
         };
@@ -1259,6 +1308,7 @@ impl AudioCache {
     /// Cleanup failure may fence admission only while this exact refusal is
     /// current. The state lock also serializes begin_online_check: a late old
     /// downloader must not retire a newer playback/account context.
+    #[cfg(test)]
     fn fence_resource_refusal(
         &self,
         lease: &Lease,
@@ -1273,6 +1323,7 @@ impl AudioCache {
             return Ok(false);
         }
         state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+        state.retire_network_lifetime();
         state.clearing = true;
         state.retirement = diagnostic::Cause::AdmissionRevoked;
         state.pending.clear();
@@ -1561,6 +1612,11 @@ impl AudioCache {
         if let Some(http_bytes) = http_bytes {
             write_private(&temporary.join("http"), &http_bytes)?;
         }
+        let sidecar = if request.permit.basis == AdmissionBasis::PrivateHttpCandidate {
+            self.suspend_publication(key, &temporary)?
+        } else {
+            None
+        };
         sync_dir(&temporary)?;
         before_commit()?;
         self.request_current(request)?;
@@ -1629,14 +1685,15 @@ impl AudioCache {
                 // Do not erase the only retained original if rollback itself
                 // fails. Explicit Clear/Retry owns recovery of this fenced stage.
                 std::mem::forget(guard);
-                self.0
-                    .state
-                    .lock()
-                    .map_err(|_| CacheError::Unavailable)?
-                    .clearing = true;
+                let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+                state.retire_network_lifetime();
+                state.clearing = true;
                 return Err(CacheError::Unavailable);
             }
             return Err(error);
+        }
+        if request.permit.basis == AdmissionBasis::PrivateHttpCandidate {
+            self.published_suspension(key, &request.lease, sidecar);
         }
         if replacing {
             remove_record(&temporary)?;
@@ -1786,6 +1843,7 @@ impl AudioCache {
         let (generation, active) = {
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
             state.generation = state.generation.checked_add(1).ok_or(CacheError::Limit)?;
+            state.retire_network_lifetime();
             state.clearing = true;
             state.retirement = diagnostic::Cause::CacheCleared;
             state.pending.clear();
@@ -2048,7 +2106,7 @@ fn record_size(path: &Path, key: Key) -> Result<Option<u64>> {
             Err(error) => return Err(error),
         };
         Ok(Some(
-            HEADER as u64 + length + http_size + audio_description_size(&path.join("header")),
+            HEADER as u64 + length + http_size + audio_description_size(&path.join("header"))?,
         ))
     })();
     match record {
@@ -2268,8 +2326,15 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| CacheError::Unavailable)
 }
+fn record_absent(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(_) => Err(CacheError::Unavailable),
+    }
+}
 fn remove_record(path: &Path) -> Result<()> {
-    if !path.exists() {
+    if record_absent(path)? {
         return Ok(());
     }
     private_dir(path)?;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One search journey with independently usable typed result sections.
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::music::{SearchPlaylist, SearchSection, UnifiedSearchResults};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -373,7 +374,10 @@ impl Controller {
     fn show_empty_search(&self) {
         set_empty(
             &self.widgets.search_rows,
-            "Что хотите послушать? Введите название или исполнителя.",
+            tr!(
+                "Что хотите послушать? Введите название или исполнителя.",
+                "What would you like to hear? Enter a title or artist."
+            ),
         );
     }
 
@@ -433,7 +437,7 @@ impl Controller {
         let spinner = gtk::Spinner::new();
         spinner.set_spinning(true);
         loading.append(&spinner);
-        loading.append(&text("Ищем музыку…", "dim-label"));
+        loading.append(&text(tr!("Ищем музыку…", "Searching Music…"), "dim-label"));
         self.widgets.search_feedback.append(&loading);
         self.widgets.search_feedback.set_visible(true);
         if let Some(kind) = scope {
@@ -488,12 +492,18 @@ impl Controller {
                         if this.widgets.search_rows.first_child().is_none() {
                             set_empty(
                                 &this.widgets.search_rows,
-                                "Ничего не найдено. Попробуйте другой запрос.",
+                                tr!(
+                                    "Ничего не найдено. Попробуйте другой запрос.",
+                                    "No results. Try a different search."
+                                ),
                             );
                         }
                         if result.omitted_tracks > 0 {
                             this.widgets.search_feedback.append(&text(
-                                "Часть найденных треков сейчас недоступна.",
+                                tr!(
+                                    "Часть найденных треков сейчас недоступна.",
+                                    "Some matching tracks are unavailable right now."
+                                ),
                                 "dim-label",
                             ));
                             this.widgets.search_feedback.set_visible(true);
@@ -556,7 +566,10 @@ impl Controller {
         }
         if self.widgets.search_sections.first_child().is_none() {
             self.widgets.search_sections.append(&text(
-                "Ничего не найдено. Попробуйте другой запрос.",
+                tr!(
+                    "Ничего не найдено. Попробуйте другой запрос.",
+                    "No results. Try a different search."
+                ),
                 "dim-label",
             ));
         }
@@ -598,11 +611,12 @@ impl Controller {
         match result {
             Ok(data) => {
                 if data.items.len() > 5 || data.has_more {
-                    let all = gtk::Button::with_label("Показать всё");
+                    let all = gtk::Button::with_label(tr!("Показать всё", "Show All"));
                     all.add_css_class("flat");
                     all.set_widget_name("music-search-show-all");
-                    all.update_property(&[gtk::accessible::Property::Label(&format!(
+                    all.update_property(&[gtk::accessible::Property::Label(&tr_format!(
                         "Все результаты: {}",
+                        "All Results: {}",
                         section_title(kind)
                     ))]);
                     let weak = Rc::downgrade(self);
@@ -614,23 +628,41 @@ impl Controller {
                     header.append(&all);
                 }
                 if data.omitted > 0 {
-                    section.append(&text("Часть результатов недоступна.", "dim-label"));
+                    section.append(&text(
+                        tr!(
+                            "Часть результатов недоступна.",
+                            "Some results are unavailable."
+                        ),
+                        "dim-label",
+                    ));
                 }
                 let rows = reuse.unwrap_or_else(list);
                 clear_list(&rows);
                 section.append(&rows);
                 if data.items.is_empty() {
-                    set_empty(&rows, "Сейчас нет доступных результатов в этом разделе.");
+                    set_empty(
+                        &rows,
+                        tr!(
+                            "Сейчас нет доступных результатов в этом разделе.",
+                            "No results are available in this section."
+                        ),
+                    );
                 }
                 Some((rows, data))
             }
             Err(error) => {
                 catalog_diagnostic(Operation::Search, Some(error));
                 let failure = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let message = text("Не удалось загрузить этот раздел.", "dim-label");
+                let message = text(
+                    tr!(
+                        "Не удалось загрузить этот раздел.",
+                        "Could not load this section."
+                    ),
+                    "dim-label",
+                );
                 message.set_hexpand(true);
                 failure.append(&message);
-                let retry = gtk::Button::with_label("Повторить");
+                let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
                 let weak = Rc::downgrade(self);
                 retry.connect_clicked(move |_| {
                     if let Some(this) = weak.upgrade() {
@@ -658,15 +690,20 @@ impl Controller {
                 catalog_layout::CatalogTileStyle::Cover,
             );
             tile.set_widget_name("music-search-album-tile");
-            tile.update_property(&[gtk::accessible::Property::Label(&format!(
+            tile.update_property(&[gtk::accessible::Property::Label(&tr_format!(
                 "Открыть альбом: {}",
+                "Open Album: {}",
                 album.title
             ))]);
             let link = crate::music::public_links::album(&album.id);
             self.search_tile_action(&tile, RowAction::Album(album.id));
             catalog_layout::append_tile(
                 &grid,
-                &sharing::tile_with_link_menu(&tile, "Действия с альбомом", link),
+                &sharing::tile_with_link_menu(
+                    &tile,
+                    tr!("Действия с альбомом", "Album Actions"),
+                    link,
+                ),
             );
         }
     }
@@ -681,19 +718,24 @@ impl Controller {
                 self.artwork.as_ref(),
                 artist.cover.as_ref(),
                 &artist.name,
-                "Исполнитель",
+                tr!("Исполнитель", "Artist"),
                 catalog_layout::CatalogTileStyle::Artist,
             );
             tile.set_widget_name("music-search-artist-tile");
-            tile.update_property(&[gtk::accessible::Property::Label(&format!(
+            tile.update_property(&[gtk::accessible::Property::Label(&tr_format!(
                 "Открыть исполнителя: {}",
+                "Open Artist: {}",
                 artist.name
             ))]);
             let link = crate::music::public_links::artist(&artist.id);
             self.search_tile_action(&tile, RowAction::Artist(artist));
             catalog_layout::append_tile(
                 &grid,
-                &sharing::tile_with_link_menu(&tile, "Действия с исполнителем", link),
+                &sharing::tile_with_link_menu(
+                    &tile,
+                    tr!("Действия с исполнителем", "Artist Actions"),
+                    link,
+                ),
             );
         }
     }
@@ -707,7 +749,7 @@ impl Controller {
             let subtitle = playlist
                 .track_count
                 .map(track_count_text)
-                .unwrap_or_else(|| "Плейлист".into());
+                .unwrap_or_else(|| tr!("Плейлист", "Playlist").into());
             let tile = catalog_layout::catalog_tile(
                 self.artwork.as_ref(),
                 playlist.cover.as_ref(),
@@ -716,8 +758,9 @@ impl Controller {
                 catalog_layout::CatalogTileStyle::Cover,
             );
             tile.set_widget_name("music-search-playlist-tile");
-            tile.update_property(&[gtk::accessible::Property::Label(&format!(
+            tile.update_property(&[gtk::accessible::Property::Label(&tr_format!(
                 "Открыть плейлист: {}",
+                "Open Playlist: {}",
                 playlist.title
             ))]);
             self.search_tile_action(&tile, RowAction::SearchPlaylist(playlist));
@@ -753,7 +796,10 @@ impl Controller {
     }
 
     fn open_search_playlist_policy(self: &Rc<Self>, playlist: SearchPlaylist, force: bool) {
-        self.detail_loading(&playlist.title, "Загрузка плейлиста…");
+        self.detail_loading(
+            &playlist.title,
+            tr!("Загрузка плейлиста…", "Loading playlist…"),
+        );
         let refresh = playlist.clone();
         self.detail_refresh
             .replace(Some(Rc::new(move |this, force| {
@@ -761,10 +807,10 @@ impl Controller {
             })));
         self.detail_header(
             &playlist.title,
-            &playlist
-                .track_count
-                .map(track_count_text)
-                .map_or_else(|| "Плейлист".into(), |count| format!("Плейлист · {count}")),
+            &playlist.track_count.map(track_count_text).map_or_else(
+                || tr!("Плейлист", "Playlist").into(),
+                |count| tr_format!("Плейлист · {count}", "Playlist · {count}"),
+            ),
         );
         self.detail_cover(playlist.cover.as_ref());
         let rows = list();
@@ -774,7 +820,7 @@ impl Controller {
         let id = Some(format!("{}:{}", playlist.id.owner, playlist.id.kind));
         self.append_detail_wave(
             crate::music::wave::WaveSource::from_playlist(&playlist.id),
-            "Моя волна по плейлисту",
+            tr!("Моя волна по плейлисту", "My Wave from Playlist"),
             &playlist.title,
         );
         let playlist_id = playlist.id.clone();
@@ -806,9 +852,9 @@ fn search_grid(rows: &gtk::ListBox) -> gtk::FlowBox {
 
 fn section_title(kind: SearchKind) -> &'static str {
     match kind {
-        SearchKind::Tracks => "Треки",
-        SearchKind::Albums => "Альбомы",
-        SearchKind::Artists => "Исполнители",
-        SearchKind::Playlists => "Плейлисты",
+        SearchKind::Tracks => tr!("Треки", "Tracks"),
+        SearchKind::Albums => tr!("Альбомы", "Albums"),
+        SearchKind::Artists => tr!("Исполнители", "Artists"),
+        SearchKind::Playlists => tr!("Плейлисты", "Playlists"),
     }
 }

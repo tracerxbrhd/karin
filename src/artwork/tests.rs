@@ -563,7 +563,7 @@ fn cover_cache_evicts_oldest_entries() {
         !state
             .cache
             .iter()
-            .any(|entry| entry.key.0.0.ends_with("synthetic-0"))
+            .any(|entry| entry.key.0.cache_identifier().ends_with("synthetic-0"))
     );
 }
 

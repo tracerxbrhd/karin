@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Account-bound continuation of the ordinary queue. This never prepares audio.
 use super::*;
+use crate::i18n::tr;
 use crate::{
     audio_cache::{AudioCache, Lease as AudioLease, ResourceKey},
     cache::{AccountScope, CacheLease},
@@ -15,6 +16,15 @@ use std::{
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
+struct OfflineProjection {
+    durable: PlaybackSnapshot,
+    original_occurrence: Option<crate::queue::OccurrenceId>,
+}
+
+// An absent write keeps storage untouched. A write without a snapshot
+// removes the continuation.
+struct ContinuationWrite(Option<PlaybackSnapshot>);
+
 pub(super) struct State {
     store: Option<PlaybackSessionStore>,
     scope: Option<AccountScope>,
@@ -28,6 +38,7 @@ pub(super) struct State {
     checked: Instant,
     event_due: Option<Instant>,
     last: Option<PlaybackSnapshot>,
+    offline_projection: Option<OfflineProjection>,
     write_retry: bool,
     pub(super) message: Option<&'static str>,
     pub(super) retry: bool,
@@ -49,6 +60,7 @@ impl Default for State {
             checked: Instant::now(),
             event_due: None,
             last: None,
+            offline_projection: None,
             write_retry: false,
             message: None,
             retry: false,
@@ -137,7 +149,7 @@ fn offline_tracks(
         });
         let mut track = description.unwrap_or_else(|| Track {
             id: id.clone(),
-            title: "Сохранённый трек".into(),
+            title: tr!("Сохранённый трек", "Saved Track").into(),
             artists: Vec::new(),
             artist_links: Vec::new(),
             album_id: None,
@@ -166,11 +178,22 @@ impl Controller {
 
     /// Retires UI work before token/account replacement. No disk I/O occurs here.
     pub(super) fn retire_playback_restore(&self) {
+        self.retire_playback_binding(false);
+    }
+
+    pub(super) fn suspend_playback_restore_offline(&self) {
+        self.retire_playback_binding(true);
+    }
+
+    fn retire_playback_binding(&self, preserve_projection: bool) {
         let mut p = self.persistence.borrow_mut();
         let state = &mut p.playback;
         state.cancel_load();
         state.restore_disallowed = false;
         state.last = None;
+        if !preserve_projection {
+            state.offline_projection = None;
+        }
         state.message = None;
         state.retry = false;
         state.delete_retry = false;
@@ -227,9 +250,10 @@ impl Controller {
             {
                 Ok(store) => store,
                 Err(_) => {
-                    p.playback.message = Some(
+                    p.playback.message = Some(tr!(
                         "Не удалось открыть сохранённую очередь. Текущий сеанс работает без восстановления.",
-                    );
+                        "Could not open the saved queue. You can continue without restoring it."
+                    ));
                     p.playback.retry = true;
                     drop(p);
                     self.render_persistence();
@@ -243,7 +267,10 @@ impl Controller {
             p.playback.cancellation = Some(cancellation.clone());
             p.playback.suppressed = false;
             p.playback.retry = false;
-            p.playback.message = Some("Проверяем сохранённую очередь…");
+            p.playback.message = Some(tr!(
+                "Проверяем сохранённую очередь…",
+                "Checking saved queue…"
+            ));
             (store, p.playback.generation, self.music_serial())
         };
         self.render_persistence();
@@ -299,29 +326,35 @@ impl Controller {
                                 | crate::queue::PlaybackOrigin::Playlist { .. }
                                 | crate::queue::PlaybackOrigin::Album { .. }
                                 | crate::queue::PlaybackOrigin::Artist { .. });
-                            p.playback.last = Some(snapshot);
                             let position = restored.position;
+                            let autoplay = restored.autoplay_action();
                             let omitted = restored.omitted;
+                            p.playback.offline_projection = (offline && omitted != 0).then(|| OfflineProjection {
+                                durable: snapshot.clone(),
+                                original_occurrence: restored.queue.current_occurrence_id()
+                                    .filter(|_| !restored.current_changed).cloned(),
+                            });
+                            p.playback.last = Some(snapshot);
                             let resume_playing = restored.resume_playing;
                             let empty = restored.queue.items().is_empty();
                             p.playback.message = Some(if offline && empty {
-                                "Для сохранённой очереди нет доступных офлайн-треков. Она сохранена до подключения."
+                                tr!("Для сохранённой очереди нет доступных офлайн-треков. Она сохранена до подключения.", "The saved queue has no tracks available offline. Karin keeps it until you reconnect.")
                             } else if offline && restored.current_changed {
-                                "Прежний трек недоступен офлайн. Выбран другой сохранённый трек."
+                                tr!("Прежний трек недоступен офлайн. Выбран другой сохранённый трек.", "The previous track is unavailable offline. Karin selected another saved track.")
                             } else if offline && omitted != 0 {
-                                "Восстановлены доступные офлайн-треки из сохранённой очереди."
+                                tr!("Восстановлены доступные офлайн-треки из сохранённой очереди.", "Restored the saved queue's offline tracks.")
                             } else if empty {
-                                "Сохранённые треки больше недоступны. Выберите музыку заново."
+                                tr!("Сохранённые треки больше недоступны. Выберите музыку заново.", "The saved tracks are unavailable. Choose music to continue.")
                             } else if restored.current_changed {
-                                "Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком."
+                                tr!("Прежний трек недоступен. Восстановлена сохранённая очередь с другим выбранным треком.", "The previous track is unavailable. Karin restored the saved queue and selected a different track.")
                             } else if omitted != 0 {
-                                "Восстановлена сохранённая очередь. Недоступные треки пропущены; состав исходного раздела мог измениться."
+                                tr!("Восстановлена сохранённая очередь. Недоступные треки пропущены; состав исходного раздела мог измениться.", "Restored the saved queue and skipped unavailable tracks. The original source may have changed.")
                             } else if resume_playing {
-                                "Восстановлена сохранённая очередь. Возобновляем воспроизведение."
+                                tr!("Восстановлена сохранённая очередь. Возобновляем воспроизведение.", "Restored the saved queue. Resuming playback.")
                             } else if collection {
-                                "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить; состав исходного раздела мог измениться."
+                                tr!("Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить; состав исходного раздела мог измениться.", "Restored the saved queue. Select Play to continue. The original source may have changed.")
                             } else {
-                                "Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить."
+                                tr!("Восстановлена сохранённая очередь. Нажмите «Воспроизвести», чтобы продолжить.", "Restored the saved queue. Select Play to continue.")
                             });
                             drop(p);
                             if offline && empty {
@@ -333,18 +366,18 @@ impl Controller {
                             this.follow_current_occurrence();
                             this.render_queue();
                             this.render_music_player();
-                            if resume_playing {
-                                this.play_music();
+                            if let Some(action) = autoplay {
+                                this.request_music_with_intent(action);
                             }
                         } else {
                             p.playback.last = None;
                             p.playback.message = (status == LoadStatus::RecoveredCorrupt).then_some(
-                                "Повреждённая сохранённая очередь пропущена. Текущий сеанс работает как обычно.");
+                                tr!("Повреждённая сохранённая очередь пропущена. Текущий сеанс работает как обычно.", "The saved queue was damaged. The current session continues."));
                         }
                     }
                     _ => {
                         let mut p = this.persistence.borrow_mut();
-                        p.playback.message = Some("Не удалось проверить сохранённую очередь. Повторите восстановление или выберите музыку заново.");
+                        p.playback.message = Some(tr!("Не удалось проверить сохранённую очередь. Повторите восстановление или выберите музыку заново.", "Could not check the saved queue. Retry restore or choose music."));
                         p.playback.retry = true;
                     }
                 }
@@ -419,6 +452,11 @@ impl Controller {
         self.render_persistence();
     }
 
+    pub(super) fn note_playback_queue_edit(&self) {
+        self.persistence.borrow_mut().playback.offline_projection = None;
+        self.note_playback_intent();
+    }
+
     /// Explicit queue/mode intent supersedes an asynchronous startup read.
     /// The bounded debounce coalesces keyboard repeats and manual queue edits.
     pub(super) fn note_playback_intent(&self) {
@@ -459,9 +497,10 @@ impl Controller {
             Ok(None) => {}
             Err(()) => {
                 let mut p = self.persistence.borrow_mut();
-                p.playback.message = Some(
+                p.playback.message = Some(tr!(
                     "Не удалось удалить сохранённую позицию. Повторите очистку сохранённого входа в настройках.",
-                );
+                    "Could not remove the saved position. Retry clearing the saved sign-in in Preferences."
+                ));
                 p.playback.delete_retry = true;
                 p.playback.retry = true;
             }
@@ -489,8 +528,10 @@ impl Controller {
                 p.playback.write_retry = true;
             }
             if generation == p.playback.generation && result.is_err() {
-                p.playback.message =
-                    Some("Не удалось удалить сохранённую позицию. Повторите очистку.");
+                p.playback.message = Some(tr!(
+                    "Не удалось удалить сохранённую позицию. Повторите очистку.",
+                    "Could not remove the saved position. Retry the cleanup."
+                ));
                 p.playback.delete_retry = true;
                 p.playback.retry = true;
             }
@@ -517,7 +558,7 @@ impl Controller {
         }
     }
 
-    fn snapshot_for_save(&self) -> Result<Option<PlaybackSnapshot>, ()> {
+    fn snapshot_for_save(&self) -> Result<Option<ContinuationWrite>, ()> {
         let model = self.model.borrow();
         let snapshot = self.music_snapshot();
         let actual = snapshot.as_ref().and_then(|snapshot| snapshot.position);
@@ -534,7 +575,23 @@ impl Controller {
             self.continuation_position().or(actual)
         }
         .unwrap_or_default();
-        PlaybackSnapshot::capture(&model.queue, position).map_err(|_| ())
+        if let Some(projection) = &self.persistence.borrow().playback.offline_projection {
+            if projection
+                .original_occurrence
+                .as_ref()
+                .is_some_and(|id| model.queue.current_occurrence_id() == Some(id))
+            {
+                return projection
+                    .durable
+                    .with_position(position)
+                    .map(|saved| Some(ContinuationWrite(Some(saved.with_playing_state(false)))))
+                    .map_err(|_| ());
+            }
+            return Ok(None);
+        }
+        PlaybackSnapshot::capture(&model.queue, position)
+            .map(|snapshot| Some(ContinuationWrite(snapshot)))
+            .map_err(|_| ())
     }
 
     pub(super) fn save_playback_continuation(self: &Rc<Self>, force: bool) {
@@ -542,11 +599,17 @@ impl Controller {
             return;
         }
         let offline_startup = self.offline_startup_pending();
-        let Ok(snapshot) = self.snapshot_for_save() else {
-            self.persistence.borrow_mut().playback.message =
-                Some("Текущая очередь не может быть сохранена. Воспроизведение продолжается.");
-            self.render_persistence();
-            return;
+        let snapshot = match self.snapshot_for_save() {
+            Ok(Some(ContinuationWrite(snapshot))) => snapshot,
+            Ok(None) => return,
+            Err(()) => {
+                self.persistence.borrow_mut().playback.message = Some(tr!(
+                    "Текущая очередь не может быть сохранена. Воспроизведение продолжается.",
+                    "Could not save the current queue. Playback continues."
+                ));
+                self.render_persistence();
+                return;
+            }
         };
         let task = {
             let mut p = self.persistence.borrow_mut();
@@ -598,7 +661,7 @@ impl Controller {
             if p.playback.generation != task.2 { return; }
             if !matches!(result, Ok(Ok(_))) {
                 p.playback.last = None;
-                p.playback.message = Some("Не удалось сохранить очередь. Воспроизведение продолжается; следующая попытка будет выполнена автоматически.");
+                p.playback.message = Some(tr!("Не удалось сохранить очередь. Воспроизведение продолжается; следующая попытка будет выполнена автоматически.", "Could not save the queue. Playback continues and Karin will retry automatically."));
             }
             drop(p);
             this.render_persistence();
@@ -610,9 +673,7 @@ impl Controller {
     pub(super) fn close_playback_restore(&self) {
         let playing = self.music_playing_at_exit();
         let offline_startup = self.offline_startup_pending();
-        let snapshot = self
-            .snapshot_for_save()
-            .map(|snapshot| snapshot.map(|snapshot| snapshot.with_playing_state(playing)));
+        let continuation = self.snapshot_for_save();
         let confirmation = self.pending_playback_save_confirmation();
         let task = {
             let mut p = self.persistence.borrow_mut();
@@ -633,9 +694,10 @@ impl Controller {
             let Some(scope) = p.scope.clone() else {
                 return;
             };
-            let Ok(snapshot) = snapshot else {
+            let Ok(Some(ContinuationWrite(snapshot))) = continuation else {
                 return;
             };
+            let snapshot = snapshot.map(|snapshot| snapshot.with_playing_state(playing));
             // A startup with nothing selected has not replaced the previous
             // continuation while credential setup or online restore is pending.
             if snapshot.is_none() && (confirmation.is_some() || offline_startup) {

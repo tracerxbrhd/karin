@@ -6,7 +6,10 @@
 //! strict HTTP validation. A resolved stream alone cannot admit storage writes.
 
 use super::diagnostic::{self, Cause, Event};
-use super::{AudioCache, CacheError, Cancellation, Lease, OnlineCheck, Request, ResourceKey};
+use super::{
+    AudioCache, CacheError, Cancellation, Lease, NetworkFence, NetworkGuard, OnlineCheck, Request,
+    ResourceKey,
+};
 use crate::{
     music::MusicService,
     playback::{PlaybackSource, RemotePlaybackSource},
@@ -30,6 +33,7 @@ pub(crate) struct Selection {
 pub(crate) enum OnlineCachePolicy {
     Reuse { fill: bool },
     NetworkOnly,
+    StoreUnavailable,
 }
 
 /// Admit the current Music offer before considering a local hit, resolving its
@@ -64,6 +68,9 @@ pub(crate) fn resolve_with_policy(
     binding: Option<(AudioCache, Lease)>,
     policy: OnlineCachePolicy,
 ) -> Result<Selection, DeliveryReport> {
+    if matches!(policy, OnlineCachePolicy::StoreUnavailable) {
+        return Err(unavailable_cache());
+    }
     let reuse = matches!(policy, OnlineCachePolicy::Reuse { .. });
     let allow_fill = matches!(policy, OnlineCachePolicy::Reuse { fill: true });
     // A positively different account must not retire that account's admission.
@@ -76,6 +83,17 @@ pub(crate) fn resolve_with_policy(
         ),
         Err(_) => (binding, false),
     };
+    let fence = binding
+        .as_ref()
+        .filter(|(cache, _)| authenticated && cache.0.authority.private_http())
+        .and_then(|(cache, lease)| {
+            ResourceKey::track(track)
+                .ok()
+                .map(|key| NetworkFence::new(cache.clone(), lease, key))
+        })
+        .transpose()
+        .map_err(|_| unavailable_cache())?;
+    let mut network = begin_network(fence.as_ref())?;
     // Permission/integrity work overlaps the lightweight authenticated offer.
     let (check, refusal) = start_check(&binding, track, reuse);
     #[cfg(test)]
@@ -98,7 +116,12 @@ pub(crate) fn resolve_with_policy(
             None,
         );
     }
-    let refused = |report: &DeliveryReport| {
+    let refused = |report: &DeliveryReport, network: Option<&NetworkGuard>| {
+        if confirms_refusal(report)
+            && let Some(network) = network
+        {
+            network.deny();
+        }
         if authenticated
             && confirms_refusal(report)
             && let (Some((cache, lease)), Some((identity, sequence))) = (&binding, refusal)
@@ -120,7 +143,7 @@ pub(crate) fn resolve_with_policy(
     };
     let offer = resolver
         .prepare_offer(service, token, track, cancellation)
-        .inspect_err(refused)?;
+        .inspect_err(|report| refused(report, network.as_ref()))?;
     let mut prepared =
         lookup.and_then(|lookup| lookup.wait(|| offer.is_current(service, token, cancellation)));
     let mut freshness_expired = false;
@@ -156,6 +179,9 @@ pub(crate) fn resolve_with_policy(
                         .ok()
                         .flatten()
                 });
+                if hit.is_some() {
+                    drop(network.take());
+                }
                 if let Some(source) =
                     hit.and_then(|hit| PlaybackSource::cached_file_local(hit).ok())
                 {
@@ -180,9 +206,13 @@ pub(crate) fn resolve_with_policy(
             }
         }
     }
+    if network.is_none() {
+        network = begin_network(fence.as_ref())?;
+    }
     let remote = resolver
         .resolve_offer(service, token, offer, cancellation)
-        .inspect_err(refused)?;
+        .inspect_err(|report| refused(report, network.as_ref()))?
+        .with_cache_fence(fence);
     let online = || Selection {
         source: PlaybackSource::remote(remote.clone()),
         fill: None,
@@ -277,6 +307,13 @@ pub(crate) fn resolve_with_policy(
                     reason,
                     Reason::NoStore | Reason::ContentRestricted | Reason::AccessDenied
                 );
+                if let Some(network) = &network {
+                    match reason {
+                        Reason::NoStore => network.prohibit_reuse(),
+                        Reason::ContentRestricted | Reason::AccessDenied => network.deny(),
+                        _ => {}
+                    }
+                }
                 let corrupt = reason == Reason::Integrity;
                 preserve_record = !corrupt;
                 diagnostic::report(Event::Stale, Cause::Policy(reason));
@@ -292,6 +329,7 @@ pub(crate) fn resolve_with_policy(
     } else {
         diagnostic::report(Event::Miss, Cause::Empty);
     }
+    drop(network);
     match prepared.admit(|| !cancellation.cancelled(token) && !remote.is_expired()) {
         Ok(Some(hit)) => Ok(Selection {
             source: PlaybackSource::cached_file(hit, remote.clone())
@@ -318,6 +356,18 @@ pub(crate) fn resolve_with_policy(
             Ok(online())
         }
     }
+}
+
+fn unavailable_cache() -> DeliveryReport {
+    DeliveryReport::new(DeliveryCategory::Configuration, None)
+}
+
+fn begin_network(fence: Option<&NetworkFence>) -> Result<Option<NetworkGuard>, DeliveryReport> {
+    fence
+        .map(NetworkFence::begin)
+        .transpose()
+        .map(Option::flatten)
+        .map_err(|_| unavailable_cache())
 }
 
 fn confirms_refusal(report: &DeliveryReport) -> bool {
@@ -364,7 +414,27 @@ pub(crate) fn resolve_explicit_fill(
     cancellation: &DeliveryCancellation,
     (cache, lease): (AudioCache, Lease),
 ) -> Result<Option<Fill>, DeliveryReport> {
-    let remote = resolver.resolve(service, token, track, cancellation)?;
+    let scope = service
+        .cache_scope(token)
+        .map_err(|_| DeliveryReport::new(DeliveryCategory::SessionRequired, None))?;
+    if !lease.matches_scope(&scope) {
+        return Err(DeliveryReport::new(DeliveryCategory::SessionRequired, None));
+    }
+    let key = ResourceKey::track(track)
+        .map_err(|_| DeliveryReport::new(DeliveryCategory::InvalidTrack, None))?;
+    let network = cache
+        .begin_network(&lease, key)
+        .map_err(|_| unavailable_cache())?;
+    let remote = resolver
+        .resolve(service, token, track, cancellation)
+        .inspect_err(|error| {
+            if confirms_refusal(error)
+                && let Some(network) = &network
+            {
+                network.deny();
+            }
+        })?;
+    drop(network);
     Ok(build_fill(
         cache,
         lease,
@@ -526,6 +596,13 @@ impl Fill {
     }
 
     pub(crate) fn run(self) -> Result<(), CacheError> {
+        if self.retain_existing_record()? {
+            diagnostic::report(Event::Stale, Cause::RecordRetained);
+            return Ok(());
+        }
+        let network = self
+            .cache
+            .begin_network(&self.request.lease, self.request.permit.identity.track)?;
         let mut rejection = None;
         let mut earlier_refusal = None;
         let result = self.download(&mut rejection, &mut earlier_refusal);
@@ -539,6 +616,13 @@ impl Fill {
                 })
                 .or(earlier_refusal)
         {
+            if let Some(network) = network.as_ref() {
+                if reason == Reason::NoStore {
+                    network.prohibit_reuse();
+                } else {
+                    network.deny();
+                }
+            }
             self.retire_refused_record();
             rejection = Some(reason);
         }
@@ -657,9 +741,6 @@ impl Fill {
         rejection: &mut Option<Reason>,
         earlier_refusal: &mut Option<Reason>,
     ) -> Result<bool, CacheError> {
-        if self.retain_existing_record()? {
-            return Ok(false);
-        }
         self.cache.start_write(&self.request)?;
         diagnostic::report(Event::Downloading, Cause::FullResponse);
         let (response, policy, remote) = match self.fetch(earlier_refusal) {
@@ -738,11 +819,9 @@ impl Fill {
             super::remove_record(&self.cache.path(identity.key()))
         })();
         if retired.is_err() {
-            let _ = self.cache.fence_resource_refusal(
-                &self.request.lease,
-                identity,
-                self.request.permit.revision,
-            );
+            // The request only started after its per-resource durable
+            // suspension. A cleanup error must not clear unrelated entries.
+            diagnostic::report(Event::NotCacheable, Cause::WriteFailed);
         }
     }
 

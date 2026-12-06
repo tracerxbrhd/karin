@@ -4,7 +4,7 @@
 use super::*;
 use std::time::SystemTime;
 
-const REFUSED: &str = "user.karin.audio_refused.v1";
+pub(super) const REFUSED: &str = "user.karin.audio_refused.v1";
 
 #[derive(Clone)]
 pub(super) struct HttpRead {
@@ -20,7 +20,7 @@ fn wall_now() -> Result<u64> {
         .map_err(|_| CacheError::NeedsOnline)
 }
 
-fn persisted_refusal(path: &Path) -> Result<bool> {
+pub(super) fn persisted_refusal(path: &Path) -> Result<bool> {
     let header = open_private(&path.join("header"))?;
     match rustix::fs::fgetxattr(&header, REFUSED, &mut [0u8; 1]) {
         Ok(_) | Err(rustix::io::Errno::RANGE) => Ok(true),
@@ -41,17 +41,17 @@ impl AudioCache {
             || state
                 .offline_retiring
                 .contains_key(&admission.identity.key())
+            || Self::network_blocks_offline(&state, lease, admission.identity.key())
         {
             return Err(CacheError::Revoked);
         }
-        let now = wall_now()?;
-        if now < admission.window.checked_unix {
-            return Err(CacheError::NeedsOnline);
-        }
-        if now >= admission.window.expires_unix {
-            return Err(CacheError::Expired);
-        }
-        Ok(())
+        admission
+            .window
+            .check_at(wall_now()?)
+            .map_err(|reason| match reason {
+                http_policy::Reason::FreshnessExpired => CacheError::Expired,
+                _ => CacheError::NeedsOnline,
+            })
     }
 
     pub(super) fn read_private_http(
@@ -66,7 +66,9 @@ impl AudioCache {
         let reader = {
             let mut state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
             self.lease_current_locked(lease, &state)?;
-            if state.offline_retiring.contains_key(&key) {
+            if state.offline_retiring.contains_key(&key)
+                || Self::network_blocks_offline(&state, lease, key)
+            {
                 return Err(CacheError::Revoked);
             }
             state
@@ -84,10 +86,14 @@ impl AudioCache {
         };
         let _io = self.io()?;
         let path = self.path(key);
-        let Some(metadata) = read_http_record(&path)? else {
+        let metadata = match read_http_record(&path)? {
+            Some(metadata) => Some(metadata),
+            None => self.read_suspended_http(key, &path)?,
+        };
+        let Some(metadata) = metadata else {
             return Ok(None);
         };
-        if persisted_refusal(&path)? {
+        if persisted_refusal(&path)? && !self.owned_temporary_marker(key, &path)? {
             return Err(CacheError::Revoked);
         }
         let checked_at = Instant::now();
@@ -111,9 +117,7 @@ impl AudioCache {
             window,
         });
         let deadline = checked_at
-            .checked_add(Duration::from_secs(
-                window.expires_unix - window.checked_unix,
-            ))
+            .checked_add(window.duration())
             .ok_or(CacheError::NeedsOnline)?;
         if Instant::now() >= deadline {
             return Err(CacheError::Expired);
@@ -144,6 +148,7 @@ impl AudioCache {
         state.offline_revision = state.offline_revision.checked_add(1)?;
         let revision = state.offline_revision;
         state.offline_readers.remove(&key);
+        Self::retain_network_fence(state, key);
         state.offline_retiring.insert(key, revision);
         Some(HttpRefusal {
             owner: Arc::downgrade(&self.0),
@@ -207,8 +212,10 @@ impl AudioCache {
                         }
                     }
                     let path = self.path(ticket.key);
-                    if !path.exists() {
-                        break Ok(());
+                    match record_absent(&path) {
+                        Ok(true) => break sync_dir(&self.0.sandbox.path),
+                        Ok(false) => {}
+                        Err(error) => break Err(error),
                     }
                     let marked = (|| {
                         let header = open_private(&path.join("header"))?;
@@ -247,7 +254,7 @@ impl AudioCache {
             return Ok(true);
         }
         drop(state);
-        persisted_refusal(path)
+        Ok(persisted_refusal(path)? && !self.owned_temporary_marker(key, path)?)
     }
 
     /// The caller has received a positive, equivalent CDN representation
@@ -268,15 +275,12 @@ impl AudioCache {
         if !same_media_stamp(media, stamp)? || !same_media_stamp(&file, stamp)? {
             return Err(CacheError::Cancelled);
         }
-        if self
-            .0
-            .state
-            .lock()
-            .map_err(|_| CacheError::Unavailable)?
-            .offline_retiring
-            .contains_key(&key)
         {
-            return Err(CacheError::Revoked);
+            let state = self.0.state.lock().map_err(|_| CacheError::Unavailable)?;
+            if state.offline_retiring.contains_key(&key) || state.network_checks.contains_key(&key)
+            {
+                return Err(CacheError::Revoked);
+            }
         }
         let header = open_private(&path.join("header"))?;
         match rustix::fs::fremovexattr(&header, REFUSED) {

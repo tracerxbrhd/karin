@@ -3,6 +3,7 @@
 //! Workers own complete durable operations; window disposal only drops UI work.
 use super::super::preferences::{PreferencesCallbacks, PreferencesSnapshot, PreferencesView};
 use super::*;
+use crate::i18n::tr;
 use crate::{
     audio_cache::{
         AudioCache, CacheError as AudioError, CachePolicy as AudioPolicy, Lease as AudioLease,
@@ -20,6 +21,24 @@ use std::{
 };
 
 mod offline;
+
+fn storage_error_text(error: StorageError) -> &'static str {
+    tr!(
+        error.user_message(),
+        match error {
+            StorageError::Unavailable =>
+                "Protected storage is unavailable. Sign-in lasts for this session.",
+            StorageError::Locked => "Storage is locked. Unlock the system wallet and try again.",
+            StorageError::Cancelled => "The protected storage operation was canceled.",
+            StorageError::Corrupt => "Karin could not read the saved sign-in. Sign in again.",
+            StorageError::Permission => "The system denied access to protected storage.",
+            StorageError::Timeout => "Protected storage timed out. Try again.",
+            StorageError::Io => "Could not read or update Karin's protected data.",
+            StorageError::Unconfirmed =>
+                "Karin could not verify the saved sign-in change. Try again.",
+        }
+    )
+}
 
 #[cfg(test)]
 use crate::settings::Appearance;
@@ -149,6 +168,10 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn has_audio_store(&self) -> bool {
+        self.audio_root.is_some() || self.audio_cache.is_some()
+    }
+
     pub(super) fn close_to_tray_enabled(&self) -> bool {
         self.ready && !self.closed && self.values.close_to_tray
     }
@@ -188,7 +211,7 @@ impl State {
             .build();
         let spinner = gtk::Spinner::new();
         spinner.set_valign(gtk::Align::Center);
-        let retry_button = gtk::Button::with_label("Повторить");
+        let retry_button = gtk::Button::with_label(tr!("Повторить", "Retry"));
         retry_button.set_valign(gtk::Align::Center);
         retry_button.set_widget_name("session-persistence-retry");
         row.add_suffix(&spinner);
@@ -267,9 +290,15 @@ impl State {
             purge_after_forget: false,
             barrier_confirmed: false,
             status: if enabled {
-                "Проверяем доступность сохранённого входа…"
+                tr!(
+                    "Проверяем доступность сохранённого входа…",
+                    "Checking whether saved sign-in is available…"
+                )
             } else {
-                "Локальная проверка: вход и настройки не записываются на диск."
+                tr!(
+                    "Локальная проверка: вход и настройки не записываются на диск.",
+                    "This local check keeps sign-in and preferences in memory."
+                )
             }
             .into(),
             message: None,
@@ -277,7 +306,7 @@ impl State {
         }
     }
     #[cfg(test)]
-    fn for_testing(
+    pub(super) fn for_testing(
         settings: SettingsStore,
         credentials: CredentialStore,
         cache: Option<Cache>,
@@ -317,6 +346,20 @@ impl State {
             && !self.audio_purge_pending
             && !self.closed
     }
+    fn audio_network_scope(&self) -> Option<&AccountScope> {
+        // A live validated account can stream while its credential is being
+        // saved. Keep the scope for recording network refusals, while the
+        // credential barrier and shared budget still block cache reuse and fills.
+        self.scope.as_ref().filter(|_| {
+            self.ready
+                && !self.closed
+                && !self.audio_purge_pending
+                && (!self.values.forget_pending
+                    || self.phase == Phase::Save
+                    || self.retry == Retry::Save)
+        })
+    }
+
     fn audio_policy(&self) -> AudioPolicy {
         // The shared coordinator owns the byte budget. This fallback policy
         // exists only for isolated standalone stores used by diagnostics.
@@ -461,7 +504,11 @@ impl Controller {
             if WorkFence::active() {
                 p.started = true;
                 p.phase = Phase::Setup;
-                p.status = "Завершаем сохранение предыдущего окна…".into();
+                p.status = tr!(
+                    "Завершаем сохранение предыдущего окна…",
+                    "Finishing save from the previous window…"
+                )
+                .into();
                 drop(p);
                 self.render_persistence();
                 let weak = Rc::downgrade(self);
@@ -491,7 +538,7 @@ impl Controller {
             p.phase = Phase::Setup;
             p.operation = p.operation.wrapping_add(1);
             p.retry = Retry::None;
-            p.status = "Загружаем настройки…".into();
+            p.status = tr!("Загружаем настройки…", "Loading settings…").into();
             (
                 p.operation,
                 p.injected.take(),
@@ -551,7 +598,7 @@ impl Controller {
                             match initial.audio_cache {
                                 Ok(cache) => p.audio_cache = cache,
                                 Err(_) => {
-                                    p.cache_message = Some("Кеш недоступен. Проверку можно повторить в настройках; онлайн-воспроизведение продолжает работать.".into());
+                                    p.cache_message = Some(tr!("Кеш недоступен. Проверку можно повторить в настройках; онлайн-воспроизведение продолжает работать.", "Cache unavailable. You can try checking it again in Preferences. Online playback remains available.").into());
                                     p.cache_retry = Some(CacheTask::Usage);
                                 }
                             }
@@ -568,15 +615,15 @@ impl Controller {
                                     if loaded.status == LoadStatus::RecoveredCorrupt {
                                         p.values.remember_login = false;
                                         p.values.forget_pending = true;
-                                        p.message = Some("Повреждённые настройки восстановлены. Старый сохранённый вход не используется; завершаем его безопасную очистку.".into());
+                                        p.message = Some(tr!("Повреждённые настройки восстановлены. Старый сохранённый вход не используется; завершаем его безопасную очистку.", "Karin recovered the damaged preferences and is clearing the previous saved sign-in.").into());
                                     }
                                 }
                                 Err(_) => {
                                     p.ready = false;
                                     p.restore_allowed = false;
                                     p.retry = Retry::Setup;
-                                    p.status = "Настройки недоступны; автоматическое восстановление входа отключено.".into();
-                                    p.message = Some("Можно войти на время текущего запуска. Проверьте доступ к приватному каталогу настроек и повторите попытку.".into());
+                                    p.status = tr!("Настройки недоступны; автоматическое восстановление входа отключено.", "Preferences unavailable. Automatic sign-in is off.").into();
+                                    p.message = Some(tr!("Можно войти на время текущего запуска. Проверьте доступ к приватному каталогу настроек и повторите попытку.", "You can sign in for this session. Check access to the private preferences folder and try again.").into());
                                 }
                             }
                         }
@@ -606,8 +653,8 @@ impl Controller {
                         p.phase = Phase::Idle;
                         p.ready = false;
                         p.retry = Retry::Setup;
-                        p.status = "Настройки недоступны; вход действует только в этом запуске.".into();
-                        p.message = Some("Постоянное хранение отключено до успешной загрузки настроек.".into());
+                        p.status = tr!("Настройки недоступны; вход действует только в этом запуске.", "Preferences unavailable. You can sign in for this session.").into();
+                        p.message = Some(tr!("Постоянное хранение отключено до успешной загрузки настроек.", "Saving is disabled until Karin loads preferences.").into());
                         drop(p);
                         this.apply_persistence_policy();
                         this.render_persistence();
@@ -626,7 +673,11 @@ impl Controller {
             p.phase = Phase::Probe;
             p.operation = p.operation.wrapping_add(1);
             p.retry = Retry::None;
-            p.status = "Проверяем защищённое хранилище…".into();
+            p.status = tr!(
+                "Проверяем защищённое хранилище…",
+                "Checking protected storage…"
+            )
+            .into();
             (manager, ticket, p.operation)
         };
         self.render_persistence();
@@ -644,8 +695,8 @@ impl Controller {
                         p.supported = true;
                         p.phase = Phase::Idle;
                         p.status = match kind {
-                            BackendKind::SecretService => "Защищённое хранилище системы доступно.",
-                            BackendKind::SecretPortal => "Интерфейс Secret Portal доступен; сохранение проверяется отдельно.",
+                            BackendKind::SecretService => tr!("Защищённое хранилище системы доступно.", "System protected storage is available."),
+                            BackendKind::SecretPortal => tr!("Интерфейс Secret Portal доступен; сохранение проверяется отдельно.", "The Secret Portal is available. Karin checks saved sign-in separately."),
                         }.into();
                         true
                     }
@@ -654,7 +705,7 @@ impl Controller {
                         p.supported = matches!(error, StorageError::Locked | StorageError::Permission);
                         p.phase = Phase::Idle;
                         p.retry = Retry::Restore;
-                        p.status = error.user_message().into();
+                        p.status = storage_error_text(error).into();
                         false
                     }
                     Err(()) => {
@@ -662,7 +713,7 @@ impl Controller {
                         p.supported = false;
                         p.phase = Phase::Idle;
                         p.retry = Retry::Restore;
-                        p.status = "Не удалось проверить защищённое хранилище. Можно войти на время этого запуска.".into();
+                        p.status = tr!("Не удалось проверить защищённое хранилище. Можно войти на время этого запуска.", "Could not check protected storage. You can sign in for this session.").into();
                         false
                     }
                 };
@@ -678,7 +729,7 @@ impl Controller {
                         this.restore_persistent_session();
                     } else {
                         let mut p = this.persistence.borrow_mut();
-                        p.status = "Вход не восстанавливается автоматически. Войдите в свой аккаунт.".into();
+                        p.status = tr!("Вход не восстанавливается автоматически. Войдите в свой аккаунт.", "Automatic sign-in is off. Sign in to your account.").into();
                         drop(p);
                         this.render_persistence();
                     }
@@ -701,7 +752,7 @@ impl Controller {
             p.operation = p.operation.wrapping_add(1);
             p.phase = Phase::Restore;
             p.retry = Retry::None;
-            p.status = "Восстанавливаем вход…".into();
+            p.status = tr!("Восстанавливаем вход…", "Restoring sign-in…").into();
             (manager, ticket, p.operation)
         };
         self.render_persistence();
@@ -717,7 +768,7 @@ impl Controller {
                     Ok(Ok(Some(token))) => {
                         let mut p = this.persistence.borrow_mut();
                         p.restore_ticket = Some(task.1);
-                        p.status = "Проверяем сохранённый вход в Яндекс Музыке…".into();
+                        p.status = tr!("Проверяем сохранённый вход в Яндекс Музыке…", "Checking saved sign-in with Yandex Music…").into();
                         drop(p);
                         this.render_persistence();
                         this.authenticate(token);
@@ -726,7 +777,7 @@ impl Controller {
                         let mut p = this.persistence.borrow_mut();
                         p.phase = Phase::Idle;
                         p.retry = Retry::None;
-                        p.status = "Сохранённого входа пока нет. Войдите в свой аккаунт.".into();
+                        p.status = tr!("Сохранённого входа пока нет. Войдите в свой аккаунт.", "There is no saved sign-in. Sign in to your account.").into();
                         drop(p);
                         this.render_persistence();
                     }
@@ -734,7 +785,7 @@ impl Controller {
                         let mut p = this.persistence.borrow_mut();
                         p.phase = Phase::Idle;
                         p.retry = Retry::Restore;
-                        p.status = error.user_message().into();
+                        p.status = storage_error_text(error).into();
                         p.supported = !matches!(error, StorageError::Unavailable);
                         drop(p);
                         if error == StorageError::Unconfirmed {
@@ -747,7 +798,7 @@ impl Controller {
                         let mut p = this.persistence.borrow_mut();
                         p.phase = Phase::Idle;
                         p.retry = Retry::Restore;
-                        p.status = "Восстановление входа не завершилось. Повторите попытку или войдите снова.".into();
+                        p.status = tr!("Восстановление входа не завершилось. Повторите попытку или войдите снова.", "Could not restore sign-in. Retry or sign in again.").into();
                         drop(p);
                         this.render_persistence();
                     }
@@ -798,9 +849,17 @@ impl Controller {
                     self.start_playback_restore(playback_scope);
                     return;
                 }
-                p.status = "Вход восстановлен и проверен Яндекс Музыкой.".into();
+                p.status = tr!(
+                    "Вход восстановлен и проверен Яндекс Музыкой.",
+                    "Saved sign-in restored and verified by Yandex Music."
+                )
+                .into();
             } else {
-                p.status = "Текущий вход проверен; сохранение сессии не подтверждено.".into();
+                p.status = tr!(
+                    "Текущий вход проверен; сохранение сессии не подтверждено.",
+                    "Current sign-in verified. Karin could not confirm that it was saved."
+                )
+                .into();
                 p.retry = Retry::Save;
             }
             drop(p);
@@ -809,7 +868,11 @@ impl Controller {
             self.persist_current_session();
         } else {
             let mut p = self.persistence.borrow_mut();
-            p.status = "Вход действует до закрытия Karin. Запоминание входа выключено.".into();
+            p.status = tr!(
+                "Вход действует до закрытия Karin. Запоминание входа выключено.",
+                "Sign-in lasts until you quit Karin. Remember Sign-In is off."
+            )
+            .into();
             drop(p);
             self.render_persistence();
         }
@@ -818,7 +881,7 @@ impl Controller {
     }
     pub(super) fn session_validation_failed(self: &Rc<Self>, error: MusicError) {
         self.retire_playback_restore();
-        let revoked = error == MusicError::Unauthenticated || error.confirms_access_refusal();
+        let revoked = error.confirms_access_refusal();
         let restored = {
             let mut p = self.persistence.borrow_mut();
             if !p.enabled {
@@ -851,18 +914,20 @@ impl Controller {
         }
         if revoked {
             let mut p = self.persistence.borrow_mut();
-            p.status =
-                "Сохранённый вход больше не принят Яндекс Музыкой. Удаляем его с устройства."
-                    .into();
+            p.status = tr!(
+                "Сохранённый вход больше не принят Яндекс Музыкой. Удаляем его с устройства.",
+                "Yandex Music refused the saved sign-in. Karin is removing it from this device."
+            )
+            .into();
             drop(p);
             self.forget_persistent_session(false);
         } else {
             let mut p = self.persistence.borrow_mut();
             p.retry = Retry::Restore;
             p.status = if matches!(error, MusicError::Network | MusicError::Timeout) {
-                "Не удалось проверить сохранённый вход из-за сети. Он сохранён; можно повторить проверку или войти снова."
+                tr!("Не удалось проверить сохранённый вход из-за сети. Он сохранён; можно повторить проверку или войти снова.", "A network issue prevented Karin from checking the saved sign-in. It is still saved. Retry the check or sign in again.")
             } else {
-                "Яндекс Музыка не подтвердила доступ для сохранённого входа. Повторите проверку или войдите снова."
+                tr!("Яндекс Музыка не подтвердила доступ для сохранённого входа. Повторите проверку или войдите снова.", "Yandex Music could not confirm access for the saved sign-in. Retry the check or sign in again.")
             }.into();
             drop(p);
             self.render_persistence();
@@ -894,7 +959,7 @@ impl Controller {
             {
                 if p.enabled && !p.values.forget_pending {
                     p.phase = Phase::Idle;
-                    p.status="Вход действует в этом запуске. Защищённое сохранение недоступно или выключено.".into();
+                    p.status=tr!("Вход действует в этом запуске. Защищённое сохранение недоступно или выключено.", "Sign-in lasts for this session. Protected storage is unavailable or turned off.").into();
                 }
                 drop(p);
                 self.render_persistence();
@@ -904,7 +969,13 @@ impl Controller {
                 return;
             };
             let Ok(save) = settings.reserve_save() else {
-                p.message = Some("Не удалось подготовить защиту сохранённого входа.".into());
+                p.message = Some(
+                    tr!(
+                        "Не удалось подготовить защиту сохранённого входа.",
+                        "Could not prepare protection for the saved sign-in."
+                    )
+                    .into(),
+                );
                 return;
             };
             let ticket = manager.begin();
@@ -917,7 +988,11 @@ impl Controller {
             p.operation = p.operation.wrapping_add(1);
             p.phase = Phase::Save;
             p.retry = Retry::None;
-            p.status = "Сохраняем проверенный вход в защищённом хранилище…".into();
+            p.status = tr!(
+                "Сохраняем проверенный вход в защищённом хранилище…",
+                "Saving verified sign-in in protected storage…"
+            )
+            .into();
             (
                 manager,
                 ticket,
@@ -973,26 +1048,26 @@ impl Controller {
                         p.values.forget_pending = false;
                         p.supported = true;
                         p.retry = Retry::None;
-                        p.status = "Вход сохранён в защищённом хранилище. При следующем запуске он будет проверен заново.".into();
+                        p.status = tr!("Вход сохранён в защищённом хранилище. При следующем запуске он будет проверен заново.", "Sign-in saved in protected storage. Karin will verify it again the next time it starts.").into();
                     }
                     Ok((barrier, stored, settings)) => {
                         p.barrier_confirmed = barrier;
                         p.values.forget_pending = true;
                         p.retry = Retry::Save;
                         p.status = if !barrier {
-                            "Вход работает в памяти, но защиту сохранения не удалось записать. Постоянный вход не подтверждён.".into()
+                            tr!("Вход работает в памяти, но защиту сохранения не удалось записать. Постоянный вход не подтверждён.", "The current session is in memory. Karin could not write protection for the saved sign-in, so saving is unverified.").into()
                         } else if let Err(error) = stored {
-                            error.user_message().into()
+                            storage_error_text(error).into()
                         } else if settings.is_err() {
-                            "Вход сохранён, но завершение операции не удалось записать. Автоматическое восстановление приостановлено до проверки.".into()
+                            tr!("Вход сохранён, но завершение операции не удалось записать. Автоматическое восстановление приостановлено до проверки.", "Karin saved the sign-in but could not record completion. Automatic sign-in is paused until verified.").into()
                         } else {
-                            "Сохранение входа не подтверждено.".into()
+                            tr!("Сохранение входа не подтверждено.", "Karin could not verify the saved sign-in.").into()
                         };
                     }
                     Err(()) => {
                         p.values.forget_pending = true;
                         p.retry = Retry::Save;
-                        p.status = "Не удалось подтвердить сохранение входа. Текущий сеанс продолжает работать.".into();
+                        p.status = tr!("Не удалось подтвердить сохранение входа. Текущий сеанс продолжает работать.", "Could not confirm that sign-in was saved. Your current session continues.").into();
                     }
                 }
                 drop(p);
@@ -1032,6 +1107,19 @@ impl Controller {
         let p = self.persistence.borrow();
         p.enabled && (p.critical || matches!(p.phase, Phase::Setup | Phase::Probe | Phase::Restore))
     }
+
+    pub(super) fn unbind_expired_session(&self) {
+        self.retire_playback_restore();
+        let mut p = self.persistence.borrow_mut();
+        p.scope = None;
+        if let Some(cache) = &p.cache {
+            cache.bind(None);
+        }
+        if let Some(audio) = &p.audio_cache {
+            let _ = audio.bind(None);
+        }
+    }
+
     pub(super) fn begin_forget_session(self: &Rc<Self>) {
         {
             let mut p = self.persistence.borrow_mut();
@@ -1088,9 +1176,15 @@ impl Controller {
             p.phase = Phase::Forget;
             p.retry = Retry::None;
             p.status = if purge {
-                "Удаляем сохранённый вход и личные данные с устройства…"
+                tr!(
+                    "Удаляем сохранённый вход и личные данные с устройства…",
+                    "Removing the saved sign-in and private data from this device…"
+                )
             } else {
-                "Удаляем сохранённый вход. Текущий сеанс может продолжать работу."
+                tr!(
+                    "Удаляем сохранённый вход. Текущий сеанс может продолжать работу.",
+                    "Removing the saved sign-in. Your current session can continue."
+                )
             }
             .into();
             if let Some(cache) = &p.cache {
@@ -1206,20 +1300,20 @@ impl Controller {
                             Retry::None
                         };
                         p.status = if this.model.borrow().account_valid {
-                            "Сохранённый вход удалён. Текущий сеанс продолжает работу."
+                            tr!("Сохранённый вход удалён. Текущий сеанс продолжает работу.", "Saved sign-in removed. Your current session continues.")
                         } else {
-                            "Сохранённый вход и запрошенные личные данные удалены с устройства."
+                            tr!("Сохранённый вход и запрошенные личные данные удалены с устройства.", "Removed the saved sign-in and the requested private data from this device.")
                         }.into();
                     } else {
                         p.retry = Retry::Forget;
                         p.status = if !result.barrier {
-                            "Не удалось сохранить защиту от повторного входа. Окончательный выход не подтверждён."
+                            tr!("Не удалось сохранить защиту от повторного входа. Окончательный выход не подтверждён.", "Karin could not save the sign-in restoration block. Sign-out is unverified.")
                         } else if result.deletion.is_err() {
-                            "Не удалось подтвердить удаление сохранённого входа. Он не будет восстанавливаться автоматически; повторите очистку."
+                            tr!("Не удалось подтвердить удаление сохранённого входа. Он не будет восстанавливаться автоматически; повторите очистку.", "Karin could not verify removal of the saved sign-in. Automatic sign-in is off. Retry the cleanup.")
                         } else if result.cache.is_err() {
-                            "Вход удалён, но очистка личных данных не завершена. Повторите очистку."
+                            tr!("Вход удалён, но очистка личных данных не завершена. Повторите очистку.", "Karin removed the saved sign-in but could not finish clearing private data. Retry the cleanup.")
                         } else {
-                            "Данные удалены, но завершение операции не удалось записать. Повторите проверку."
+                            tr!("Данные удалены, но завершение операции не удалось записать. Повторите проверку.", "Karin removed the data but could not record completion. Retry the check.")
                         }.into();
                     }
                 }
@@ -1288,7 +1382,7 @@ impl Controller {
         p.audio_cache = Some(cache);
     }
     pub(super) fn audio_cache_binding(&self) -> Option<(AudioCache, AudioLease)> {
-        if !self.persistence.borrow().values.cache_enabled {
+        if !self.persistence.borrow().cache_admission_enabled() {
             return None;
         }
         self.audio_cache_scope_binding()
@@ -1297,14 +1391,10 @@ impl Controller {
     /// Keep confirmed-denial retirement scoped even while cache reuse is disabled.
     pub(super) fn audio_cache_scope_binding(&self) -> Option<(AudioCache, AudioLease)> {
         let p = self.persistence.borrow();
-        if p.closed || !p.ready || p.values.forget_pending || p.audio_purge_pending {
-            return None;
-        }
+        let scope = p.audio_network_scope()?;
         let cache = p.audio_cache.clone()?;
         let lease = cache.lease()?;
-        lease
-            .matches_scope(p.scope.as_ref()?)
-            .then_some((cache, lease))
+        lease.matches_scope(scope).then_some((cache, lease))
     }
     fn apply_persistence_policy(&self) {
         let p = self.persistence.borrow();
@@ -1326,16 +1416,15 @@ impl Controller {
                 // request_audio_purge owns this fence. Reapplying appearance
                 // or other preferences must not refence a completed worker
                 // before GTK receives its successful cleanup result.
-            } else if !p.ready || p.values.forget_pending {
-                let _ = cache.bind(None);
             } else {
-                let current = match (cache.lease(), p.scope.as_ref()) {
+                let scope = p.audio_network_scope();
+                let current = match (cache.lease(), scope) {
                     (Some(lease), Some(scope)) => lease.matches_scope(scope),
                     (None, None) => true,
                     _ => false,
                 };
                 if !current {
-                    let _ = cache.bind(p.scope.clone());
+                    let _ = cache.bind(scope.cloned());
                 }
             }
         }
@@ -1379,9 +1468,9 @@ impl Controller {
             },
         );
         p.row.set_subtitle(if p.values.forget_pending && !p.barrier_confirmed {
-            "Постоянное хранение приостановлено. Завершение операции на устройстве ещё не подтверждено."
+            tr!("Постоянное хранение приостановлено. Завершение операции на устройстве ещё не подтверждено.", "Saving to disk is paused until Karin verifies completion on this device.")
         } else if p.values.forget_pending {
-            "Автоматическое восстановление и постоянный кеш приостановлены до подтверждения очистки."
+            tr!("Автоматическое восстановление и постоянный кеш приостановлены до подтверждения очистки.", "Automatic sign-in and the disk cache are paused until cleanup is verified.")
         } else {
             ""
         });
@@ -1528,10 +1617,7 @@ impl Controller {
                 if !p.audio_purge_pending
                     && let Some(audio) = &p.audio_cache
                 {
-                    let scope = (!p.values.forget_pending)
-                        .then(|| p.scope.clone())
-                        .flatten();
-                    let _ = audio.bind(scope);
+                    let _ = audio.bind(p.audio_network_scope().cloned());
                 }
             }
             (
@@ -1634,7 +1720,13 @@ impl Controller {
                 return;
             };
             let Ok(ticket) = settings.reserve_save() else {
-                p.message = Some("Не удалось подготовить сохранение настроек.".into());
+                p.message = Some(
+                    tr!(
+                        "Не удалось подготовить сохранение настроек.",
+                        "Could not prepare to save preferences."
+                    )
+                    .into(),
+                );
                 return;
             };
             p.settings_dirty = false;
@@ -1653,7 +1745,7 @@ impl Controller {
                 }
                 p.settings_busy = false;
                 if !matches!(result, Ok(Ok(true))) {
-                    p.message = Some("Настройки не сохранены. Изменения действуют в этом запуске; повторите попытку после проверки каталога настроек.".into());
+                    p.message = Some(tr!("Настройки не сохранены. Изменения действуют в этом запуске; повторите попытку после проверки каталога настроек.", "Preferences could not be saved. Changes apply for this session. Check the preferences folder and try again.").into());
                     p.retry = Retry::Settings;
                 } else {
                     p.message = None;
@@ -1710,8 +1802,13 @@ impl Controller {
             p.cache_retry = None;
             p.cache_operation = p.cache_operation.wrapping_add(1);
             if matches!(kind, CacheTask::Clear) {
-                p.cache_message =
-                    Some("Очищаем кеш. Текущий вход и воспроизведение сохраняются.".into());
+                p.cache_message = Some(
+                    tr!(
+                        "Очищаем кеш. Текущий вход и воспроизведение сохраняются.",
+                        "Clearing the cache. Your current sign-in and playback continue."
+                    )
+                    .into(),
+                );
             }
             (
                 p.cache.clone(),
@@ -1803,13 +1900,13 @@ impl Controller {
                 p.cache_retry = (!success).then_some(kind);
                 if success {
                     p.cache_message = if audio_clear && !p.audio_purge_pending {
-                        Some("Кеш очищен. Текущий вход и воспроизведение продолжаются.".into())
+                        Some(tr!("Кеш очищен. Текущий вход и воспроизведение продолжаются.", "Cache cleared. Your current sign-in and playback continue.").into())
                     } else { None };
                 } else {
                     p.cache_message = Some(match kind {
-                        CacheTask::Usage => "Не удалось определить размер приватного кеша. Повторите проверку хранилища.",
-                        CacheTask::Trim => "Не удалось применить ограничение размера кеша. Повторите проверку хранилища.",
-                        CacheTask::Clear => "Не удалось полностью очистить кеш. Повторите попытку.",
+                        CacheTask::Usage => tr!("Не удалось определить размер приватного кеша. Повторите проверку хранилища.", "Could not determine private cache size. Check storage again."),
+                        CacheTask::Trim => tr!("Не удалось применить ограничение размера кеша. Повторите проверку хранилища.", "Could not apply the cache size limit. Check storage again."),
+                        CacheTask::Clear => tr!("Не удалось полностью очистить кеш. Повторите попытку.", "Could not finish clearing the cache. Try again."),
                     }.into());
                 }
                 let trim = p.cache_trim_pending;
@@ -1872,7 +1969,7 @@ impl Controller {
                 monitor.disconnect(watch);
             }
             if let Some(cache) = p.audio_cache.take() {
-                let _ = cache.fence();
+                let _ = cache.fence_for_shutdown();
             }
             if let Some(cache) = &p.cache {
                 cache.bind(None);

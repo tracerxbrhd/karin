@@ -3,6 +3,7 @@
 //! remote contract; this module never constructs URLs, diffs or optimistic data.
 
 use super::*;
+use crate::i18n::{Text, tr, tr_format};
 use crate::music::{
     PlaylistId,
     interactions::InteractionError,
@@ -16,7 +17,10 @@ pub(super) type RowRemoval = (
     std::rc::Weak<continuous_loading::TrackFeed>,
     PlaylistTrackRemoval,
 );
-const REMOVAL_PENDING: &str = "Удаляем выбранную позицию и проверяем состав плейлиста…";
+const REMOVAL_PENDING: Text = Text::new(
+    "Удаляем выбранную позицию и проверяем состав плейлиста…",
+    "Removing the selected item and checking the playlist…",
+);
 
 fn reconcile_track_removal(error: InteractionError) -> bool {
     matches!(
@@ -121,10 +125,13 @@ impl Form {
         let other_busy = this.mutation_busy.get() && !self.state.busy.get();
         if other_busy && !self.state.uncertain.get() {
             self.state.waiting_other.set(true);
-            self.message("Другая правка библиотеки ещё выполняется. Действия станут доступны после её завершения.", false);
+            self.message(tr!("Другая правка библиотеки ещё выполняется. Действия станут доступны после её завершения.", "Another library edit is in progress. You can edit when it finishes."), false);
         } else if self.state.waiting_other.replace(false) && !self.state.uncertain.get() {
             self.message(
-                "Можно продолжить. Каждое изменение проверяется на сервере.",
+                tr!(
+                    "Можно продолжить. Каждое изменение проверяется на сервере.",
+                    "You can continue. Karin checks each change with the service."
+                ),
                 false,
             );
         }
@@ -176,7 +183,7 @@ impl Controller {
         popover: &gtk::Popover,
         (feed, removal): RowRemoval,
     ) -> gtk::Button {
-        let button = gtk::Button::with_label("Удалить из плейлиста");
+        let button = gtk::Button::with_label(tr!("Удалить из плейлиста", "Remove from Playlist"));
         button.set_widget_name("music-track-remove-playlist");
         button.add_css_class("flat");
         let close = popover.downgrade();
@@ -202,12 +209,13 @@ impl Controller {
         removal: PlaylistTrackRemoval,
     ) {
         if self.mutation_busy.replace(true) {
-            self.widgets.status.set_subtitle(
+            self.widgets.status.set_subtitle(tr!(
                 "Другая правка библиотеки ещё выполняется. Повторите действие после её завершения.",
-            );
+                "Another library edit is in progress. Try again when it finishes."
+            ));
             return;
         }
-        self.widgets.status.set_subtitle(REMOVAL_PENDING);
+        self.widgets.status.set_subtitle(REMOVAL_PENDING.get());
         let cache = self.persistent_cache();
         self.invalidate_creation_reads();
         let feed = Rc::downgrade(&feed);
@@ -237,7 +245,7 @@ impl Controller {
             move |this, result| {
                 this.mutation_busy.set(false);
                 this.invalidate_creation_reads();
-                if this.widgets.status.subtitle().as_deref() == Some(REMOVAL_PENDING) {
+                if this.widgets.status.subtitle().as_deref() == Some(REMOVAL_PENDING.get()) {
                     this.widgets.status.set_subtitle("");
                 }
                 let (result, latest) = result.unwrap_or_else(|error| (Err(error.into()), None));
@@ -262,11 +270,11 @@ impl Controller {
                 let (playlist, message) = match result {
                     Ok(PlaylistMutationOutcome::Confirmed(snapshot)) => (
                         Some(snapshot.playlist),
-                        "Трек удалён. Состав плейлиста подтверждён.",
+                        tr!("Трек удалён. Состав плейлиста подтверждён.", "Track removed. Karin verified the playlist contents."),
                     ),
                     Err(InteractionError::Conflict) => (
                         latest,
-                        "Плейлист изменился. Проверьте актуальный состав и повторите действие.",
+                        tr!("Плейлист изменился. Проверьте актуальный состав и повторите действие.", "The playlist changed. Check its current contents and try again."),
                     ),
                     Err(
                         InteractionError::ConfirmationUnavailable
@@ -274,7 +282,7 @@ impl Controller {
                         | InteractionError::WriteOutcomeUnknown,
                     ) => (
                         latest,
-                        "Удаление не подтверждено. Проверьте состав плейлиста перед новой правкой.",
+                        tr!("Удаление не подтверждено. Проверьте состав плейлиста перед новой правкой.", "Karin could not verify removal. Check the playlist contents before editing again."),
                     ),
                     Err(InteractionError::Music(
                         error @ (MusicError::AccessDenied | MusicError::Unauthenticated),
@@ -355,7 +363,7 @@ impl Controller {
         if !owned {
             return;
         }
-        let button = gtk::Button::with_label("Управление плейлистом");
+        let button = gtk::Button::with_label(tr!("Управление плейлистом", "Manage Playlist"));
         button.set_widget_name("music-playlist-manage");
         self.playlist_management.borrow_mut().detail_anchor = button.downgrade();
         self.playlist_management.borrow_mut().detail_id = Some(playlist.id.clone());
@@ -403,9 +411,9 @@ impl Controller {
         let picker = matches!(mode, Mode::Picker(_));
         let dialog = adw::Dialog::builder()
             .title(if picker {
-                "Добавить в плейлист"
+                tr!("Добавить в плейлист", "Add to Playlist")
             } else {
-                "Управление плейлистом"
+                tr!("Управление плейлистом", "Manage Playlist")
             })
             .content_width(560)
             .content_height(620)
@@ -413,7 +421,7 @@ impl Controller {
         dialog.set_widget_name("music-playlist-manage-dialog");
         let toolbar = adw::ToolbarView::new();
         let header = adw::HeaderBar::new();
-        let close = gtk::Button::with_label("Закрыть");
+        let close = gtk::Button::with_label(tr!("Закрыть", "Close"));
         close.set_widget_name("music-playlist-manage-close");
         header.pack_start(&close);
         toolbar.add_top_bar(&header);
@@ -421,9 +429,15 @@ impl Controller {
         super::super::margins(&body, 18);
         let message = text(
             if picker {
-                "Выберите свой плейлист. Добавление выполняется один раз и проверяется на сервере."
+                tr!(
+                    "Выберите свой плейлист. Добавление выполняется один раз и проверяется на сервере.",
+                    "Choose a playlist you own. Karin adds the item once and checks the result with the service."
+                )
             } else {
-                "Загружаем актуальную версию и все позиции плейлиста…"
+                tr!(
+                    "Загружаем актуальную версию и все позиции плейлиста…",
+                    "Loading the current playlist version and all items…"
+                )
             },
             "dim-label",
         );
@@ -437,9 +451,9 @@ impl Controller {
         spinner.set_halign(gtk::Align::Start);
         body.append(&spinner);
         let refresh = gtk::Button::with_label(if picker {
-            "Обновить мои плейлисты"
+            tr!("Обновить мои плейлисты", "Refresh My Playlists")
         } else {
-            "Обновить с сервера"
+            tr!("Обновить с сервера", "Refresh from Server")
         });
         refresh.set_widget_name("music-playlist-manage-refresh");
         refresh.set_halign(gtk::Align::Start);
@@ -448,18 +462,18 @@ impl Controller {
         controls.set_sensitive(false);
         body.append(&controls);
         let title = adw::EntryRow::new();
-        title.set_title("Название плейлиста");
+        title.set_title(tr!("Название плейлиста", "Playlist Name"));
         title.set_widget_name("music-playlist-manage-rename-title");
-        let rename = gtk::Button::with_label("Сохранить название");
+        let rename = gtk::Button::with_label(tr!("Сохранить название", "Save Name"));
         rename.set_widget_name("music-playlist-manage-rename");
         rename.set_halign(gtk::Align::Start);
         let visibility = adw::ComboRow::new();
         visibility.set_widget_name("music-playlist-manage-visibility");
-        visibility.set_title("Кому доступен плейлист");
+        visibility.set_title(tr!("Кому доступен плейлист", "Playlist Access"));
         visibility.set_model(Some(&gtk::StringList::new(&[
-            "Только я",
-            "Все",
-            "Неизвестно",
+            tr!("Только я", "Only Me"),
+            tr!("Все", "All"),
+            tr!("Неизвестно", "Unknown"),
         ])));
         visibility.set_selected(2);
         if !picker {
@@ -550,12 +564,12 @@ impl Controller {
                 {
                     if valid_title(&title.text()) {
                         form.message(
-                            "Название можно сохранить. Каждое изменение проверяется на сервере.",
+                            tr!("Название можно сохранить. Каждое изменение проверяется на сервере.", "You can save the name. Karin checks each change with the service."),
                             false,
                         );
                     } else {
                         form.message(
-                            "Введите название от 1 до 200 символов без переносов строк.",
+                            tr!("Введите название от 1 до 200 символов без переносов строк.", "Enter a name of 1–200 characters without line breaks."),
                             true,
                         );
                     }
@@ -575,7 +589,10 @@ impl Controller {
                         );
                     } else {
                         form.message(
-                            "Введите название от 1 до 200 символов без переносов строк.",
+                            tr!(
+                                "Введите название от 1 до 200 символов без переносов строк.",
+                                "Enter a name of 1–200 characters without line breaks."
+                            ),
                             true,
                         );
                     }
@@ -595,11 +612,11 @@ impl Controller {
                     _ => None,
                 };
                 row.set_subtitle(match desired {
-                    Some(PlaylistVisibility::Private) => "Личный плейлист виден только вам.",
+                    Some(PlaylistVisibility::Private) => tr!("Личный плейлист виден только вам.", "Only you can see a private playlist."),
                     Some(PlaylistVisibility::Public) => {
-                        "Открытый плейлист доступен другим пользователям."
+                        tr!("Открытый плейлист доступен другим пользователям.", "Other users can see a public playlist.")
                     }
-                    None => "Сервис не сообщил доступ. Значение не подставляется автоматически.",
+                    None => tr!("Сервис не сообщил доступ. Значение не подставляется автоматически.", "The service did not report who can access this playlist. Select an option to set access."),
                 });
                 let current = form
                     .state
@@ -663,7 +680,10 @@ impl Controller {
         }
         if self.playlist_management.borrow().reading {
             form.message(
-                "Предыдущее чтение ещё выполняется. Нажмите «Обновить» после его завершения.",
+                tr!(
+                    "Предыдущее чтение ещё выполняется. Нажмите «Обновить» после его завершения.",
+                    "The previous request is still in progress. Select Refresh when it finishes."
+                ),
                 false,
             );
             return;
@@ -680,7 +700,13 @@ impl Controller {
             return;
         }
         self.playlist_management.borrow_mut().reading = true;
-        form.message("Загружаем актуальные данные с сервера…", false);
+        form.message(
+            tr!(
+                "Загружаем актуальные данные с сервера…",
+                "Refreshing data from the server…"
+            ),
+            false,
+        );
         form.sync();
         let mode = form.state.mode.clone();
         let reconcile = form.state.uncertain.get();
@@ -732,21 +758,27 @@ impl Controller {
                                         .track
                                         .as_ref()
                                         .map(|track| track.title.as_str())
-                                        .unwrap_or("Нет сведений о треке"),
+                                        .unwrap_or(tr!(
+                                            "Нет сведений о треке",
+                                            "No track information"
+                                        )),
                                     "body",
                                 ));
                             }
                             if snapshot.entries.len() > 50 {
-                                controls.append(&text("Показаны первые 50 позиций. Полный состав доступен в разделе «Плейлисты».", "dim-label"));
+                                controls.append(&text(tr!("Показаны первые 50 позиций. Полный состав доступен в разделе «Плейлисты».", "Showing the first 50 items. See Playlists for the full list."), "dim-label"));
                             }
                         }
                         form.state.completed.set(true);
-                        form.message("Актуальный состав прочитан с сервера. Проверьте список: повторная отправка не выполнялась. Можно закрыть окно.", false);
+                        form.message(tr!("Актуальный состав прочитан с сервера. Проверьте список: повторная отправка не выполнялась. Можно закрыть окно.", "Current contents loaded from the server. Check the list. Karin sent no new edits. You can close the window."), false);
                     } else {
                         form.state.uncertain.set(false);
                         this.render_playlist_editor(&form, snapshot);
                         form.message(
-                            "Данные обновлены. Каждое изменение проверяется на сервере.",
+                            tr!(
+                                "Данные обновлены. Каждое изменение проверяется на сервере.",
+                                "Data refreshed. Karin checks each change with the service."
+                            ),
                             false,
                         );
                     }
@@ -761,7 +793,10 @@ impl Controller {
                         parent.set_visible(false);
                     }
                     form.message(
-                        "Плейлист удалён. Текущее воспроизведение и очередь сохранены.",
+                        tr!(
+                            "Плейлист удалён. Текущее воспроизведение и очередь сохранены.",
+                            "Playlist deleted. Current playback and the queue continue."
+                        ),
                         false,
                     );
                     this.refresh_after_playlist_change(&form, None);
@@ -800,12 +835,15 @@ impl Controller {
         let count = form.state.choices.borrow().len();
         if count == 0 {
             form.message(
-                "У вас пока нет плейлистов. Сначала создайте плейлист в разделе «Плейлисты».",
+                tr!(
+                    "У вас пока нет плейлистов. Сначала создайте плейлист в разделе «Плейлисты».",
+                    "You have no playlists yet. Create one from Playlists first."
+                ),
                 false,
             );
             return;
         }
-        form.message("Выберите свой плейлист. Будет добавлена одна новая позиция; уже имеющиеся треки сохранятся.", false);
+        form.message(tr!("Выберите свой плейлист. Будет добавлена одна новая позиция; уже имеющиеся треки сохранятся.", "Choose a playlist you own. Karin adds one item and keeps the existing tracks."), false);
         let list = list();
         list.set_widget_name("music-playlist-manage-picker");
         let page = form.state.page.get().min(count.saturating_sub(1) / 50);
@@ -854,9 +892,9 @@ impl Controller {
         controls.append(&list);
         if count > 50 {
             let pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let previous = gtk::Button::with_label("Назад");
+            let previous = gtk::Button::with_label(tr!("Назад", "Back"));
             previous.set_sensitive(page > 0);
-            let next = gtk::Button::with_label("Далее");
+            let next = gtk::Button::with_label(tr!("Далее", "Next"));
             next.set_sensitive((page + 1) * 50 < count);
             for (button, target) in [(&previous, page.saturating_sub(1)), (&next, page + 1)] {
                 let weak = Rc::downgrade(self);
@@ -877,8 +915,9 @@ impl Controller {
             }
             pages.append(&previous);
             pages.append(&text(
-                &format!(
+                &tr_format!(
                     "{}–{} из {count}",
+                    "{}–{} of {count}",
                     page * 50 + 1,
                     ((page + 1) * 50).min(count)
                 ),
@@ -901,14 +940,17 @@ impl Controller {
             return;
         };
         if self.mutation_busy.replace(true) {
-            form.message("Другая правка библиотеки ещё выполняется. Добавление не началось; повторите действие после её завершения.", false);
+            form.message(tr!("Другая правка библиотеки ещё выполняется. Добавление не началось; повторите действие после её завершения.", "Another library edit is in progress. Try adding the track when it finishes."), false);
             return;
         }
         let selected = track.clone();
         *form.state.reconciliation.borrow_mut() = Some(playlist.id.clone());
         form.state.busy.set(true);
         form.message(
-            "Проверяем актуальную версию, добавляем и подтверждаем трек…",
+            tr!(
+                "Проверяем актуальную версию, добавляем и подтверждаем трек…",
+                "Checking the current version, then adding and verifying the track…"
+            ),
             false,
         );
         form.sync();
@@ -963,21 +1005,22 @@ impl Controller {
         *form.state.snapshot.borrow_mut() = Some(snapshot);
         form.state.presenting.set(true);
         title.set_text(&name);
-        visibility.set_model(Some(&gtk::StringList::new(
-            if current_visibility.is_some() {
-                &["Только я", "Все"]
-            } else {
-                &["Неизвестно"]
-            },
-        )));
+        let editable_visibility = [tr!("Только я", "Only Me"), tr!("Все", "Everyone")];
+        let unknown_visibility = [tr!("Неизвестно", "Unknown")];
+        let visibility_labels: &[_] = if current_visibility.is_some() {
+            &editable_visibility
+        } else {
+            &unknown_visibility
+        };
+        visibility.set_model(Some(&gtk::StringList::new(visibility_labels)));
         visibility.set_selected(match current_visibility {
             Some(PlaylistVisibility::Public) => 1,
             _ => 0,
         });
         visibility.set_subtitle(match current_visibility {
-            Some(PlaylistVisibility::Private) => "Личный плейлист виден только вам.",
-            Some(PlaylistVisibility::Public) => "Открытый плейлист доступен другим пользователям.",
-            None => "Сервис не сообщил доступ. Значение не подставляется автоматически.",
+            Some(PlaylistVisibility::Private) => tr!("Личный плейлист виден только вам.", "Only you can see a private playlist."),
+            Some(PlaylistVisibility::Public) => tr!("Открытый плейлист доступен другим пользователям.", "Other users can see a public playlist."),
+            None => tr!("Сервис не сообщил доступ. Значение не подставляется автоматически.", "The service did not report who can access this playlist. Select an option to set access."),
         });
         form.state.presenting.set(false);
         let tracks = list();
@@ -999,13 +1042,13 @@ impl Controller {
                     .track
                     .as_ref()
                     .map(|track| track.title.as_str())
-                    .unwrap_or("Нет сведений о треке"),
+                    .unwrap_or(tr!("Нет сведений о треке", "No track information")),
             );
             let credits = entry
                 .track
                 .as_ref()
                 .map(|track| track.artists.join(", "))
-                .unwrap_or_else(|| "Метаданные недоступны".to_owned());
+                .unwrap_or_else(|| tr!("Метаданные недоступны", "Metadata Unavailable").to_owned());
             row.set_subtitle(&format!("{} · {credits}", entry.position + 1));
             row.set_title_lines(2);
             row.set_subtitle_lines(1);
@@ -1013,7 +1056,7 @@ impl Controller {
                 (
                     "music-playlist-manage-move-up",
                     "karin-chevron-up-symbolic",
-                    "Переместить выше",
+                    tr!("Переместить выше", "Move Up"),
                     PlaylistChange::Move {
                         from: entry.position,
                         to: entry.position.saturating_sub(1),
@@ -1023,7 +1066,7 @@ impl Controller {
                 (
                     "music-playlist-manage-move-down",
                     "karin-chevron-down-symbolic",
-                    "Переместить ниже",
+                    tr!("Переместить ниже", "Move Down"),
                     PlaylistChange::Move {
                         from: entry.position,
                         to: entry.position + 1,
@@ -1033,7 +1076,10 @@ impl Controller {
                 (
                     "music-playlist-manage-remove",
                     "karin-minus-symbolic",
-                    "Удалить эту позицию из плейлиста",
+                    tr!(
+                        "Удалить эту позицию из плейлиста",
+                        "Remove This Item from Playlist"
+                    ),
                     PlaylistChange::Remove {
                         position: entry.position,
                     },
@@ -1044,7 +1090,7 @@ impl Controller {
                 button.set_widget_name(name);
                 button.set_sensitive(enabled);
                 if entry.album_id.is_none() && name != "music-playlist-manage-remove" {
-                    button.set_tooltip_text(Some("Перемещение недоступно: сервис не сообщил идентификатор альбома этой позиции."));
+                    button.set_tooltip_text(Some(tr!("Перемещение недоступно: сервис не сообщил идентификатор альбома этой позиции.", "The service did not provide the album ID needed to move this item.")));
                 }
                 button.set_valign(gtk::Align::Center);
                 button.add_css_class("flat");
@@ -1064,16 +1110,20 @@ impl Controller {
         }
         drop(snapshot);
         controls.append(&text(
-            &format!("Состав · {}", track_count_text(count as u64)),
+            &tr_format!(
+                "Состав · {}",
+                "Contents · {}",
+                track_count_text(count as u64)
+            ),
             "heading",
         ));
         controls.append(&tracks);
         if count > 50 {
             let pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let previous = gtk::Button::with_label("Назад");
+            let previous = gtk::Button::with_label(tr!("Назад", "Back"));
             previous.set_widget_name("music-playlist-manage-previous");
             previous.set_sensitive(page > 0);
-            let next = gtk::Button::with_label("Далее");
+            let next = gtk::Button::with_label(tr!("Далее", "Next"));
             next.set_widget_name("music-playlist-manage-next");
             next.set_sensitive((page + 1) * 50 < count);
             for (button, target) in [(&previous, page.saturating_sub(1)), (&next, page + 1)] {
@@ -1098,8 +1148,9 @@ impl Controller {
             }
             pages.append(&previous);
             pages.append(&text(
-                &format!(
+                &tr_format!(
                     "{}–{} из {count}",
+                    "{}–{} of {count}",
                     page * 50 + 1,
                     ((page + 1) * 50).min(count)
                 ),
@@ -1108,7 +1159,7 @@ impl Controller {
             pages.append(&next);
             controls.append(&pages);
         }
-        let delete = gtk::Button::with_label("Удалить плейлист…");
+        let delete = gtk::Button::with_label(tr!("Удалить плейлист…", "Delete Playlist…"));
         delete.set_widget_name("music-playlist-manage-delete");
         delete.add_css_class("destructive-action");
         delete.set_halign(gtk::Align::Start);
@@ -1146,14 +1197,18 @@ impl Controller {
             return;
         }
         let confirmation = adw::AlertDialog::new(
-            Some("Удалить плейлист?"),
-            Some(&format!(
-                "Плейлист «{title}» будет удалён из аккаунта. Текущее воспроизведение и очередь продолжатся."
+            Some(tr!("Удалить плейлист?", "Delete playlist?")),
+            Some(&tr_format!(
+                "Плейлист «{title}» будет удалён из аккаунта. Текущее воспроизведение и очередь продолжатся.",
+                "This removes “{title}” from your account. Current playback and the queue continue."
             )),
         );
         confirmation.set_body_use_markup(false);
         confirmation.set_widget_name("music-playlist-manage-delete-confirmation");
-        confirmation.add_responses(&[("cancel", "Отмена"), ("delete", "Удалить плейлист")]);
+        confirmation.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("delete", tr!("Удалить плейлист", "Delete Playlist")),
+        ]);
         confirmation.set_default_response(Some("cancel"));
         confirmation.set_close_response("cancel");
         confirmation.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -1191,11 +1246,17 @@ impl Controller {
             return;
         };
         if self.mutation_busy.replace(true) {
-            form.message("Другая правка библиотеки ещё выполняется. Изменение не началось; повторите действие после её завершения.", false);
+            form.message(tr!("Другая правка библиотеки ещё выполняется. Изменение не началось; повторите действие после её завершения.", "Another library edit is in progress. Try editing when it finishes."), false);
             return;
         }
         form.state.busy.set(true);
-        form.message("Отправляем одно изменение и проверяем результат…", false);
+        form.message(
+            tr!(
+                "Отправляем одно изменение и проверяем результат…",
+                "Sending one change and checking the result…"
+            ),
+            false,
+        );
         form.sync();
         let cache = self.persistent_cache();
         self.invalidate_creation_reads();
@@ -1242,10 +1303,16 @@ impl Controller {
                     if let Some(controls) = form.content.upgrade() {
                         clear_box(&controls);
                     }
-                    form.message("Трек добавлен. Состав плейлиста подтверждён на сервере. Можно закрыть это окно.", false);
+                    form.message(tr!("Трек добавлен. Состав плейлиста подтверждён на сервере. Можно закрыть это окно.", "Track added. Karin verified the playlist contents with the service. You can close this window."), false);
                 } else {
                     self.render_playlist_editor(&form, *snapshot);
-                    form.message("Изменение подтверждено на сервере.", false);
+                    form.message(
+                        tr!(
+                            "Изменение подтверждено на сервере.",
+                            "The service confirmed the change."
+                        ),
+                        false,
+                    );
                 }
             }
             Ok(PlaylistMutationOutcome::Deleted) => {
@@ -1258,7 +1325,10 @@ impl Controller {
                     parent.set_visible(false);
                 }
                 form.message(
-                    "Плейлист удалён. Текущее воспроизведение и очередь сохранены.",
+                    tr!(
+                        "Плейлист удалён. Текущее воспроизведение и очередь сохранены.",
+                        "Playlist deleted. Current playback and the queue continue."
+                    ),
                     false,
                 );
             }
@@ -1355,7 +1425,7 @@ impl Controller {
         }
         let popover = gtk::Popover::new();
         popover.set_parent(&self.widgets.current_art_button);
-        let button = gtk::Button::with_label("Добавить в плейлист");
+        let button = gtk::Button::with_label(tr!("Добавить в плейлист", "Add to Playlist"));
         button.set_widget_name("music-current-add-playlist");
         button.add_css_class("flat");
         popover.set_child(Some(&button));
@@ -1417,22 +1487,40 @@ fn invalidate_cache(
 fn edit_message(error: InteractionError) -> &'static str {
     match error {
         InteractionError::Conflict => {
-            "Плейлист изменился на другом устройстве. Нажмите «Обновить с сервера», проверьте новый состав и повторите действие самостоятельно."
+            tr!(
+                "Плейлист изменился на другом устройстве. Нажмите «Обновить с сервера», проверьте новый состав и повторите действие самостоятельно.",
+                "The playlist changed on another device. Select Refresh from Server, check the new contents, and try again."
+            )
         }
         InteractionError::WriteOutcomeUnknown => {
-            "Изменение могло быть принято, но надёжный ответ не получен. Нажмите «Обновить с сервера». Повторная отправка не выполняется."
+            tr!(
+                "Изменение могло быть принято, но надёжный ответ не получен. Нажмите «Обновить с сервера». Повторная отправка не выполняется.",
+                "The service may have accepted the change. Select Refresh from Server to check the result. Karin won't send the change again."
+            )
         }
         InteractionError::ConfirmationUnavailable => {
-            "Изменение отправлено, но результат пока не подтверждён. Нажмите «Обновить с сервера»: выполняется только чтение."
+            tr!(
+                "Изменение отправлено, но результат пока не подтверждён. Нажмите «Обновить с сервера»: выполняется только чтение.",
+                "Karin sent the change but could not verify the result. Select Refresh from Server to check the latest state."
+            )
         }
         InteractionError::ConfirmationMismatch => {
-            "Сервис не подтвердил ожидаемый состав или свойства. Обновите данные перед новой правкой."
+            tr!(
+                "Сервис не подтвердил ожидаемый состав или свойства. Обновите данные перед новой правкой.",
+                "The service did not confirm the expected contents or details. Refresh the data before editing again."
+            )
         }
         InteractionError::Music(MusicError::InvalidInput) => {
-            "Редактирование недоступно: нужны ваш плейлист, подтверждённая версия и полный список позиций. Для названия используйте от 1 до 200 символов."
+            tr!(
+                "Редактирование недоступно: нужны ваш плейлист, подтверждённая версия и полный список позиций. Для названия используйте от 1 до 200 символов.",
+                "Editing requires a playlist you own, a verified version and the full item list. Use 1–200 characters for the name."
+            )
         }
         InteractionError::Music(error) if matches!(error.http_status(), Some(403 | 451)) => {
-            "Изменение этого плейлиста недоступно для текущего аккаунта. Можно обновить данные; воспроизведение продолжает работать."
+            tr!(
+                "Изменение этого плейлиста недоступно для текущего аккаунта. Можно обновить данные; воспроизведение продолжает работать.",
+                "This account cannot edit the playlist. You can refresh the data and keep listening."
+            )
         }
         InteractionError::Music(error) => super::music_error_message(error).1,
     }

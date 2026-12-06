@@ -7,141 +7,143 @@ use gtk::{gdk, graphene, gsk, prelude::*};
 
 use crate::settings::NowPlayingVisualization;
 
-use super::motion::{Motion, WAVE_SECTORS};
+use kore::{
+    audio_dsp::WAVE_SECTORS,
+    visuals::motion::{Motion, WaveAppearance, spectrum_level, waveform_at},
+};
 
-impl Motion {
-    pub(super) fn snapshot(
-        self,
-        snapshot: &gtk::Snapshot,
-        mode: NowPlayingVisualization,
-        bounds: &graphene::Rect,
-        artwork: &graphene::Rect,
-        colors: [gdk::RGBA; 3],
-    ) {
-        snapshot.push_clip(bounds);
-        match mode {
-            NowPlayingVisualization::Off => {}
-            NowPlayingVisualization::Wave => self.wave(snapshot, bounds, artwork, colors),
-            NowPlayingVisualization::Spectrum => match spectrum_layout(bounds, artwork) {
-                Some(SpectrumLayout::Sides { left, right }) => {
-                    self.bars(snapshot, &left, colors, true);
-                    self.bars(snapshot, &right, colors, false);
-                }
-                Some(SpectrumLayout::Meter(meter)) => self.meter(snapshot, &meter, colors),
-                None => {}
-            },
-        }
+pub(super) fn snapshot(
+    motion: Motion,
+    snapshot: &gtk::Snapshot,
+    mode: NowPlayingVisualization,
+    bounds: &graphene::Rect,
+    artwork: &graphene::Rect,
+    colors: [gdk::RGBA; 3],
+) {
+    snapshot.push_clip(bounds);
+    match mode {
+        NowPlayingVisualization::Off => {}
+        NowPlayingVisualization::Wave => wave(motion, snapshot, bounds, artwork, colors),
+        NowPlayingVisualization::Spectrum => match spectrum_layout(bounds, artwork) {
+            Some(SpectrumLayout::Sides { left, right }) => {
+                bars(motion, snapshot, &left, colors, true);
+                bars(motion, snapshot, &right, colors, false);
+            }
+            Some(SpectrumLayout::Meter(region)) => meter(motion, snapshot, &region, colors),
+            None => {}
+        },
+    }
+    snapshot.pop();
+}
+
+fn wave(
+    motion: Motion,
+    snapshot: &gtk::Snapshot,
+    bounds: &graphene::Rect,
+    artwork: &graphene::Rect,
+    colors: [gdk::RGBA; 3],
+) {
+    let Some(fit) = WaveFit::new(bounds, artwork) else {
+        return;
+    };
+    let appearance = WaveAppearance::new(motion, fit.max_halo_width);
+    let path = fit.path(motion.wave, &appearance);
+    for (width, opacity) in [(1.0, 0.035), (0.86, 0.073), (0.71, 0.115), (0.55, 0.168)] {
+        let halo = gsk::Stroke::new(appearance.halo_width * width);
+        snapshot.append_stroke(
+            &path,
+            &halo,
+            &with_alpha(colors[1], appearance.glow * opacity),
+        );
+    }
+
+    // The tint moves through the same illuminated edge as the shape.
+    let (sin, cos) = (0.78 + 0.36 * appearance.flow * appearance.phase.sin()).sin_cos();
+    let radius = fit.radius * 1.12;
+    let start = graphene::Point::new(fit.center.x() - cos * radius, fit.center.y() - sin * radius);
+    let end = graphene::Point::new(fit.center.x() + cos * radius, fit.center.y() + sin * radius);
+    for (width, opacity) in [
+        (appearance.halo_width * 0.36, appearance.glow * 0.38),
+        (appearance.core_width, appearance.core_opacity),
+    ] {
+        let stroke = gsk::Stroke::new(width);
+        let fill = path
+            .stroke_bounds(&stroke)
+            .map_or(*bounds, |rect| rect.inset_r(-1.0, -1.0));
+        snapshot.push_stroke(&path, &stroke);
+        snapshot.append_linear_gradient(
+            &fill,
+            &start,
+            &end,
+            &[
+                gsk::ColorStop::new(0.0, with_alpha(colors[0], opacity)),
+                gsk::ColorStop::new(0.54, with_alpha(colors[1], opacity)),
+                gsk::ColorStop::new(1.0, with_alpha(colors[2], opacity)),
+            ],
+        );
         snapshot.pop();
-    }
-
-    fn wave(
-        self,
-        snapshot: &gtk::Snapshot,
-        bounds: &graphene::Rect,
-        artwork: &graphene::Rect,
-        colors: [gdk::RGBA; 3],
-    ) {
-        let Some(fit) = WaveFit::new(bounds, artwork) else {
-            return;
-        };
-        let appearance = WaveAppearance::new(self, fit.max_halo_width);
-        let path = fit.path(self.wave, &appearance);
-        for (width, opacity) in [(1.0, 0.035), (0.86, 0.073), (0.71, 0.115), (0.55, 0.168)] {
-            let halo = gsk::Stroke::new(appearance.halo_width * width);
-            snapshot.append_stroke(
-                &path,
-                &halo,
-                &with_alpha(colors[1], appearance.glow * opacity),
-            );
-        }
-
-        // The tint moves through the same illuminated edge as the shape.
-        let (sin, cos) = (0.78 + 0.36 * appearance.flow * appearance.phase.sin()).sin_cos();
-        let radius = fit.radius * 1.12;
-        let start =
-            graphene::Point::new(fit.center.x() - cos * radius, fit.center.y() - sin * radius);
-        let end =
-            graphene::Point::new(fit.center.x() + cos * radius, fit.center.y() + sin * radius);
-        for (width, opacity) in [
-            (appearance.halo_width * 0.36, appearance.glow * 0.38),
-            (appearance.core_width, appearance.core_opacity),
-        ] {
-            let stroke = gsk::Stroke::new(width);
-            let fill = path
-                .stroke_bounds(&stroke)
-                .map_or(*bounds, |rect| rect.inset_r(-1.0, -1.0));
-            snapshot.push_stroke(&path, &stroke);
-            snapshot.append_linear_gradient(
-                &fill,
-                &start,
-                &end,
-                &[
-                    gsk::ColorStop::new(0.0, with_alpha(colors[0], opacity)),
-                    gsk::ColorStop::new(0.54, with_alpha(colors[1], opacity)),
-                    gsk::ColorStop::new(1.0, with_alpha(colors[2], opacity)),
-                ],
-            );
-            snapshot.pop();
-        }
-    }
-
-    pub(super) fn bars(
-        self,
-        snapshot: &gtk::Snapshot,
-        region: &graphene::Rect,
-        colors: [gdk::RGBA; 3],
-        mirrored: bool,
-    ) {
-        if region.width() < 15.0 || region.height() < 8.0 {
-            return;
-        }
-        let spacing = (region.width() * 0.07).clamp(2.0, 13.0);
-        let bar = (region.width() - spacing * 2.0) / 3.0;
-        let baseline = region.y() + region.height();
-        for (index, (amplitude, color)) in self.bands.into_iter().zip(colors).enumerate() {
-            let level = spectrum_level(amplitude);
-            let slot = if mirrored { 2 - index } else { index };
-            let x = region.x() + slot as f32 * (bar + spacing);
-            let length = (region.height() * level).max(2.5);
-            let y = baseline - length;
-            let rect = graphene::Rect::new(x, y, bar, length);
-            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(
-                rect,
-                (bar * 0.28).min(length / 2.0),
-            ));
-            snapshot.append_linear_gradient(
-                &rect,
-                &graphene::Point::new(x, y),
-                &graphene::Point::new(x, baseline),
-                &[
-                    gsk::ColorStop::new(0.0, with_alpha(color, 0.23 + 0.42 * level)),
-                    gsk::ColorStop::new(0.32, with_alpha(color, 0.13 + 0.26 * level)),
-                    gsk::ColorStop::new(1.0, with_alpha(color, 0.08 + 0.02 * level)),
-                ],
-            );
-            snapshot.pop();
-        }
-    }
-
-    fn meter(self, snapshot: &gtk::Snapshot, region: &graphene::Rect, colors: [gdk::RGBA; 3]) {
-        let spacing = (region.width() * 0.035).clamp(3.0, 7.0);
-        let slot = (region.width() - 2.0 * spacing) / 3.0;
-        for (index, (amplitude, color)) in self.bands.into_iter().zip(colors).enumerate() {
-            let level = spectrum_level(amplitude);
-            let width = (slot * level).clamp(2.5, slot);
-            let center = region.x() + slot / 2.0 + index as f32 * (slot + spacing);
-            let rect =
-                graphene::Rect::new(center - width / 2.0, region.y(), width, region.height());
-            snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(
-                rect,
-                region.height().min(width) / 2.0,
-            ));
-            snapshot.append_color(&with_alpha(color, 0.28 + 0.54 * level), &rect);
-            snapshot.pop();
-        }
     }
 }
 
+pub(super) fn bars(
+    motion: Motion,
+    snapshot: &gtk::Snapshot,
+    region: &graphene::Rect,
+    colors: [gdk::RGBA; 3],
+    mirrored: bool,
+) {
+    if region.width() < 15.0 || region.height() < 8.0 {
+        return;
+    }
+    let spacing = (region.width() * 0.07).clamp(2.0, 13.0);
+    let bar = (region.width() - spacing * 2.0) / 3.0;
+    let baseline = region.y() + region.height();
+    for (index, (amplitude, color)) in motion.bands.into_iter().zip(colors).enumerate() {
+        let level = spectrum_level(amplitude);
+        let slot = if mirrored { 2 - index } else { index };
+        let x = region.x() + slot as f32 * (bar + spacing);
+        let length = (region.height() * level).max(2.5);
+        let y = baseline - length;
+        let rect = graphene::Rect::new(x, y, bar, length);
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(
+            rect,
+            (bar * 0.28).min(length / 2.0),
+        ));
+        snapshot.append_linear_gradient(
+            &rect,
+            &graphene::Point::new(x, y),
+            &graphene::Point::new(x, baseline),
+            &[
+                gsk::ColorStop::new(0.0, with_alpha(color, 0.23 + 0.42 * level)),
+                gsk::ColorStop::new(0.32, with_alpha(color, 0.13 + 0.26 * level)),
+                gsk::ColorStop::new(1.0, with_alpha(color, 0.08 + 0.02 * level)),
+            ],
+        );
+        snapshot.pop();
+    }
+}
+
+fn meter(
+    motion: Motion,
+    snapshot: &gtk::Snapshot,
+    region: &graphene::Rect,
+    colors: [gdk::RGBA; 3],
+) {
+    let spacing = (region.width() * 0.035).clamp(3.0, 7.0);
+    let slot = (region.width() - 2.0 * spacing) / 3.0;
+    for (index, (amplitude, color)) in motion.bands.into_iter().zip(colors).enumerate() {
+        let level = spectrum_level(amplitude);
+        let width = (slot * level).clamp(2.5, slot);
+        let center = region.x() + slot / 2.0 + index as f32 * (slot + spacing);
+        let rect = graphene::Rect::new(center - width / 2.0, region.y(), width, region.height());
+        snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(
+            rect,
+            region.height().min(width) / 2.0,
+        ));
+        snapshot.append_color(&with_alpha(color, 0.28 + 0.54 * level), &rect);
+        snapshot.pop();
+    }
+}
 #[derive(Debug)]
 enum SpectrumLayout {
     Sides {
@@ -193,37 +195,6 @@ fn spectrum_layout(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<
         width,
         height,
     )))
-}
-
-fn spectrum_level(amplitude: f32) -> f32 {
-    0.07 + 0.93 * amplitude.sqrt()
-}
-
-struct WaveAppearance {
-    expansion: f32,
-    flow: f32,
-    phase: f32,
-    halo_width: f32,
-    glow: f32,
-    core_width: f32,
-    core_opacity: f32,
-}
-
-impl WaveAppearance {
-    fn new(motion: Motion, max_halo_width: f32) -> Self {
-        let level = motion.energy.sqrt();
-        let pulse = motion.pulse;
-        let glow = 0.13 + 0.74 * motion.glow.sqrt() + 0.13 * pulse;
-        Self {
-            expansion: 0.15 * level + 0.27 * pulse,
-            flow: 0.69 * level,
-            phase: motion.flow_phase,
-            halo_width: max_halo_width * (0.48 + 0.52 * glow),
-            glow,
-            core_width: 1.2 + 1.25 * level + 1.05 * glow + 0.5 * pulse,
-            core_opacity: 0.39 + 0.29 * level + 0.25 * glow + 0.07 * pulse,
-        }
-    }
 }
 
 struct WaveFit {
@@ -316,15 +287,6 @@ impl WaveFit {
         builder.close();
         builder.to_path()
     }
-}
-
-fn waveform_at(wave: &[f32; WAVE_SECTORS], cycle: f32) -> f32 {
-    let position = (cycle * WAVE_SECTORS as f32).rem_euclid(WAVE_SECTORS as f32);
-    let first = position.floor() as usize % WAVE_SECTORS;
-    let next = (first + 1) % WAVE_SECTORS;
-    let t = position.fract();
-    let blend = t * t * (3.0 - 2.0 * t);
-    wave[first] + (wave[next] - wave[first]) * blend
 }
 
 pub(super) fn with_alpha(mut color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
@@ -425,13 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn the_spectrum_has_a_short_quiet_baseline() {
-        assert!((0.05..0.10).contains(&spectrum_level(0.0)));
-        assert!(spectrum_level(0.1) > spectrum_level(0.0));
-        assert_eq!(spectrum_level(1.0), 1.0);
-    }
-
-    #[test]
     fn spectrum_mirrors_the_tighter_side_or_uses_the_gap_above_metadata() {
         let player = graphene::Rect::new(20.0, 114.0, 520.0, 410.0);
         let cover = graphene::Rect::new(75.0, 130.0, 364.0, 364.0);
@@ -496,17 +451,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn waveform_interpolation_joins_the_first_and_last_sectors_smoothly() {
-        let mut wave = [0.0; WAVE_SECTORS];
-        wave[WAVE_SECTORS - 1] = 1.0;
-        wave[0] = -1.0;
-        assert_eq!(waveform_at(&wave, 0.0), -1.0);
-        assert_eq!(waveform_at(&wave, 1.0), -1.0);
-        let between = 1.0 - 0.5 / WAVE_SECTORS as f32;
-        assert!(waveform_at(&wave, between).abs() < 0.0001);
-        assert!((waveform_at(&wave, 0.9999) - waveform_at(&wave, 0.0001)).abs() < 0.0001);
     }
 }

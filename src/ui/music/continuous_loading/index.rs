@@ -3,6 +3,7 @@
 //! Batches are query-independent; each reply projects the current local query.
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 
 #[cfg(test)]
 mod native_tests;
@@ -742,31 +743,48 @@ impl Controller {
                 .is_some_and(CollectionSnapshot::is_truncated)
             {
                 feed.status.append(&text(
-                    "Достигнут лимит коллекции: 20 000 позиций.",
+                    tr!(
+                        "Достигнут лимит коллекции: 20 000 позиций.",
+                        "Collection limit reached: 20,000 items."
+                    ),
                     "dim-label",
                 ));
             } else if automatic && feed.data.borrow().incomplete {
-                feed.status
-                    .append(&text("Часть треков недоступна.", "dim-label"));
+                feed.status.append(&text(
+                    tr!("Часть треков недоступна.", "Some tracks are unavailable."),
+                    "dim-label",
+                ));
             }
             return;
         } else if index.changed {
             (
                 Some(if automatic {
-                    "Библиотека изменилась"
+                    tr!("Библиотека изменилась", "The library changed")
                 } else {
-                    "Коллекция изменилась"
+                    tr!("Коллекция изменилась", "The collection changed")
                 }),
-                "Обновить",
+                tr!("Обновить", "Refresh"),
             )
         } else if index.error == Some(MusicError::ResponseTooLarge) {
-            (Some("Показана ограниченная часть коллекции"), "")
+            (
+                Some(tr!(
+                    "Показана ограниченная часть коллекции",
+                    "Showing part of the collection"
+                )),
+                "",
+            )
         } else if index.error.is_some() {
-            (Some("Не удалось загрузить следующие треки"), "Повторить")
+            (
+                Some(tr!(
+                    "Не удалось загрузить следующие треки",
+                    "Could not load more tracks"
+                )),
+                tr!("Повторить", "Retry"),
+            )
         } else if automatic {
-            (None, "Продолжить")
+            (None, tr!("Продолжить", "Continue"))
         } else {
-            (None, "Загрузить ещё")
+            (None, tr!("Загрузить ещё", "Load More"))
         };
         if let Some(message) = message {
             feed.status.append(&text(message, "dim-label"));
@@ -804,7 +822,10 @@ impl Controller {
             let waiting = self.waiting_for_liked_shuffle(feed, data);
             bar.set_status(
                 if waiting {
-                    "Для перемешивания нужна вся коллекция"
+                    tr!(
+                        "Для перемешивания нужна вся коллекция",
+                        "Shuffle requires the full collection"
+                    )
                 } else {
                     ""
                 },
@@ -828,40 +849,58 @@ impl Controller {
             )
         };
         let progress = match total {
-            Some(total) => format!("Проверено {} из {total} позиций", index.cursor),
-            None => "Получение состава коллекции".into(),
+            Some(total) => tr_format!(
+                "Проверено {} из {total} позиций",
+                "Checked {} of {total} items",
+                index.cursor
+            ),
+            None => tr!("Получение состава коллекции", "Loading collection contents").into(),
         };
         let (message, action) = if index.changed {
             (
-                "Коллекция изменилась · Поиск неполный".into(),
-                Some("Обновить"),
+                tr!(
+                    "Коллекция изменилась · Поиск неполный",
+                    "Collection changed · Search incomplete"
+                )
+                .into(),
+                Some(tr!("Обновить", "Refresh")),
             )
         } else if index.error == Some(MusicError::ResponseTooLarge) {
             (
-                format!("Лимит индекса: 20 000 позиций / 4 МБ · Найдено: {count}{range}"),
+                tr_format!(
+                    "Лимит индекса: 20 000 позиций / 4 МБ · Найдено: {count}{range}",
+                    "Index limit: 20,000 items / 4 MB · Matches: {count}{range}"
+                ),
                 None,
             )
         } else if index.error.is_some() {
             (
-                format!("Поиск прерван · {progress} · Найдено: {count}{range}"),
-                Some("Повторить"),
+                tr_format!(
+                    "Поиск прерван · {progress} · Найдено: {count}{range}",
+                    "Search stopped · {progress} · Matches: {count}{range}"
+                ),
+                Some(tr!("Повторить", "Retry")),
             )
         } else if index.complete && truncated {
             (
-                format!("Достигнут лимит коллекции: 20 000 позиций · Найдено: {count}{range}"),
+                tr_format!(
+                    "Достигнут лимит коллекции: 20 000 позиций · Найдено: {count}{range}",
+                    "Collection limit reached: 20,000 items · Matches: {count}{range}"
+                ),
                 None,
             )
         } else if index.complete {
             let result = if count == 0 && !data.incomplete {
-                "Совпадений нет".into()
+                tr!("Совпадений нет", "No matches").into()
             } else {
-                format!("Найдено: {count}{range}")
+                tr_format!("Найдено: {count}{range}", "Matches: {count}{range}")
             };
             (
-                format!(
+                tr_format!(
                     "Вся коллекция проверена · {result}{}",
+                    "Full collection checked · {result}{}",
                     if data.incomplete {
-                        " · Часть данных недоступна"
+                        tr!(" · Часть данных недоступна", " · Some data is unavailable")
                     } else {
                         ""
                     }
@@ -870,13 +909,19 @@ impl Controller {
             )
         } else if index.running {
             (
-                format!("{progress} · Найдено: {count}{range}"),
-                Some("Пауза"),
+                tr_format!(
+                    "{progress} · Найдено: {count}{range}",
+                    "{progress} · Matches: {count}{range}"
+                ),
+                Some(tr!("Пауза", "Pause")),
             )
         } else {
             (
-                format!("{progress} · Найдено: {count}{range} · На паузе"),
-                Some("Продолжить"),
+                tr_format!(
+                    "{progress} · Найдено: {count}{range} · На паузе",
+                    "{progress} · Matches: {count}{range} · Paused"
+                ),
+                Some(tr!("Продолжить", "Continue")),
             )
         };
         bar.set_status(&message, index.running, action);

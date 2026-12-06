@@ -36,11 +36,7 @@ mod remote_tests;
 mod visualization;
 
 pub use format::{PlaybackBitrate, PlaybackFormat};
-#[cfg(test)]
-pub(crate) use visualization::AudioVisualizationSample;
-pub(crate) use visualization::{
-    AudioVisualization, AudioVisualizationSubscription, PresentedAudioSample, WAVE_SECTORS,
-};
+pub(crate) use visualization::{AudioVisualization, AudioVisualizationSubscription};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TRANSITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,29 +50,8 @@ pub enum PlaybackOutput {
     System,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum PlaybackState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Playing,
-    Paused,
-    Stopped,
-    Ended,
-    Error,
-}
-
-/// Actual worker-owned source of the current native pipeline. No resource URI,
-/// account identifier or transport credential crosses the snapshot boundary.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PlaybackSourceKind {
-    #[default]
-    None,
-    LocalFile,
-    RemoteHttps,
-    CachedFile,
-}
+use kore::playback_intent::{PlayCommand, SeekError, seek_fits_clock, validate_seek};
+pub use kore::playback_intent::{PlaybackSourceKind, PlaybackState};
 
 /// Deliberately excludes source names, URLs, native debug strings and media tags.
 #[derive(Clone, Debug, PartialEq)]
@@ -351,6 +326,7 @@ pub struct RemotePlaybackSource {
     #[cfg(test)]
     test_age: Arc<AtomicU64>,
     http_resource: Option<Arc<crate::stream::HttpResourceIdentity>>,
+    cache_fence: Option<crate::audio_cache::NetworkFence>,
     loopback_composition: bool,
     #[cfg(test)]
     ca_file: Option<PathBuf>,
@@ -412,10 +388,19 @@ impl RemotePlaybackSource {
             #[cfg(test)]
             test_age: Arc::new(AtomicU64::new(0)),
             http_resource: None,
+            cache_fence: None,
             loopback_composition: false,
             #[cfg(test)]
             ca_file: None,
         })
+    }
+
+    pub(crate) fn with_cache_fence(
+        mut self,
+        fence: Option<crate::audio_cache::NetworkFence>,
+    ) -> Self {
+        self.cache_fence = fence;
+        self
     }
 
     pub fn is_expired(&self) -> bool {
@@ -612,7 +597,7 @@ impl PlaybackController {
         position: Option<Duration>,
         autoplay: bool,
     ) -> Result<(), PlaybackError> {
-        if position.is_some_and(|position| position.as_nanos() > i64::MAX as u128) {
+        if position.is_some_and(|position| !seek_fits_clock(position)) {
             return Err(PlaybackError::InvalidSeek);
         }
         if self.snapshot().generation == 0 {
@@ -700,7 +685,7 @@ impl PlaybackController {
 
     pub fn seek(&self, position: Duration) -> Result<(), PlaybackError> {
         // GStreamer ClockTime reserves u64::MAX and seeks use signed offsets.
-        if position.as_nanos() > i64::MAX as u128 {
+        if !seek_fits_clock(position) {
             return Err(PlaybackError::InvalidSeek);
         }
         self.send(Command::Seek(position))
@@ -716,6 +701,7 @@ struct ActivePipeline {
     element: gst::Element,
     bus: gst::Bus,
     transport_refused: Option<Arc<AtomicBool>>,
+    cache_guard: Option<crate::audio_cache::NetworkGuard>,
     audio_tap: visualization::AudioTap,
 }
 
@@ -724,7 +710,15 @@ impl Drop for ActivePipeline {
         // Native calls stay on the playback worker, including stop/replacement,
         // decoder error, EOS and application shutdown.
         self.audio_tap.set_playing(&self.element, false);
-        let _ = self.element.set_state(gst::State::Null);
+        let stopped = self.element.set_state(gst::State::Null).is_ok()
+            && self.element.current_state() == gst::State::Null;
+        if let Some(guard) = self.cache_guard.take() {
+            if !stopped {
+                guard.deny();
+            }
+            self.bus.unset_sync_handler();
+            drop(guard);
+        }
     }
 }
 
@@ -939,26 +933,21 @@ impl Worker {
                         self.advance_source_age(Duration::from_secs(121));
                     }
                     let state = self.shared.snapshot().state;
-                    if state != PlaybackState::Playing && self.source_expired() {
-                        let mut snapshot = self.shared.snapshot();
-                        snapshot.source_expired = true;
-                        snapshot.last_error = Some(PlaybackError::SourceExpired);
-                        // Keep the paused source/position while the application
-                        // obtains fresh access; expiry alone is not playback.
-                        return;
-                    }
-                    if matches!(state, PlaybackState::Stopped | PlaybackState::Ended) {
-                        self.start_pipeline(PlaybackState::Playing)
-                    } else if matches!(
-                        state,
-                        PlaybackState::Ready
-                            | PlaybackState::Paused
-                            | PlaybackState::Loading
-                            | PlaybackState::Playing
-                    ) {
-                        self.transition(gst::State::Playing, PlaybackState::Playing)
-                    } else {
-                        Err(PlaybackError::InvalidState)
+                    let expired = state != PlaybackState::Playing && self.source_expired();
+                    match PlayCommand::for_state(state, expired) {
+                        PlayCommand::Renew => {
+                            let mut snapshot = self.shared.snapshot();
+                            snapshot.source_expired = true;
+                            snapshot.last_error = Some(PlaybackError::SourceExpired);
+                            // The application obtains fresh access while the
+                            // paused source and its confirmed position stay bound.
+                            return;
+                        }
+                        PlayCommand::Restart => self.start_pipeline(PlaybackState::Playing),
+                        PlayCommand::Continue => {
+                            self.transition(gst::State::Playing, PlaybackState::Playing)
+                        }
+                        PlayCommand::InvalidState => Err(PlaybackError::InvalidState),
                     }
                 }
                 Command::Pause => {
@@ -1109,6 +1098,32 @@ impl Worker {
             .build()
             .map_err(|_| PlaybackError::Pipeline)?;
         let bus = element.bus().ok_or(PlaybackError::Pipeline)?;
+        let cache_guard = source
+            .remote
+            .as_ref()
+            .and_then(|remote| remote.cache_fence.as_ref())
+            .map(crate::audio_cache::NetworkFence::begin)
+            .transpose()
+            .map_err(|_| PlaybackError::SourceUnavailable)?
+            .flatten();
+        if let Some(guard) = &cache_guard {
+            let denied = guard.denial_signal();
+            bus.set_sync_handler(move |_, message| {
+                // Capture terminal CDN refusal at publication, even if a
+                // concurrent Stop replaces the pipeline before its next poll.
+                let reuse_refused = match message.view() {
+                    gst::MessageView::Error(error) => {
+                        matches!(remote::error_http_status(error), Some(401 | 403 | 451))
+                    }
+                    gst::MessageView::Element(response) => remote::response_forbids_reuse(response),
+                    _ => false,
+                };
+                if reuse_refused {
+                    denied.store(true, Ordering::Release);
+                }
+                gst::BusSyncReply::Pass
+            });
+        }
         // Audio-only: local media must never create an unrequested video window.
         element.set_property_from_str("flags", "audio+soft-volume");
         let transport_refused = if let Some(remote) = &source.remote {
@@ -1145,6 +1160,7 @@ impl Worker {
             element,
             bus,
             transport_refused,
+            cache_guard,
             audio_tap: visualization::AudioTap::new(self.shared.visualization.clone()),
         });
         {
@@ -1219,21 +1235,17 @@ impl Worker {
         acknowledge_user: bool,
     ) -> Result<(), PlaybackError> {
         let snapshot = self.shared.snapshot().clone();
-        if !matches!(
+        validate_seek(
             snapshot.state,
-            PlaybackState::Ready | PlaybackState::Paused | PlaybackState::Playing
-        ) {
-            return Err(PlaybackError::InvalidState);
-        }
-        if !snapshot.seekable {
-            return Err(PlaybackError::NotSeekable);
-        }
-        if snapshot
-            .duration
-            .is_some_and(|duration| position >= duration)
-        {
-            return Err(PlaybackError::InvalidSeek);
-        }
+            snapshot.seekable,
+            snapshot.duration,
+            position,
+        )
+        .map_err(|error| match error {
+            SeekError::InvalidState => PlaybackError::InvalidState,
+            SeekError::NotSeekable => PlaybackError::NotSeekable,
+            SeekError::InvalidPosition => PlaybackError::InvalidSeek,
+        })?;
         self.account_playing(false);
         let pipeline = self.pipeline.as_ref().ok_or(PlaybackError::InvalidState)?;
         pipeline
@@ -2233,6 +2245,7 @@ mod tests {
                 element,
                 bus,
                 transport_refused: None,
+                cache_guard: None,
                 audio_tap: visualization::AudioTap::new(shared.visualization.clone()),
             }),
             // Paused was deliberately never requested: this real playbin stays

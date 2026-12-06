@@ -2,6 +2,7 @@
 //! Account-bound Home shortcuts and on-demand service discovery.
 
 use super::*;
+use crate::i18n::{Text, tr, tr_format};
 use crate::{
     cache::AccountScope,
     music::wave::{WaveScenario, WaveScenarioKind},
@@ -13,14 +14,22 @@ use crate::{
 
 const PREVIEW: usize = 4;
 const SCENARIO_BATCH: usize = 8;
-const CATEGORIES: [(WaveScenarioKind, &str, &str); 3] = [
+const CATEGORIES: [(WaveScenarioKind, &str, Text); 3] = [
     (
         WaveScenarioKind::Recommendation,
         "recommendation",
-        "Рекомендации",
+        Text::new("Рекомендации", "Recommendations"),
     ),
-    (WaveScenarioKind::Genre, "genre", "Жанры"),
-    (WaveScenarioKind::Activity, "activity", "Занятия"),
+    (
+        WaveScenarioKind::Genre,
+        "genre",
+        Text::new("Жанры", "Genres"),
+    ),
+    (
+        WaveScenarioKind::Activity,
+        "activity",
+        Text::new("Занятия", "Activities"),
+    ),
 ];
 
 #[derive(Clone)]
@@ -98,20 +107,27 @@ pub(in crate::ui::music) struct Library {
 
 impl Library {
     pub(super) fn new(container: &gtk::Box) -> Self {
-        let pinned = Section::new("music-home-pinned", "Закреплённое");
-        let recent = Section::new("music-home-recent", "Недавно открывали");
-        let frequent = Section::new("music-home-frequent", "Часто открываете");
+        let pinned = Section::new("music-home-pinned", tr!("Закреплённое", "Pinned"));
+        let recent = Section::new(
+            "music-home-recent",
+            tr!("Недавно открывали", "Recently Opened"),
+        );
+        let frequent = Section::new(
+            "music-home-frequent",
+            tr!("Часто открываете", "Frequently Opened"),
+        );
         for section in [&pinned, &recent, &frequent] {
             container.append(&section.widget);
         }
 
         let discovery = gtk::Box::new(gtk::Orientation::Vertical, 8);
         discovery.set_widget_name("music-home-wave-discovery");
-        discovery.append(&text("Сценарии Волны", "title-3"));
+        discovery.append(&text(tr!("Сценарии Волны", "Wave Modes"), "title-3"));
         let default_scenarios = list();
         discovery.append(&default_scenarios);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let fetch = gtk::Button::with_label("Подборки Яндекс Музыки");
+        let fetch =
+            gtk::Button::with_label(tr!("Подборки Яндекс Музыки", "Yandex Music Selections"));
         fetch.set_widget_name("music-home-wave-discover");
         controls.append(&fetch);
         let spinner = gtk::Spinner::new();
@@ -124,7 +140,7 @@ impl Library {
             .visible(false)
             .build();
         category.set_widget_name("music-home-wave-category");
-        set_category_label(&category, CATEGORIES[0].2);
+        set_category_label(&category, CATEGORIES[0].2.get());
         let category_action = gio::SimpleAction::new_stateful(
             "select",
             Some(glib::VariantTy::STRING),
@@ -135,7 +151,7 @@ impl Library {
         category.insert_action_group("home-wave-category", Some(&actions));
         let menu = gio::Menu::new();
         for (_, key, label) in CATEGORIES {
-            let item = gio::MenuItem::new(Some(label), None);
+            let item = gio::MenuItem::new(Some(label.get()), None);
             item.set_action_and_target_value(
                 Some("home-wave-category.select"),
                 Some(&key.to_variant()),
@@ -153,7 +169,7 @@ impl Library {
         let rows = list();
         discovery.append(&rows);
 
-        let more = gtk::Button::with_label("Показать ещё");
+        let more = gtk::Button::with_label(tr!("Показать ещё", "Show More"));
         more.set_widget_name("music-home-wave-more");
         more.set_halign(gtk::Align::Start);
         more.set_visible(false);
@@ -245,7 +261,7 @@ impl Controller {
                 }
                 let parts = &this.widgets.home_library;
                 action.set_state(target);
-                set_category_label(&parts.category, label);
+                set_category_label(&parts.category, label.get());
                 parts.limit.set(SCENARIO_BATCH);
                 this.render_home_library();
             });
@@ -554,10 +570,10 @@ impl Controller {
         let icon_only = name == "music-track-wave-pin";
         let wave_only = icon_only || name == "music-home-catalog-wave-pin";
         let label = match (pinned, wave_only) {
-            (true, true) => "Открепить волну",
-            (false, true) => "Закрепить волну",
-            (true, false) => "Открепить",
-            (false, false) => "Закрепить",
+            (true, true) => tr!("Открепить волну", "Unpin Wave"),
+            (false, true) => tr!("Закрепить волну", "Pin Wave"),
+            (true, false) => tr!("Открепить", "Unpin"),
+            (false, false) => tr!("Закрепить", "Pin"),
         };
         if icon_only {
             if pinned {
@@ -572,7 +588,10 @@ impl Controller {
         let accessible = format!("{label} «{}»", entry.title);
         button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
         button.set_tooltip_text(Some(if !pinned && local.profile.pins().len() >= MAX_PINS {
-            "Достигнут предел закреплённых сценариев и коллекций"
+            tr!(
+                "Достигнут предел закреплённых сценариев и коллекций",
+                "You reached the limit for pinned modes and collections."
+            )
         } else {
             label
         }));
@@ -633,7 +652,10 @@ impl Controller {
         let parts = &self.widgets.home_library;
         let failed = parts.local.borrow().save_failed;
         parts.storage_status.set_text(if failed {
-            "Не удалось сохранить главную. Изменения действуют в этом запуске."
+            tr!(
+                "Не удалось сохранить главную. Изменения действуют в этом запуске.",
+                "Could not save Home. Changes apply for this session."
+            )
         } else {
             ""
         });
@@ -684,8 +706,11 @@ impl Controller {
         }
         clear_list(&parts.default_scenarios);
         for (id, label) in [
-            (ItemId::PersonalWave, "Моя волна"),
-            (ItemId::LikedWave, "По «Мне нравится»"),
+            (ItemId::PersonalWave, tr!("Моя волна", "My Wave")),
+            (
+                ItemId::LikedWave,
+                tr!("По «Мне нравится»", "From Liked Tracks"),
+            ),
         ] {
             let item = Entry::new(id, label).expect("static Home actions are valid");
             parts.default_scenarios.append(&self.home_library_row(
@@ -739,22 +764,30 @@ impl Controller {
         }
         parts.more.set_visible(count > limit);
         let status = match &*catalogue {
-            Catalogue::Loading => "Загружаем сценарии…",
+            Catalogue::Loading => tr!("Загружаем сценарии…", "Loading modes…"),
             Catalogue::Failed(error) => music_error_message(*error).1,
             Catalogue::Ready { partial: true, .. } => {
-                "Получена часть сценариев. Остальные можно запросить снова."
+                tr!(
+                    "Получена часть сценариев. Остальные можно запросить снова.",
+                    "Some modes loaded. You can try requesting the rest again."
+                )
             }
             Catalogue::Ready { .. } if revealed && count == 0 => {
-                "Сервис не предложил сценарии в этой категории."
+                tr!(
+                    "Сервис не предложил сценарии в этой категории.",
+                    "The service offered no modes in this category."
+                )
             }
             _ => "",
         };
         parts.status.set_text(status);
         parts.status.set_visible(!status.is_empty());
         parts.fetch.set_label(match &*catalogue {
-            Catalogue::Failed(_) | Catalogue::Ready { partial: true, .. } => "Повторить загрузку",
-            Catalogue::Ready { .. } if revealed => "Обновить сценарии",
-            _ => "Подборки Яндекс Музыки",
+            Catalogue::Failed(_) | Catalogue::Ready { partial: true, .. } => {
+                tr!("Повторить загрузку", "Retry Loading")
+            }
+            Catalogue::Ready { .. } if revealed => tr!("Обновить сценарии", "Refresh Modes"),
+            _ => tr!("Подборки Яндекс Музыки", "Yandex Music Selections"),
         });
         drop(catalogue);
         self.render_home_storage_status();
@@ -775,13 +808,15 @@ impl Controller {
         let available =
             !matches!(item.id, ItemId::AdvertisedWave { .. }) || bound_scenario.is_some();
         let subtitle = match &item.id {
-            ItemId::Album { .. } => "Альбом",
-            ItemId::Playlist { .. } => "Плейлист",
-            ItemId::PersonalWave | ItemId::LikedWave => "Волна",
+            ItemId::Album { .. } => tr!("Альбом", "Album"),
+            ItemId::Playlist { .. } => tr!("Плейлист", "Playlist"),
+            ItemId::PersonalWave | ItemId::LikedWave => tr!("Волна", "Wave"),
             ItemId::CatalogWave { selector } => catalog_wave_label(*selector),
-            ItemId::AdvertisedWave { .. } if !available => "Сценарий пока недоступен",
+            ItemId::AdvertisedWave { .. } if !available => {
+                tr!("Сценарий пока недоступен", "Mode Unavailable")
+            }
             ItemId::AdvertisedWave { .. } if advertised => "",
-            ItemId::AdvertisedWave { .. } => "Сценарий Волны",
+            ItemId::AdvertisedWave { .. } => tr!("Сценарий Волны", "Wave Mode"),
         };
         let row = adw::ActionRow::builder()
             .title(bound_scenario.map_or(item.title.as_str(), WaveScenario::title))
@@ -883,8 +918,9 @@ impl Controller {
 
 fn set_category_label(button: &gtk::MenuButton, label: &str) {
     button.set_label(label);
-    button.update_property(&[gtk::accessible::Property::Label(&format!(
-        "Категория сценариев Волны: {label}"
+    button.update_property(&[gtk::accessible::Property::Label(&tr_format!(
+        "Категория сценариев Волны: {label}",
+        "Wave Mode Category: {label}"
     ))]);
 }
 
@@ -924,9 +960,9 @@ fn catalog_wave_source(selector: CatalogWave) -> WaveSource {
 
 fn catalog_wave_label(selector: CatalogWave) -> &'static str {
     match selector {
-        CatalogWave::Track { .. } => "Волна по треку",
-        CatalogWave::Album { .. } => "Волна по альбому",
-        CatalogWave::Artist { .. } => "Волна по исполнителю",
-        CatalogWave::Playlist { .. } => "Волна по плейлисту",
+        CatalogWave::Track { .. } => tr!("Волна по треку", "Wave from Track"),
+        CatalogWave::Album { .. } => tr!("Волна по альбому", "Wave from Album"),
+        CatalogWave::Artist { .. } => tr!("Волна по исполнителю", "Wave from Artist"),
+        CatalogWave::Playlist { .. } => tr!("Волна по плейлисту", "Wave from Playlist"),
     }
 }

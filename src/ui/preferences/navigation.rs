@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The settings dialog's left-hand table of contents.
 
+use crate::i18n::{tr, tr_format};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -111,7 +112,10 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
         .build();
     sidebar.set_widget_name("preferences-navigation");
     sidebar.add_css_class("karin-preferences-navigation");
-    sidebar.update_property(&[gtk::accessible::Property::Label("Разделы настроек")]);
+    sidebar.update_property(&[gtk::accessible::Property::Label(tr!(
+        "Разделы настроек",
+        "Preferences Sections"
+    ))]);
 
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
@@ -151,13 +155,14 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
             .direction(gtk::ArrowType::Right)
             .icon_name("view-list-symbolic")
             .popover(&popup)
-            .tooltip_text("Категории")
+            .tooltip_text(tr!("Категории", "Categories"))
             .visible(false)
             .css_classes(["flat", "karin-preferences-quick"])
             .build();
         quick.set_widget_name(&format!("preferences-categories-{}", page.name));
-        quick.update_property(&[gtk::accessible::Property::Label(&format!(
+        quick.update_property(&[gtk::accessible::Property::Label(&tr_format!(
             "Категории раздела «{}»",
+            "Categories in {}",
             page.title,
         ))]);
         categories.append(&quick);
@@ -210,7 +215,10 @@ pub(super) fn mount(dialog: &adw::Dialog, pages: [&Page; 3]) {
     body.append(&sections);
     let frame = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&adw::WindowTitle::new("Настройки", "")));
+    header.set_title_widget(Some(&adw::WindowTitle::new(
+        tr!("Настройки", "Preferences"),
+        "",
+    )));
     frame.add_top_bar(&header);
     frame.set_content(Some(&body));
     dialog.set_child(Some(&frame));

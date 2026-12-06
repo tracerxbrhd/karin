@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A bounded, noninteractive image of the departing track information.
 
+use crate::i18n::tr;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -50,7 +51,10 @@ impl Transition {
         spinner.set_size_request(24, 24);
         spinner.set_can_target(false);
         spinner.set_visible(false);
-        spinner.update_property(&[gtk::accessible::Property::Label("Загрузка обложки")]);
+        spinner.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Загрузка обложки",
+            "Loading Artwork"
+        ))]);
         surface.add_overlay(&spinner);
 
         let style = adw::StyleManager::for_display(&gtk::prelude::WidgetExt::display(viewport));

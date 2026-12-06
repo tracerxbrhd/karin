@@ -2,6 +2,7 @@
 //! Playback-source caching preferences and one bounded, explicit collection download.
 
 use super::*;
+use crate::i18n::{Text, tr, tr_format};
 use crate::{
     audio_cache::{
         AudioCache, CacheError, Lease, Presence, ResourceKey, bridge, diagnostic::Cause,
@@ -20,9 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const DOWNLOAD_LABEL: &str = "Скачать всё";
-const DOWNLOAD_TOOLTIP: &str =
-    "Скачать доступные треки для офлайн-воспроизведения в пределах лимита кеша";
+const DOWNLOAD_LABEL: Text = Text::new("Скачать всё", "Download All");
+const DOWNLOAD_TOOLTIP: Text = Text::new(
+    "Скачать доступные треки для офлайн-воспроизведения в пределах лимита кеша",
+    "Download available tracks for offline playback within the cache limit",
+);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -256,7 +259,9 @@ fn store_collection(
 
 fn result_text(result: Result<Summary, Failure>) -> String {
     match result {
-        Ok(Summary { total: 0, .. }) => "Здесь пока нет треков.".into(),
+        Ok(Summary { total: 0, .. }) => {
+            tr!("Здесь пока нет треков.", "There are no tracks here yet.").into()
+        }
         Ok(Summary {
             total,
             stored,
@@ -264,29 +269,44 @@ fn result_text(result: Result<Summary, Failure>) -> String {
             truncated,
         }) => {
             let coverage = if truncated {
-                "Обработана доступная часть списка."
+                tr!(
+                    "Обработана доступная часть списка.",
+                    "The available part of the list was processed."
+                )
             } else {
-                "Список обработан."
+                tr!("Список обработан.", "The list was processed.")
             };
-            format!(
-                "{coverage} Проверено позиций: {total}. Треков в кеше: {stored}. Доступно без сети: {offline}."
+            tr_format!(
+                "{coverage} Проверено позиций: {total}. Треков в кеше: {stored}. Доступно без сети: {offline}.",
+                "{coverage} Items checked: {total}. Tracks cached: {stored}. Available offline: {offline}."
             )
         }
-        Err(Failure::Stopped) => "Сохранение остановлено.".into(),
-        Err(Failure::Catalog) => {
-            "Не удалось получить список треков. Повторите при доступе к сети.".into()
-        }
-        Err(Failure::NotInCollection) => "Добавьте плейлист в «Мою коллекцию» и повторите.".into(),
-        Err(Failure::Service) => {
-            "Сервис прервал сохранение. Попробуйте позже. Уже сохранённые треки остались в кеше."
-                .into()
-        }
-        Err(Failure::WriterBusy) => {
-            "Кеш занят другим сохранением. Повторите попытку, когда оно закончится.".into()
-        }
-        Err(Failure::Storage) => {
-            "Не удалось завершить сохранение. Проверьте кеш в настройках.".into()
-        }
+        Err(Failure::Stopped) => tr!("Сохранение остановлено.", "Download stopped.").into(),
+        Err(Failure::Catalog) => tr!(
+            "Не удалось получить список треков. Повторите при доступе к сети.",
+            "Could not load the track list. Try again when online."
+        )
+        .into(),
+        Err(Failure::NotInCollection) => tr!(
+            "Добавьте плейлист в «Мою коллекцию» и повторите.",
+            "Add the playlist to My Collection and try again."
+        )
+        .into(),
+        Err(Failure::Service) => tr!(
+            "Скачивание прервалось. Повторите попытку позже.",
+            "The download was interrupted. Try again later."
+        )
+        .into(),
+        Err(Failure::WriterBusy) => tr!(
+            "Кеш занят другим сохранением. Повторите попытку, когда оно закончится.",
+            "Another download is using the cache. Try again when it finishes."
+        )
+        .into(),
+        Err(Failure::Storage) => tr!(
+            "Не удалось завершить сохранение. Проверьте кеш в настройках.",
+            "Could not finish the download. Check Cache in Preferences."
+        )
+        .into(),
     }
 }
 
@@ -400,7 +420,7 @@ impl Controller {
         let action = gtk::Button::new();
         let content = adw::ButtonContent::builder()
             .icon_name("karin-download-symbolic")
-            .label(DOWNLOAD_LABEL)
+            .label(DOWNLOAD_LABEL.get())
             .build();
         action.set_child(Some(&content));
         action.set_widget_name(match source {
@@ -457,9 +477,14 @@ impl Controller {
             return;
         }
         if self.offline_session() {
-            self.playlist_cache
-                .result
-                .replace(Some((source.clone(), "Для скачивания нужна сеть.".into())));
+            self.playlist_cache.result.replace(Some((
+                source.clone(),
+                tr!(
+                    "Для скачивания нужна сеть.",
+                    "Downloads require an internet connection."
+                )
+                .into(),
+            )));
             self.render_playlist_cache();
             return;
         }
@@ -472,7 +497,11 @@ impl Controller {
         ) else {
             self.playlist_cache.result.replace(Some((
                 source.clone(),
-                "Кеш сейчас недоступен. Проверьте его в настройках Karin.".into(),
+                tr!(
+                    "Кеш сейчас недоступен. Проверьте его в настройках Karin.",
+                    "The cache is unavailable. Check Cache in Preferences."
+                )
+                .into(),
             )));
             self.render_playlist_cache();
             return;
@@ -545,9 +574,12 @@ impl Controller {
             };
             let same = active.as_ref().filter(|job| job.source == view.source);
             let (label, tooltip) = if same.is_some() {
-                ("Остановить", "Остановить скачивание треков")
+                (
+                    tr!("Остановить", "Stop"),
+                    tr!("Остановить скачивание треков", "Stop Download"),
+                )
             } else {
-                (DOWNLOAD_LABEL, DOWNLOAD_TOOLTIP)
+                (DOWNLOAD_LABEL.get(), DOWNLOAD_TOOLTIP.get())
             };
             if content.label().as_str() != label {
                 content.set_label(label);
@@ -558,16 +590,23 @@ impl Controller {
             );
             let message = if let Some(job) = same {
                 if job.stopped.load(Ordering::Acquire) {
-                    "Останавливаем скачивание…".into()
+                    tr!("Останавливаем скачивание…", "Stopping download…").into()
                 } else if let Some((done, total)) =
                     job.progress.lock().ok().and_then(|state| *state)
                 {
-                    format!("Обработано {done} из {total}")
+                    tr_format!(
+                        "Обработано {done} из {total}",
+                        "Processed {done} of {total}"
+                    )
                 } else {
-                    "Получаем список треков…".into()
+                    tr!("Получаем список треков…", "Loading track list…").into()
                 }
             } else if active.is_some() {
-                "Уже скачиваются треки из другого списка.".into()
+                tr!(
+                    "Уже скачиваются треки из другого списка.",
+                    "Tracks from another list are already downloading."
+                )
+                .into()
             } else {
                 result
                     .as_ref()

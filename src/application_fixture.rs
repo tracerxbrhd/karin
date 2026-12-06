@@ -19,11 +19,13 @@ use std::{
     time::Duration,
 };
 
-const TOKEN: &str = "karin-original-local-acceptance";
+use kore::music::PACKAGED_FIXTURE_TOKEN as TOKEN;
 const ACCOUNT_ID: &str = "1234";
 const ACCOUNT_NAME: &str = "Original local fixture";
 const VALIDATED_FILE: &str = ".validated-original-fixture-account";
 const VALIDATED_CONTENT: &str = "Original fixture account validated by Karin\n";
+const VALIDATED_LEGACY_CONTENT: &str = "Original fixture account with a 1.0.0 placeholder\n";
+const LEGACY_ACCOUNT_NAME: &str = "Аккаунт Яндекс Музыки";
 
 /// Can only be created with the listener owned by this explicit composition.
 #[derive(Clone)]
@@ -702,10 +704,10 @@ impl crate::credentials::CredentialBackend for NoCredentials {
 struct FixtureAccount(PathBuf);
 
 impl FixtureAccount {
-    fn account() -> crate::credentials::SavedAccount {
+    fn account(name: &str) -> crate::credentials::SavedAccount {
         crate::credentials::SavedAccount::new(
             crate::cache::AccountScope::from_account_id(ACCOUNT_ID).unwrap(),
-            ACCOUNT_NAME,
+            name,
         )
     }
 }
@@ -733,20 +735,24 @@ impl crate::credentials::CredentialBackend for FixtureAccount {
         {
             Ok(file) => {
                 let metadata = file.metadata().map_err(|_| StorageError::Io)?;
+                let valid_lengths =
+                    [VALIDATED_CONTENT, VALIDATED_LEGACY_CONTENT].map(|marker| marker.len() as u64);
                 if !metadata.is_file()
                     || metadata.permissions().mode() & 0o077 != 0
-                    || metadata.len() != VALIDATED_CONTENT.len() as u64
+                    || !valid_lengths.contains(&metadata.len())
                 {
                     return Err(StorageError::Corrupt);
                 }
                 let mut value = String::new();
-                file.take(VALIDATED_CONTENT.len() as u64 + 1)
+                file.take(metadata.len() + 1)
                     .read_to_string(&mut value)
                     .map_err(|_| StorageError::Io)?;
-                if value != VALIDATED_CONTENT {
-                    return Err(StorageError::Corrupt);
-                }
-                token.set_saved_account(Self::account());
+                let name = match value.as_str() {
+                    VALIDATED_CONTENT => ACCOUNT_NAME,
+                    VALIDATED_LEGACY_CONTENT => LEGACY_ACCOUNT_NAME,
+                    _ => return Err(StorageError::Corrupt),
+                };
+                token.set_saved_account(Self::account(name));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(StorageError::Io),
@@ -761,7 +767,7 @@ impl crate::credentials::CredentialBackend for FixtureAccount {
     ) -> Result<(), crate::credentials::StorageError> {
         use crate::credentials::StorageError;
         cancel.check()?;
-        if token.expose() != TOKEN || token.saved_account() != Some(&Self::account()) {
+        if token.expose() != TOKEN || token.saved_account() != Some(&Self::account(ACCOUNT_NAME)) {
             return Err(StorageError::Permission);
         }
         let mut file = std::fs::OpenOptions::new()

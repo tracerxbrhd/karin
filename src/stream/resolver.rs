@@ -8,6 +8,7 @@ use gtk::glib::{Checksum, ChecksumType};
 use super::*;
 use crate::playback::{RemotePlaybackSource, permitted_media_host};
 use crate::settings::AudioQuality;
+use kore::playback_intent::bitrate_rank;
 
 // This fixed checksum prefix is part of the public legacy delivery protocol.
 const LEGACY_CHECKSUM_PREFIX: &[u8] = b"XGRlBW9FXlekgbPrRHuSiA";
@@ -685,24 +686,6 @@ impl StreamResolver {
             media_fixture_origin: Some(fixture(media_origin)),
             quality: AudioQuality::default(),
         }
-    }
-}
-
-fn bitrate_rank(quality: AudioQuality, bitrate: u32) -> (u8, u32) {
-    if bitrate == 0 {
-        // Missing optional metadata remains playable as a last resort.
-        return (0, 0);
-    }
-    let ceiling = match quality {
-        AudioQuality::Economy => 128,
-        AudioQuality::Standard => 192,
-        AudioQuality::High => u32::MAX,
-    };
-    if bitrate <= ceiling {
-        (2, bitrate)
-    } else {
-        // If every known offer exceeds the preference, choose the smallest.
-        (1, u32::MAX - bitrate)
     }
 }
 

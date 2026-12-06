@@ -16,7 +16,6 @@ mod portal;
 mod secret_service;
 
 const MAX_TOKEN: usize = 8192;
-const MAX_ACCOUNT_NAME: usize = 512;
 const ACCOUNT_HEADER: &[u8] = b"\0Karin account credential v1\0";
 const MAX_CREDENTIAL: usize = MAX_TOKEN + ACCOUNT_HEADER.len() + 32 + 8 + 2 + MAX_ACCOUNT_NAME;
 const CALL_TIMEOUT_MS: i32 = 10_000;
@@ -104,29 +103,11 @@ impl fmt::Debug for Cancellation {
     }
 }
 
-/// Cached identity bound to a credential inside the same protected record.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct SavedAccount {
-    pub(crate) scope: AccountScope,
-    pub(crate) display_name: String,
-}
+use kore::session::MAX_ACCOUNT_NAME;
+pub(crate) use kore::session::SavedAccount;
 
-impl SavedAccount {
-    pub(crate) fn new(scope: AccountScope, display_name: &str) -> Self {
-        let display_name = display_name
-            .chars()
-            .filter(|character| !character.is_control())
-            .take(MAX_ACCOUNT_NAME / 4)
-            .collect::<String>();
-        Self {
-            scope,
-            display_name: if display_name.trim().is_empty() {
-                "Аккаунт Яндекс Музыки".into()
-            } else {
-                display_name
-            },
-        }
-    }
+pub(crate) fn saved_account_fallback_name() -> &'static str {
+    crate::i18n::tr!(SavedAccount::FALLBACK_RU, SavedAccount::FALLBACK_EN)
 }
 
 /// Injectable boundary for deterministic synthetic tests. Production selects
@@ -292,7 +273,7 @@ fn credential_payload(token: &AccessToken) -> Zeroizing<Vec<u8>> {
     let Some(account) = token.saved_account() else {
         return Zeroizing::new(token.expose().as_bytes().to_vec());
     };
-    let name = account.display_name.as_bytes();
+    let name = account.stored_display_name().as_bytes();
     let mut payload = Zeroizing::new(Vec::with_capacity(
         ACCOUNT_HEADER.len() + 32 + 8 + 2 + name.len() + token.expose().len(),
     ));
@@ -321,13 +302,9 @@ fn parse_credential(value: &[u8]) -> Result<CredentialRecord<'_>, StorageError> 
         }
         let (name, token) = rest.split_at_checked(size).ok_or(StorageError::Corrupt)?;
         let name = std::str::from_utf8(name).map_err(|_| StorageError::Corrupt)?;
-        if name.trim().is_empty() || name.chars().any(char::is_control) {
-            return Err(StorageError::Corrupt);
-        }
-        let account = SavedAccount {
-            scope: AccountScope::from_protected_identity(*key),
-            display_name: name.to_owned(),
-        };
+        let account =
+            SavedAccount::from_stored_name(AccountScope::from_protected_identity(*key), name)
+                .ok_or(StorageError::Corrupt)?;
         (token, Some(account), u64::from_be_bytes(*expiry))
     } else {
         (value, None, 0)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Confirmed per-track library interactions. No optimistic heart or POST retry.
 
+use crate::i18n::tr;
 use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
@@ -68,13 +69,20 @@ impl LikeWidgets {
             button.update_state(&[gtk::accessible::State::Pressed(
                 gtk::AccessibleTristate::Mixed,
             )]);
-            button.set_tooltip_text(Some("Сначала обновите состояние отметки"));
-            button.update_property(&[gtk::accessible::Property::Label(
+            button.set_tooltip_text(Some(tr!(
+                "Сначала обновите состояние отметки",
+                "Refresh the reaction status first"
+            )));
+            button.update_property(&[gtk::accessible::Property::Label(tr!(
                 "Отметка «Нравится» не проверена",
-            )]);
+                "This Like has yet to be verified"
+            ))]);
         }
         if let Some(label) = self.label.upgrade() {
-            label.set_text("Отметка не проверена");
+            label.set_text(tr!(
+                "Отметка не проверена",
+                "This reaction has yet to be verified"
+            ));
         }
         if let Some(icon) = self.icon.upgrade() {
             icon.remove_css_class("accent");
@@ -108,9 +116,9 @@ impl LikeWidgets {
     fn confirmed(&self, liked: bool, mutable: bool) {
         self.confirmed.set(Some(liked));
         let action = if liked {
-            "Убрать отметку «Нравится»"
+            tr!("Убрать отметку «Нравится»", "Remove Like")
         } else {
-            "Поставить отметку «Нравится»"
+            tr!("Поставить отметку «Нравится»", "Like Track")
         };
         if let Some(button) = self.button.upgrade() {
             button.set_sensitive(mutable);
@@ -129,9 +137,9 @@ impl LikeWidgets {
         }
         if let Some(label) = self.label.upgrade() {
             label.set_text(if liked {
-                "В любимом"
+                tr!("В любимом", "Liked")
             } else {
-                "Нравится"
+                tr!("Нравится", "Like")
             });
         }
         if let Some(icon) = self.icon.upgrade() {
@@ -160,12 +168,12 @@ impl LikeWidgets {
         if let Some(message) = self.message.upgrade() {
             message.set_text(if mutable {
                 if liked {
-                    "Отметка подтверждена библиотекой Яндекс Музыки."
+                    tr!("Отметка подтверждена библиотекой Яндекс Музыки.", "The Like is confirmed in your Yandex Music library.")
                 } else {
-                    "В библиотеке нет отметки «Нравится» для этого трека."
+                    tr!("В библиотеке нет отметки «Нравится» для этого трека.", "There is no Like for this track in your library.")
                 }
             } else {
-                "Другая правка библиотеки ещё выполняется. После завершения обновите состояние."
+                tr!("Другая правка библиотеки ещё выполняется. После завершения обновите состояние.", "Another library edit is in progress. Refresh when it finishes.")
             });
             // A confirmed footer action needs no explanatory paragraph.
             // Pending, uncertain and refused operations retain their message.
@@ -197,13 +205,19 @@ impl Controller {
             self.requests.borrow_mut().invalidate(Operation::LikeRead);
             for widgets in pending_other {
                 widgets.unknown(
-                    "Проверка отложена из-за правки библиотеки. Обновите отметку.",
+                    tr!("Проверка отложена из-за правки библиотеки. Обновите отметку.", "Karin postponed this check while the library was being edited. Refresh the reaction."),
                     true,
                 );
             }
         }
         for widgets in &views {
-            widgets.unknown("Сохраняем и проверяем отметку…", false);
+            widgets.unknown(
+                tr!(
+                    "Сохраняем и проверяем отметку…",
+                    "Saving and checking your reaction…"
+                ),
+                false,
+            );
         }
         RetiredDetailLikes(views)
     }
@@ -231,20 +245,27 @@ impl Controller {
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let icon = gtk::Image::from_icon_name(like_icon_name(None));
         icon.add_css_class("dim-label");
-        let label = text("Проверка отметки…", "");
+        let label = text(tr!("Проверка отметки…", "Checking reaction…"), "");
         content.append(&icon);
         content.append(&label);
         button.set_child(Some(&content));
         actions.append(&button);
         let refresh = gtk::Button::from_icon_name("karin-refresh-symbolic");
         refresh.set_widget_name("music-like-refresh");
-        refresh.set_tooltip_text(Some("Обновить отметку «Нравится»"));
-        refresh.update_property(&[gtk::accessible::Property::Label(
+        refresh.set_tooltip_text(Some(tr!("Обновить отметку «Нравится»", "Refresh Like")));
+        refresh.update_property(&[gtk::accessible::Property::Label(tr!(
             "Обновить отметку «Нравится»",
-        )]);
+            "Refresh Like"
+        ))]);
         actions.append(&refresh);
         container.append(&actions);
-        let message = text("Проверка отметки в вашей библиотеке…", "caption");
+        let message = text(
+            tr!(
+                "Проверка отметки в вашей библиотеке…",
+                "Checking the reaction in your library…"
+            ),
+            "caption",
+        );
         message.set_widget_name("music-like-message");
         container.append(&message);
         let widgets = LikeWidgets {
@@ -306,12 +327,21 @@ impl Controller {
         }
         if self.mutation_busy.get() {
             widgets.unknown(
-                "Правка библиотеки ещё выполняется. Обновите состояние после её завершения.",
+                tr!(
+                    "Правка библиотеки ещё выполняется. Обновите состояние после её завершения.",
+                    "A library edit is in progress. Refresh the status when it finishes."
+                ),
                 true,
             );
             return;
         }
-        widgets.unknown("Проверка отметки в вашей библиотеке…", false);
+        widgets.unknown(
+            tr!(
+                "Проверка отметки в вашей библиотеке…",
+                "Checking the reaction in your library…"
+            ),
+            false,
+        );
         let operation = if widgets.compact {
             Operation::CurrentLikeRead
         } else {
@@ -355,12 +385,18 @@ impl Controller {
             return;
         };
         if self.mutation_busy.replace(true) {
-            widgets.unknown("Другая правка библиотеки ещё выполняется. Изменение не отправлено; обновите состояние позже.", true);
+            widgets.unknown(tr!("Другая правка библиотеки ещё выполняется. Изменение не отправлено; обновите состояние позже.", "Another library edit is in progress. Refresh the status after it finishes to make this change."), true);
             return;
         }
         // Clear known UI state while the one explicit write and its confirming
         // read are in flight. Repeated clicks cannot enqueue another POST.
-        widgets.unknown("Сохранение и проверка отметки…", false);
+        widgets.unknown(
+            tr!(
+                "Сохранение и проверка отметки…",
+                "Saving and checking your reaction…"
+            ),
+            false,
+        );
         self.submit_liked_membership(id, Some(!liked), move |_, result| {
             if widgets.alive() {
                 match result {
@@ -430,16 +466,28 @@ impl Controller {
 pub(super) fn interaction_message(error: InteractionError) -> &'static str {
     match error {
         InteractionError::Conflict => {
-            "Библиотека изменилась. Обновите состояние перед новой правкой."
+            tr!(
+                "Библиотека изменилась. Обновите состояние перед новой правкой.",
+                "The library changed. Refresh the status before editing again."
+            )
         }
         InteractionError::WriteOutcomeUnknown => {
-            "Изменение могло сохраниться, но надёжный ответ не получен. Обновите состояние; запрос не повторяется автоматически."
+            tr!(
+                "Изменение могло сохраниться, но надёжный ответ не получен. Обновите состояние; запрос не повторяется автоматически.",
+                "The change may have been saved. Refresh the status to check the result before you retry."
+            )
         }
         InteractionError::ConfirmationUnavailable => {
-            "Запрос отправлен, но результат не удалось проверить. Обновите состояние; изменение не считается подтверждённым."
+            tr!(
+                "Запрос отправлен, но результат не удалось проверить. Обновите состояние; изменение не считается подтверждённым.",
+                "Karin could not verify the request result. Refresh the status to check the change."
+            )
         }
         InteractionError::ConfirmationMismatch => {
-            "Библиотека не подтвердила изменение. Обновите состояние перед новой правкой."
+            tr!(
+                "Библиотека не подтвердила изменение. Обновите состояние перед новой правкой.",
+                "The library did not confirm the change. Refresh the status before trying again."
+            )
         }
         InteractionError::Music(error) => super::music_error_message(error).1,
     }

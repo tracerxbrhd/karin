@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Manual update checks and confirmed installation through the Flatpak portal.
 
+use crate::i18n::{is_english, tr, tr_format};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -94,11 +95,11 @@ enum Primary {
 impl Primary {
     fn label(self) -> &'static str {
         match self {
-            Self::Check => "Проверить снова",
-            Self::OpenRelease => "Открыть страницу выпуска",
-            Self::OpenSystemManager => "Открыть в менеджере приложений",
-            Self::Install => "Обновить и перезапустить",
-            Self::Restart => "Перезапустить",
+            Self::Check => tr!("Проверить снова", "Check Again"),
+            Self::OpenRelease => tr!("Открыть страницу выпуска", "Open Release Page"),
+            Self::OpenSystemManager => tr!("Открыть в менеджере приложений", "Open in App Manager"),
+            Self::Install => tr!("Обновить и перезапустить", "Update and Restart"),
+            Self::Restart => tr!("Перезапустить", "Restart"),
         }
     }
 }
@@ -113,7 +114,7 @@ impl Secondary {
     fn label(self) -> &'static str {
         match self {
             Self::Dismiss(label) => label,
-            Self::OpenRelease => "Страница выпуска",
+            Self::OpenRelease => tr!("Страница выпуска", "Release Page"),
         }
     }
 }
@@ -155,10 +156,10 @@ impl Presentation {
         Self {
             heading,
             body: body.into(),
-            available: "Не определена".into(),
+            available: tr!("Не определена", "Unknown").into(),
             notes: String::new(),
             primary: None,
-            secondary: Some(Secondary::Dismiss("Закрыть")),
+            secondary: Some(Secondary::Dismiss(tr!("Закрыть", "Close"))),
             busy: false,
             progress: None,
             can_close: true,
@@ -677,55 +678,55 @@ impl UpdateController {
         let release = self.release.borrow();
         let mut view = match &*phase {
             Phase::Checking { retry } => {
-                let heading = if *retry { "Повторная проверка" } else { "Проверка обновлений" };
-                let mut view = Presentation::message(heading, "Получаем сведения о последнем стабильном выпуске…");
+                let heading = if *retry { tr!("Повторная проверка", "Checking Again") } else { tr!("Проверка обновлений", "Checking for Updates") };
+                let mut view = Presentation::message(heading, tr!("Получаем сведения о последнем стабильном выпуске…", "Looking up the latest stable release…"));
                 view.busy = true;
-                view.secondary = Some(Secondary::Dismiss("Отменить"));
+                view.secondary = Some(Secondary::Dismiss(tr!("Отменить", "Cancel")));
                 view
             }
             Phase::Latest => {
-                let mut view = Presentation::message("Установлена актуальная версия", "Новых стабильных выпусков нет.").with_action(Primary::Check);
-                view.available = "Нет новой версии".into();
+                let mut view = Presentation::message(tr!("Установлена актуальная версия", "Karin is up to date"), tr!("Новых стабильных выпусков нет.", "There are no new stable releases.")).with_action(Primary::Check);
+                view.available = tr!("Нет новой версии", "No Update Available").into();
                 view
             }
-            Phase::CheckFailed(error) => Presentation::message("Не удалось проверить обновления", error_text(*error)).with_action(Primary::Check),
+            Phase::CheckFailed(error) => Presentation::message(tr!("Не удалось проверить обновления", "Could not check for updates"), error_text(*error)).with_action(Primary::Check),
             Phase::Offer | Phase::OpeningLink | Phase::LinkFailed(_) => {
                 let Some(release) = release.as_ref() else {
-                    return Presentation::message("Не удалось проверить обновления", error_text(CheckError::Internal)).with_action(Primary::Check);
+                    return Presentation::message(tr!("Не удалось проверить обновления", "Could not check for updates"), error_text(CheckError::Internal)).with_action(Primary::Check);
                 };
                 let mut view = self.present_release(release);
                 match *phase {
                     Phase::OpeningLink => {
                         view.primary = None;
-                        view.secondary = Some(Secondary::Dismiss("Позже"));
+                        view.secondary = Some(Secondary::Dismiss(tr!("Позже", "Later")));
                         view.busy = true;
                     }
                     Phase::LinkFailed(LinkTarget::SystemManager)
                         if view.primary == Some(Primary::OpenSystemManager) =>
                     {
-                        view.body = "Не удалось открыть менеджер приложений. Пакет доступен на странице выпуска.".into();
+                        view.body = tr!("Не удалось открыть менеджер приложений. Пакет доступен на странице выпуска.", "Could not open the app manager. The package is available on the release page.").into();
                         view.primary = Some(Primary::OpenRelease);
-                        view.secondary = Some(Secondary::Dismiss("Позже"));
+                        view.secondary = Some(Secondary::Dismiss(tr!("Позже", "Later")));
                     }
                     Phase::LinkFailed(LinkTarget::Release) => {
-                        view.body.push_str("\nНе удалось открыть страницу выпуска в браузере.");
+                        view.body.push_str(tr!("\nНе удалось открыть страницу выпуска в браузере.", "\nCould not open the release page in your browser."));
                     }
                     _ => {}
                 }
                 view
             }
             Phase::Installing(_, progress) => {
-                let mut view = Presentation::message("Загрузка и установка", "Flatpak обновляет Karin. Вы можете отменить операцию.");
+                let mut view = Presentation::message(tr!("Загрузка и установка", "Downloading and Installing"), tr!("Flatpak обновляет Karin. Вы можете отменить операцию.", "Flatpak is updating Karin. You can cancel this operation."));
                 view.progress = progress.filter(|value| (0.0..=1.0).contains(value));
                 view.busy = view.progress.is_none();
-                view.secondary = Some(Secondary::Dismiss("Отменить"));
+                view.secondary = Some(Secondary::Dismiss(tr!("Отменить", "Cancel")));
                 view.can_close = false;
                 view
             }
             Phase::Verifying(completion) => {
                 let (status, body) = match completion {
-                    Completion::Installed => ("Установка завершена", "Проверяем, что Flatpak установил сборку этого выпуска…"),
-                    Completion::NoOperations => ("Проверяем установленную версию", "Flatpak не выполнил установку. Проверяем, было ли обновление установлено ранее…"),
+                    Completion::Installed => (tr!("Установка завершена", "Installation Complete"), tr!("Проверяем, что Flatpak установил сборку этого выпуска…", "Checking that Flatpak installed the matching release build…")),
+                    Completion::NoOperations => (tr!("Проверяем установленную версию", "Checking the Installed Version"), tr!("Flatpak не выполнил установку. Проверяем, было ли обновление установлено ранее…", "Flatpak could not install this update. Checking whether it was already installed…")),
                 };
                 let mut view = Presentation::message(status, body);
                 view.can_close = false;
@@ -734,14 +735,14 @@ impl UpdateController {
                 view
             }
             Phase::Restarting => {
-                let mut view = Presentation::message("Перезапуск Karin", "Проверяем новую сборку и перезапускаем приложение…");
+                let mut view = Presentation::message(tr!("Перезапуск Karin", "Restarting Karin"), tr!("Проверяем новую сборку и перезапускаем приложение…", "Verifying the new build and restarting the app…"));
                 view.busy = true;
                 view.can_close = false;
                 view.secondary = None;
                 view
             }
             Phase::InstallFailed(error) => portal_failure(*error),
-            Phase::InstallTimeout => Presentation::message("Не удалось завершить обновление", "Flatpak давно не сообщал о ходе установки. Повторите проверку или обновите Karin в системном менеджере приложений.").with_action(Primary::Check),
+            Phase::InstallTimeout => Presentation::message(tr!("Не удалось завершить обновление", "Could not finish the update"), tr!("Flatpak давно не сообщал о ходе установки. Повторите проверку или обновите Karin в системном менеджере приложений.", "Flatpak stopped reporting progress. Check again or update Karin in your app manager.")).with_action(Primary::Check),
         };
         if let Some(release) = release.as_ref() {
             view.available = release.version.to_string();
@@ -752,10 +753,10 @@ impl UpdateController {
 
     fn present_release(&self, release: &Release) -> Presentation {
         let mut view = match &release.deployment {
-            DeploymentStatus::Native => Presentation::message("Доступно обновление Karin", "Откройте страницу выпуска, чтобы скачать пакет для ручной установки.").with_action(Primary::OpenRelease),
-            DeploymentStatus::ChannelNotConfigured => Presentation::message("Требуется системное обновление", "Для этой установки не настроен подписанный канал Karin. Пакет можно скачать со страницы выпуска.").with_action(Primary::OpenRelease),
-            DeploymentStatus::NotPublished => Presentation::message("Выпуск готовится для Flatpak", "Подписанный канал Flatpak пока не подтвердил этот выпуск. Проверьте снова после публикации в канале.").with_action(Primary::Check),
-            DeploymentStatus::Unverified(error) => Presentation::message("Не удалось подтвердить сборку", error_text(*error)).with_action(Primary::Check),
+            DeploymentStatus::Native => Presentation::message(tr!("Доступно обновление Karin", "A Karin update is available"), tr!("Откройте страницу выпуска, чтобы скачать пакет для ручной установки.", "Open the release page to download a package for manual installation.")).with_action(Primary::OpenRelease),
+            DeploymentStatus::ChannelNotConfigured => Presentation::message(tr!("Требуется системное обновление", "System Update Required"), tr!("Для этой установки не настроен подписанный канал Karin. Пакет можно скачать со страницы выпуска.", "This installation has no signed Karin channel configured. Download the package from the release page.")).with_action(Primary::OpenRelease),
+            DeploymentStatus::NotPublished => Presentation::message(tr!("Выпуск готовится для Flatpak", "Flatpak Release Pending"), tr!("Подписанный канал Flatpak пока не подтвердил этот выпуск. Проверьте снова после публикации в канале.", "The signed Flatpak channel has yet to confirm this release. Check again once the channel publishes it.")).with_action(Primary::Check),
+            DeploymentStatus::Unverified(error) => Presentation::message(tr!("Не удалось подтвердить сборку", "Could not verify the build"), error_text(*error)).with_action(Primary::Check),
             DeploymentStatus::Verified(target) => match &*self.monitor.borrow() {
                 Monitor::Idle => flatpak_offer(Availability::Waiting(WaitReason::AwaitingOffer)),
                 Monitor::Connecting => {
@@ -768,7 +769,7 @@ impl UpdateController {
             },
         };
         if view.secondary != Some(Secondary::OpenRelease) {
-            view.secondary = Some(Secondary::Dismiss("Позже"));
+            view.secondary = Some(Secondary::Dismiss(tr!("Позже", "Later")));
         }
         view
     }
@@ -789,24 +790,24 @@ impl Drop for UpdateController {
 fn flatpak_offer(availability: Availability) -> Presentation {
     match availability {
         Availability::Install => Presentation::message(
-            "Обновление подтверждено",
-            "Flatpak подтвердил эту сборку. Обновление начнётся после вашего согласия.",
+            tr!("Обновление подтверждено", "Update Verified"),
+            tr!("Flatpak подтвердил эту сборку. Обновление начнётся после вашего согласия.", "Flatpak verified this build. Installation starts after your confirmation."),
         ).with_action(Primary::Install),
         Availability::Restart => Presentation::message(
-            "Готово к перезапуску",
-            "Перед перезапуском Karin сверит установленную сборку с выпуском.",
+            tr!("Готово к перезапуску", "Ready to Restart"),
+            tr!("Перед перезапуском Karin сверит установленную сборку с выпуском.", "Karin will check that the installed build matches the release before restarting."),
         ).with_action(Primary::Restart),
         Availability::Waiting(WaitReason::AwaitingOffer) => Presentation::message(
-            "Доступно обновление Karin",
-            "Flatpak ещё проверяет эту сборку для установки из Karin. Обновление можно открыть в системном менеджере приложений.",
+            tr!("Доступно обновление Karin", "A Karin update is available"),
+            tr!("Flatpak ещё проверяет эту сборку для установки из Karin. Обновление можно открыть в системном менеджере приложений.", "Flatpak is still verifying this build for in-app installation. You can open the update in your app manager."),
         ).with_system_manager(),
         Availability::Waiting(WaitReason::DifferentDeployment) => Presentation::message(
-            "Доступно обновление Karin",
-            "Flatpak сообщил о другой сборке. Доступные обновления можно проверить в системном менеджере приложений.",
+            tr!("Доступно обновление Karin", "A Karin update is available"),
+            tr!("Flatpak сообщил о другой сборке. Доступные обновления можно проверить в системном менеджере приложений.", "Flatpak reported a different build. Check your app manager for available updates."),
         ).with_system_manager(),
         Availability::Waiting(WaitReason::InvalidIdentity) => Presentation::message(
-            "Установка недоступна",
-            "Не удалось сопоставить установленный пакет с подписанным каналом Karin. Проверьте источник в системном менеджере приложений.",
+            tr!("Установка недоступна", "Installation Unavailable"),
+            tr!("Не удалось сопоставить установленный пакет с подписанным каналом Karin. Проверьте источник в системном менеджере приложений.", "Could not match the installed package to the signed Karin channel. Check the source in your app manager."),
         ).with_system_manager(),
         Availability::Waiting(WaitReason::Unavailable) => {
             portal_failure(PortalError::Unavailable).with_system_manager()
@@ -820,21 +821,43 @@ fn flatpak_offer(availability: Availability) -> Presentation {
 fn portal_failure(error: PortalError) -> Presentation {
     match error {
         PortalError::Unavailable => Presentation::message(
-            "Портал Flatpak недоступен",
-            "Karin не может получить подтверждение установки. Обновление можно открыть в системном менеджере приложений.",
+            tr!("Портал Flatpak недоступен", "Flatpak Portal Unavailable"),
+            tr!("Karin не может получить подтверждение установки. Обновление можно открыть в системном менеджере приложений.", "Karin cannot verify installation. You can open the update in your app manager."),
         ).with_action(Primary::Check),
         PortalError::ManagerRequired => Presentation::message(
-            "Требуется системное обновление",
-            "Flatpak сообщил, что эту сборку нужно установить через системный менеджер приложений.",
+            tr!("Требуется системное обновление", "System Update Required"),
+            tr!("Flatpak сообщил, что эту сборку нужно установить через системный менеджер приложений.", "Flatpak requires installing this build through your app manager."),
         ).with_action(Primary::Check),
-        _ => Presentation::message("Не удалось завершить обновление", error.to_string()).with_action(Primary::Check),
+        _ => Presentation::message(
+            tr!("Не удалось завершить обновление", "Could not finish the update"),
+            portal_failure_message(error),
+        )
+        .with_action(Primary::Check),
     }
+}
+
+fn portal_failure_message(error: PortalError) -> String {
+    if !is_english() {
+        return error.to_string();
+    }
+    match error {
+        PortalError::Unavailable => "The Flatpak update portal is unavailable.",
+        PortalError::TimedOut => "The Flatpak portal timed out. Check again.",
+        PortalError::InvalidIdentity => "Could not verify that this build matches the published update.",
+        PortalError::Denied => "The system denied installation.",
+        PortalError::ManagerRequired => "Install the update in your app manager.",
+        PortalError::Failed => "Could not install the update.",
+        PortalError::RestartFailed => "Could not start the verified version. Quit Karin and reopen it from the application menu.",
+        PortalError::Cancelled => "Update canceled.",
+        PortalError::Stale => "The offered update changed. Check again.",
+    }
+    .to_owned()
 }
 
 impl UpdateDialog {
     fn new() -> Self {
         let dialog = adw::Dialog::builder()
-            .title("Обновления Karin")
+            .title(tr!("Обновления Karin", "Karin Updates"))
             .content_width(540)
             // The dialog opens before release notes and actions are known.
             // Reserve room for the footer in both the dialog and sheet layouts.
@@ -852,9 +875,13 @@ impl UpdateDialog {
 
         let versions = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         versions.add_css_class("card");
-        let (installed, installed_version) = version_field("Установлена", config::VERSION);
+        let (installed, installed_version) =
+            version_field(tr!("Установлена", "Installed"), config::VERSION);
         installed_version.set_widget_name("karin-updates-installed-version");
-        let (available, available_version) = version_field("Доступна", "Не определена");
+        let (available, available_version) = version_field(
+            tr!("Доступна", "Available"),
+            tr!("Не определена", "Unknown"),
+        );
         available_version.set_widget_name("karin-updates-available-version");
         versions.append(&installed);
         versions.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -874,7 +901,10 @@ impl UpdateDialog {
         busy_heading.append(&heading);
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
-        progress.update_property(&[gtk::accessible::Property::Label("Ход установки Flatpak")]);
+        progress.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Ход установки Flatpak",
+            "Flatpak Installation Progress"
+        ))]);
         status.append(&busy_heading);
         status.append(&body);
         status.append(&progress);
@@ -883,7 +913,7 @@ impl UpdateDialog {
         let notes_block = gtk::Box::new(gtk::Orientation::Vertical, 7);
         notes_block.set_vexpand(true);
         let notes_title = wrapped_label();
-        notes_title.set_text("Что нового");
+        notes_title.set_text(tr!("Что нового", "What's New"));
         notes_title.add_css_class("heading");
         let notes = wrapped_label();
         notes.set_selectable(true);
@@ -989,21 +1019,36 @@ fn wrapped_label() -> gtk::Label {
 
 fn error_text(error: CheckError) -> String {
     match error {
-        CheckError::Cancelled => "Проверка отменена.".into(),
-        CheckError::Network => {
-            "Нет связи с сервером обновлений. Проверьте подключение к сети.".into()
-        }
-        CheckError::Timeout => {
-            "Сервер обновлений не ответил вовремя. Повторите попытку позже.".into()
-        }
-        CheckError::RateLimited => {
-            "Сервер обновлений ограничил частоту запросов. Повторите попытку позже.".into()
-        }
-        CheckError::Http(status) => format!("Сервер обновлений вернул ошибку HTTP {status}."),
-        CheckError::InvalidData => {
-            "Получены неполные или некорректные сведения об обновлении.".into()
-        }
-        CheckError::Internal => "Не удалось подготовить проверку обновлений.".into(),
+        CheckError::Cancelled => tr!("Проверка отменена.", "Check canceled.").into(),
+        CheckError::Network => tr!(
+            "Нет связи с сервером обновлений. Проверьте подключение к сети.",
+            "Could not connect to the update server. Check your connection."
+        )
+        .into(),
+        CheckError::Timeout => tr!(
+            "Сервер обновлений не ответил вовремя. Повторите попытку позже.",
+            "The update server timed out. Try again later."
+        )
+        .into(),
+        CheckError::RateLimited => tr!(
+            "Сервер обновлений ограничил частоту запросов. Повторите попытку позже.",
+            "The update server limited request frequency. Try again later."
+        )
+        .into(),
+        CheckError::Http(status) => tr_format!(
+            "Сервер обновлений вернул ошибку HTTP {status}.",
+            "The update server returned HTTP {status}."
+        ),
+        CheckError::InvalidData => tr!(
+            "Получены неполные или некорректные сведения об обновлении.",
+            "The update information was incomplete or invalid."
+        )
+        .into(),
+        CheckError::Internal => tr!(
+            "Не удалось подготовить проверку обновлений.",
+            "Could not prepare the update check."
+        )
+        .into(),
     }
 }
 

@@ -17,6 +17,7 @@ pub mod config;
 pub mod credentials;
 mod discord_presence;
 pub mod domain;
+mod i18n;
 pub mod independent_auth;
 pub mod lyrics;
 pub mod mpris;

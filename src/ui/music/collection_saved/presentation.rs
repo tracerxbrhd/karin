@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 
 pub(super) fn decorate_heading(detail: &gtk::Box, icon: &str, section: &str) -> Option<gtk::Label> {
     let hero = detail
@@ -52,9 +53,15 @@ impl DownloadsControls {
         widget.set_widget_name("music-downloads-controls");
         widget.set_margin_bottom(4);
         let filters = [
-            section_choice("Все", "music-downloads-all"),
-            section_choice("Доступно офлайн", "music-downloads-offline"),
-            section_choice("Нужна сеть", "music-downloads-online"),
+            section_choice(tr!("Все", "All"), "music-downloads-all"),
+            section_choice(
+                tr!("Доступно офлайн", "Available Offline"),
+                "music-downloads-offline",
+            ),
+            section_choice(
+                tr!("Нужна сеть", "Internet Required"),
+                "music-downloads-online",
+            ),
         ];
         filters[1].set_group(Some(&filters[0]));
         filters[2].set_group(Some(&filters[0]));
@@ -65,9 +72,9 @@ impl DownloadsControls {
         }
         widget.append(&group);
         let search = search_toolbar::entry(
-            "Поиск по скачанному",
+            tr!("Поиск по скачанному", "Filter Downloads"),
             "music-downloads-search",
-            "Поиск по скачанным трекам",
+            tr!("Поиск по скачанным трекам", "Search downloaded tracks"),
         );
         widget.append(&search);
         Self {
@@ -136,7 +143,10 @@ impl DownloadsControls {
             true,
         );
         let offline = tracks.iter().filter(|item| item.can_play(true)).count();
-        let detail = format!("{total} · Доступно офлайн: {offline}");
+        let detail = tr_format!(
+            "{total} · Доступно офлайн: {offline}",
+            "{total} · Available offline: {offline}"
+        );
         set_facts(&self.facts, &detail);
     }
 }

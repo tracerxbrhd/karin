@@ -10,7 +10,7 @@ with `Cargo.lock`. Packaging helpers require Python 3.11+ and Git.
 
 ```sh
 sudo dnf install git gcc gcc-c++ make pkgconf-pkg-config python3 \
-  gtk4-devel libadwaita-devel webkitgtk6.0-devel \
+  glib2-devel gtk4-devel libadwaita-devel webkitgtk6.0-devel \
   gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good \
   openssl-devel dbus-devel dbus-tools libsecret-devel
@@ -23,7 +23,8 @@ rustup toolchain install stable --profile minimal --component rustfmt --componen
 rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
 ```
 
-Install [rustup](https://rustup.rs/) first. Generated MP3 fixtures also need `lamemp3enc`
+Install [rustup](https://rustup.rs/) first. The minimum Rust version is 1.98.
+Release packages use Rust 1.98.1. `glib2-devel` supplies `glib-compile-resources`. Generated MP3 fixtures also need `lamemp3enc`
 and `xingmux`. Fedora KDE Plasma on Wayland with PipeWire is the reference desktop.
 For native Wayland tray placement, install `gtk4-layer-shell-devel` (1.3+) before
 building. The linked library is then required at runtime. A native build with
@@ -36,8 +37,15 @@ cargo +stable build --release --locked
 ./target/release/karin
 ```
 
+For a vendored release source archive, extract it with its included
+`.cargo/config.toml`, vendor directory and notices intact, then run
+`cargo +1.98.1 build --release --offline --locked --no-default-features --features browser-session-auth`.
+A checkout uses the locked registry dependencies unless you run the source
+preparation described below.
+
 For the packaged build, extract the archive from [GitHub Releases](https://github.com/tracerxbrhd/karin/releases/latest)
 and launch `./run-karin`. Check the revision and package with `--version` or About.
+See [Desktop registration and catalog links](#desktop-registration-and-catalog-links) for menu and URI integration.
 
 ## Development checks
 
@@ -56,6 +64,16 @@ cargo +1.98.1 build --release --offline --locked --no-default-features --feature
 ./target/release/karin --audio-self-test
 ./target/release/karin --playback-self-test
 python3 -m unittest discover -s packaging/release -p 'test_*.py'
+```
+
+The `kore` workspace crate builds and tests without GTK, Libadwaita, WebKitGTK
+or GStreamer. Its locked Rust dependencies require a C compiler and linker.
+Provider tests use synthetic loopback HTTP. Run these commands from the
+repository root to inspect its dependency graph and test it independently.
+
+```sh
+cargo +1.98.1 tree -p kore --locked
+cargo +1.98.1 test -p kore --locked
 ```
 
 The self-tests use generated audio and `fakesink`. Packaging tests use temporary signing keys
@@ -103,8 +121,9 @@ flatpak-builder --user --install --force-clean build/flatpak \
 flatpak run io.github.tracerxbrhd.Karin
 ```
 
-Source preparation replaces `build/flatpak-source`, vendors locked dependencies and generates
-license notices in that snapshot. Build offline with the manifest's compiler, feature flags
+Source preparation replaces `build/flatpak-source`, copies the tracked workspace
+including `crates/kore`, vendors locked dependencies and generates license notices
+in that snapshot. Build offline with the manifest's compiler, feature flags
 and sandbox permissions. [Architecture](ARCHITECTURE.md) covers portal storage and desktop integration.
 
 ### Flatpak acceptance build
@@ -132,15 +151,25 @@ and Last-Modified, with no explicit freshness lifetime.
 ```sh
 dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
   python3 scripts/test-application-fixture.py target/debug/karin \
-  --offline-cache-acceptance --out /tmp/karin-native-offline-proof
+  --offline-cache-acceptance --expected-revision "$(git rev-parse HEAD)" \
+  --out /tmp/karin-native-offline-proof
 ```
 
 For Flatpak, install the candidate bundle in a separate user installation
-using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Repeat the command
-with the installed candidate executable as the first argument and add
-`--flatpak-ref io.github.tracerxbrhd.Karin/x86_64/master` (use the actual
-architecture and branch). Keep the isolated installation variables set for
-both installation and testing.
+using `FLATPAK_USER_DIR` with GNOME Platform 50 available. Run in a disposable
+desktop account or isolate the Flatpak app-data directory as well. The
+installation variable only changes where Flatpak installs the bundle. Repeat
+the command with the ELF from that installation and use the actual architecture
+and branch in `karin_ref`. Keep the isolated installation variables set.
+
+```sh
+karin_ref=io.github.tracerxbrhd.Karin/x86_64/master
+karin_deployment=$(flatpak info --user --show-location "$karin_ref")
+xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' \
+  python3 scripts/test-application-fixture.py "$karin_deployment/files/bin/karin" \
+  --flatpak-ref "$karin_ref" --offline-cache-acceptance \
+  --expected-revision "$(git rev-parse HEAD)" --out /tmp/karin-flatpak-offline-proof
+```
 
 The seed run signs in, saves the recording through the normal HTTP cache and
 closes. The next process runs in a separate Linux network namespace with no
@@ -270,11 +299,38 @@ The software-renderer measurements and their scope are recorded in [#23](https:/
 - Keep renderer, geometry and timing checks intact. Record the tested build, environment and results.
   Use synthetic data in shared captures unless publication of a private capture is authorized.
 
+## Desktop registration and catalog links
+
+The Native archive supplies a desktop entry and application icons. Install
+`desktop-file-utils` and run these commands from the extracted directory.
+
+```sh
+karin_desktop_data=${XDG_DATA_HOME:-"$HOME/.local/share"}
+mkdir -p "$karin_desktop_data/applications" "$karin_desktop_data/icons"
+cp -R share/icons/hicolor "$karin_desktop_data/icons/"
+desktop-file-install --dir="$karin_desktop_data/applications" \
+  --rebuild-mime-info-cache \
+  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\" %u" \
+  share/applications/io.github.tracerxbrhd.Karin.desktop
+```
+
+Keep the quoted absolute launcher path and `%u` in the desktop entry. Register
+again if the extracted directory moves. Flatpak exports its desktop entry
+when installed. Both entries advertise `x-scheme-handler/karin-music`.
+
+Use `gio mime x-scheme-handler/karin-music` to check the desktop's handler.
+For a handoff check, run `gio open 'karin-music://catalog/track/<id>'` with a
+numeric track ID. Karin also accepts `/album/<id>` and
+`/album/<album-id>/track/<track-id>` under the same scheme and host. The
+registered handler brings the running Karin window forward when available.
+A signed-out window can accept the route. Catalog lookup waits for account
+validation, and playback begins on an explicit Play action.
+
 ## Troubleshooting
 
 - Missing library or plugin: launch `./run-karin` from a terminal and check `pkg-config` or `gst-inspect-1.0`.
   Use Flatpak on a system with incompatible library versions. `NATIVE-LIBRARIES.json` lists the build host's libraries.
-- Missing Native icon in Plasma: register the extracted launcher and icons under the user's XDG paths.
+- Missing Native icon in Plasma: follow [Desktop registration and catalog links](#desktop-registration-and-catalog-links).
 - No sound: check Karin's volume and the PipeWire output assigned to the application.
 - Missing offline dependency: fetch with `cargo +1.98.1 fetch --locked` and repeat source preparation.
 - Protected storage unavailable: unlock the desktop keyring or continue with a memory-only sign-in.
@@ -286,17 +342,6 @@ The software-renderer measurements and their scope are recorded in [#23](https:/
   `--env=KARIN_DISCORD_DIAGNOSTICS=1` to `flatpak run`. Share only the
   `Karin Discord: event=` lines. They contain event names, error categories,
   numeric codes and elapsed time.
-
-To register Native in the application menu, install `desktop-file-utils` and run this from the extracted directory:
-
-```sh
-karin_desktop_data=${XDG_DATA_HOME:-"$HOME/.local/share"}
-mkdir -p "$karin_desktop_data/applications" "$karin_desktop_data/icons"
-cp -R share/icons/hicolor "$karin_desktop_data/icons/"
-desktop-file-install --dir="$karin_desktop_data/applications" \
-  --set-key=Exec --set-value="\"$(pwd -P)/run-karin\"" \
-  share/applications/io.github.tracerxbrhd.Karin.desktop
-```
 
 For owner-local auth tests, `--oauth-diagnostic` is the manual OAuth diagnostic.
 `--independent-auth login [--remember]`, `restore` and `logout` work before GTK through either

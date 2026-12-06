@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native presentation for one authorization attempt. Provider details stay outside GTK.
 
+use crate::i18n::tr;
 use adw::prelude::*;
 use std::{cell::Cell, rc::Rc};
 
@@ -8,7 +9,12 @@ use std::{cell::Cell, rc::Rc};
 pub(super) mod webkit;
 
 #[cfg(feature = "auth-webkit")]
-const MUSIC_ACCESS_HINT: &str = "Karin проверит доступ к Музыке после входа.";
+fn music_access_hint() -> &'static str {
+    tr!(
+        "Karin проверит доступ к Музыке после входа.",
+        "Karin checks access to Music after you sign in."
+    )
+}
 
 #[derive(Clone)]
 pub(super) struct LoginDialog {
@@ -29,7 +35,7 @@ pub(super) struct LoginDialog {
 impl LoginDialog {
     pub fn new() -> Self {
         let dialog = adw::Dialog::builder()
-            .title("Вход в Яндекс Музыку")
+            .title(tr!("Вход в Яндекс Музыку", "Sign In to Yandex Music"))
             .can_close(false)
             .content_width(440)
             .content_height(340)
@@ -65,7 +71,7 @@ impl LoginDialog {
         toolbar.add_top_bar(&adw::HeaderBar::new());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         super::margins(&content, 18);
-        let heading = gtk::Label::new(Some("Ваш аккаунт Яндекса"));
+        let heading = gtk::Label::new(Some(tr!("Ваш аккаунт Яндекса", "Your Yandex Account")));
         heading.add_css_class("title-2");
         heading.set_wrap(true);
         heading.set_xalign(0.0);
@@ -86,7 +92,7 @@ impl LoginDialog {
         toolbar.add_top_bar(&origin);
         let group = adw::PreferencesGroup::new();
         let message = adw::ActionRow::builder()
-            .title("Подготовка входа…")
+            .title(tr!("Подготовка входа…", "Preparing sign-in…"))
             .title_lines(0)
             .subtitle_lines(0)
             .build();
@@ -110,9 +116,9 @@ impl LoginDialog {
         };
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.set_halign(gtk::Align::End);
-        let retry = gtk::Button::with_label("Повторить");
+        let retry = gtk::Button::with_label(tr!("Повторить", "Retry"));
         retry.set_visible(false);
-        let cancel = gtk::Button::with_label("Отменить");
+        let cancel = gtk::Button::with_label(tr!("Отменить", "Cancel"));
         actions.append(&retry);
         actions.append(&cancel);
         // A provider's page may scroll independently. Keep cancellation outside
@@ -144,12 +150,14 @@ impl LoginDialog {
 
     pub fn loading(&self, title: &str) {
         self.message.set_title(title);
-        self.message
-            .set_subtitle("Не закрывайте это окно до проверки доступа к Яндекс Музыке.");
+        self.message.set_subtitle(tr!(
+            "Не закрывайте это окно до проверки доступа к Яндекс Музыке.",
+            "Keep this window open while Karin checks access to Yandex Music."
+        ));
         self.spinner.set_visible(true);
         self.spinner.set_spinning(true);
         self.retry.set_visible(false);
-        self.cancel.set_label("Отменить");
+        self.cancel.set_label(tr!("Отменить", "Cancel"));
     }
 
     pub fn presentation_ready(&self) -> bool {
@@ -172,7 +180,7 @@ impl LoginDialog {
         self.spinner.set_spinning(false);
         self.spinner.set_visible(false);
         self.retry.set_visible(true);
-        self.cancel.set_label("Закрыть");
+        self.cancel.set_label(tr!("Закрыть", "Close"));
     }
 
     /// Receives only a provider-verified origin, never a URL path or query.
@@ -182,19 +190,25 @@ impl LoginDialog {
     }
 
     pub fn system_browser(&self) {
-        self.loading("Подтвердите вход в системном браузере");
+        self.loading(tr!(
+            "Подтвердите вход в системном браузере",
+            "Confirm sign-in in your browser"
+        ));
         self.set_origin("https://oauth.yandex.ru");
-        self.message.set_subtitle("Вход проходит на странице Яндекса в системном браузере. После подтверждения Karin автоматически продолжит проверку доступа к Музыке.");
+        self.message.set_subtitle(tr!("Вход проходит на странице Яндекса в системном браузере. После подтверждения Karin автоматически продолжит проверку доступа к Музыке.", "Sign in on the Yandex page in your browser. Karin checks Music access automatically after you confirm."));
     }
 
     #[cfg(feature = "auth-webkit")]
     pub fn browser_loading(&self, loading: bool) {
         self.loading(if loading {
-            "Загрузка страницы Яндекса…"
+            tr!("Загрузка страницы Яндекса…", "Loading the Yandex page…")
         } else {
-            "Выполните вход на странице Яндекса"
+            tr!(
+                "Выполните вход на странице Яндекса",
+                "Sign in on the Yandex page"
+            )
         });
-        self.message.set_subtitle(MUSIC_ACCESS_HINT);
+        self.message.set_subtitle(music_access_hint());
         self.spinner.set_visible(loading);
         self.spinner.set_spinning(loading);
     }
@@ -205,7 +219,7 @@ impl LoginDialog {
         self.shutdown();
         self.dialog.set_content_width(520);
         self.dialog.set_content_height(640);
-        self.message.set_subtitle(MUSIC_ACCESS_HINT);
+        self.message.set_subtitle(music_access_hint());
         self.web_content.set_visible(true);
         self.web_content.append(webview.widget());
         *self.webview.borrow_mut() = Some(webview);

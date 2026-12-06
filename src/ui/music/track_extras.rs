@@ -4,6 +4,7 @@
 mod diagnostics;
 mod lyric_row;
 
+use crate::i18n::{tr, tr_format};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -182,20 +183,22 @@ impl ExtrasView {
     pub(super) fn new(queue_available: &gtk::Button, action: Rc<dyn Fn(ExtrasAction)>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         widget.set_widget_name("music-track-extras");
-        let similar_heading = wrap("Похожие треки", "heading");
+        let similar_heading = wrap(tr!("Похожие треки", "Similar Tracks"), "heading");
         similar_heading.set_widget_name("music-similar-heading");
         widget.append(&similar_heading);
         let (similar_status, similar_spinner, similar_retry) =
             feedback(&widget, "", "music-similar");
-        similar_spinner
-            .update_property(&[gtk::accessible::Property::Label("Загрузка похожих треков")]);
+        similar_spinner.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Загрузка похожих треков",
+            "Loading Similar Tracks"
+        ))]);
         let similar_rows = super::list();
         similar_rows.set_widget_name("music-similar-rows");
         similar_rows.remove_css_class("boxed-list");
         similar_rows.add_css_class("music-track-list");
         similar_rows.set_visible(false);
         widget.append(&similar_rows);
-        let similar_more = gtk::Button::with_label("Показать ещё");
+        let similar_more = gtk::Button::with_label(tr!("Показать ещё", "Show More"));
         similar_more.set_widget_name("music-similar-more");
         similar_more.set_halign(gtk::Align::Start);
         similar_more.set_visible(false);
@@ -227,8 +230,11 @@ impl ExtrasView {
             .icon_name("karin-dots-vertical-symbolic")
             .build();
         lyrics_actions.set_widget_name("music-lyrics-actions");
-        lyrics_actions.set_tooltip_text(Some("Действия с текстом"));
-        lyrics_actions.update_property(&[gtk::accessible::Property::Label("Действия с текстом")]);
+        lyrics_actions.set_tooltip_text(Some(tr!("Действия с текстом", "Lyrics Actions")));
+        lyrics_actions.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Действия с текстом",
+            "Lyrics Actions"
+        ))]);
         lyrics_actions.add_css_class("flat");
         let actions = gio::SimpleActionGroup::new();
         let copy = gio::SimpleAction::new("copy", None);
@@ -239,17 +245,29 @@ impl ExtrasView {
         actions.add_action(&external_action);
         lyrics_widget.insert_action_group("lyrics", Some(&actions));
         let menu = gio::Menu::new();
-        menu.append(Some("Копировать текст"), Some("lyrics.copy"));
-        menu.append(Some("Искать в LRCLIB…"), Some("lyrics.external"));
+        menu.append(
+            Some(tr!("Копировать текст", "Copy Lyrics")),
+            Some("lyrics.copy"),
+        );
+        menu.append(
+            Some(tr!("Искать в LRCLIB…", "Search LRCLIB…")),
+            Some("lyrics.external"),
+        );
         lyrics_actions.set_menu_model(Some(&menu));
         toolbar.append(&lyrics_actions);
         lyrics_widget.append(&toolbar);
         let (lyrics_status, lyrics_spinner, lyrics_retry) = feedback(
             &lyrics_widget,
-            "Выберите композицию, чтобы загрузить текст.",
+            tr!(
+                "Выберите композицию, чтобы загрузить текст.",
+                "Choose a track to load its lyrics."
+            ),
             "music-lyrics",
         );
-        lyrics_spinner.update_property(&[gtk::accessible::Property::Label("Загрузка текста")]);
+        lyrics_spinner.update_property(&[gtk::accessible::Property::Label(tr!(
+            "Загрузка текста",
+            "Loading Lyrics"
+        ))]);
         let factory = gtk::SignalListItemFactory::new();
         let lyrics_model = gtk::StringList::new(&[]);
         let selection = gtk::NoSelection::new(Some(lyrics_model.clone()));
@@ -270,17 +288,24 @@ impl ExtrasView {
         lyrics_scroll.set_widget_name("music-lyrics-scroll");
         lyrics_scroll.set_visible(false);
         lyrics_widget.append(&lyrics_scroll);
-        let follow = gtk::Button::with_label("Вернуться к текущей строке");
+        let follow =
+            gtk::Button::with_label(tr!("Вернуться к текущей строке", "Return to Current Line"));
         follow.set_widget_name("music-lyrics-follow");
         follow.set_halign(gtk::Align::Center);
         follow.set_visible(false);
         lyrics_widget.append(&follow);
         let external = gtk::Button::new();
-        let external_label = wrap("Найти синхронизированный текст", "body");
+        let external_label = wrap(
+            tr!("Найти синхронизированный текст", "Find Synced Lyrics"),
+            "body",
+        );
         external_label.set_xalign(0.5);
         external.set_child(Some(&external_label));
         external.set_widget_name("music-lyrics-external");
-        external.set_tooltip_text(Some("Найти синхронизированный текст в LRCLIB"));
+        external.set_tooltip_text(Some(tr!(
+            "Найти синхронизированный текст в LRCLIB",
+            "Find Synced Lyrics in LRCLIB"
+        )));
         external.set_halign(gtk::Align::Fill);
         external.add_css_class("suggested-action");
         external.set_sensitive(false);
@@ -569,21 +594,29 @@ impl ExtrasView {
                     && !synchronized
                     && this.lyrics.borrow().is_some()
                 {
-                    this.lyrics_status
-                        .set_text("Без синхронизации. Синхронизированный текст не найден.");
+                    this.lyrics_status.set_text(tr!(
+                        "Без синхронизации. Синхронизированный текст не найден.",
+                        "Plain lyrics. Synced lyrics were unavailable."
+                    ));
                     return;
                 }
                 let keep_manual = this.synchronized.get() && !this.following.get();
                 this.lyrics_status.set_text(if synchronized {
                     ""
                 } else {
-                    "Без синхронизации"
+                    tr!("Без синхронизации", "Plain lyrics")
                 });
                 this.source.set_text(match lyrics.source {
-                    LyricsSource::YandexSupplement => "Яндекс Музыка",
+                    LyricsSource::YandexSupplement => tr!("Яндекс Музыка", "Yandex Music"),
                     LyricsSource::Lrclib => "LRCLIB",
                 });
-                this.source.set_tooltip_text(Some(lyrics.source.label()));
+                this.source.set_tooltip_text(Some(tr!(
+                    lyrics.source.label(),
+                    match lyrics.source {
+                        LyricsSource::YandexSupplement => "Yandex Music",
+                        LyricsSource::Lrclib => "LRCLIB · external source",
+                    }
+                )));
                 this.source.set_visible(true);
                 this.stop_scroll_animation();
                 this.finish_line_transitions();
@@ -630,9 +663,12 @@ impl ExtrasView {
                 }
                 this.lyrics_status
                     .set_text(if this.lyrics.borrow().is_some() {
-                        "Синхронизированный текст не найден."
+                        tr!(
+                            "Синхронизированный текст не найден.",
+                            "Synced lyrics were unavailable."
+                        )
                     } else {
-                        "Текст не найден."
+                        tr!("Текст не найден.", "Lyrics were unavailable.")
                     });
             }
             Err(error) => this.lyrics_status.set_text(extras_error(error)),
@@ -642,9 +678,11 @@ impl ExtrasView {
             && this.lyrics_request.get() == LyricsRequest::External
         {
             let status = this.lyrics_status.text();
-            if !status.starts_with("Без синхронизации") {
-                this.lyrics_status
-                    .set_text(&format!("Без синхронизации. {status}"));
+            if !status.starts_with(tr!("Без синхронизации", "Plain lyrics")) {
+                this.lyrics_status.set_text(&tr_format!(
+                    "Без синхронизации. {status}",
+                    "Plain lyrics. {status}"
+                ));
             }
         }
         if yandex_without_timing {
@@ -667,9 +705,9 @@ impl ExtrasView {
                 let count = this.related.borrow().len();
                 this.similar_rows.set_visible(count > 0);
                 this.similar_status.set_text(if count == 0 {
-                    "Похожих треков нет"
+                    tr!("Похожих треков нет", "No similar tracks")
                 } else if similar.omitted > 0 {
-                    "Часть треков недоступна."
+                    tr!("Часть треков недоступна.", "Some tracks are unavailable.")
                 } else {
                     ""
                 });
@@ -890,7 +928,7 @@ impl Inner {
             .set(self.lyrics_serial.get().wrapping_add(1));
         self.lyrics_status.set_text(
             if self.lyrics.borrow().is_some() && !self.synchronized.get() {
-                "Без синхронизации"
+                tr!("Без синхронизации", "Plain lyrics")
             } else {
                 ""
             },
@@ -963,14 +1001,19 @@ impl Inner {
         };
         let epoch = self.epoch.get();
         let dialog = adw::AlertDialog::new(
-            Some("Найти синхронизированный текст?"),
-            Some(
+            Some(tr!(
+                "Найти синхронизированный текст?",
+                "Find synced lyrics?"
+            )),
+            Some(tr!(
                 "Во внешний сервис LRCLIB будут переданы название композиции, исполнитель, альбом и длительность. Токены, cookies и данные аккаунта не передаются.",
-            ),
+                "LRCLIB receives the track title, artist, album and duration. Karin keeps your tokens, cookies and account data private."
+            )),
         );
-        let remember = gtk::CheckButton::with_label(
+        let remember = gtk::CheckButton::with_label(tr!(
             "Автоматически искать синхронизированный текст для следующих композиций",
-        );
+            "Automatically look up synced lyrics for subsequent tracks"
+        ));
         remember.set_widget_name("music-lyrics-remember-external");
         if let Some(label) = remember.child().and_downcast::<gtk::Label>() {
             label.set_wrap(true);
@@ -978,7 +1021,10 @@ impl Inner {
         }
         remember.set_active(false);
         dialog.set_extra_child(Some(&remember));
-        dialog.add_responses(&[("cancel", "Отмена"), ("search", "Искать")]);
+        dialog.add_responses(&[
+            ("cancel", tr!("Отмена", "Cancel")),
+            ("search", tr!("Искать", "Search")),
+        ]);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("search", adw::ResponseAppearance::Suggested);
@@ -1127,22 +1173,38 @@ impl Inner {
                 .icon_name("karin-dots-vertical-symbolic")
                 .build();
             menu.set_widget_name("music-similar-actions");
-            menu.set_tooltip_text(Some("Действия с похожим треком"));
-            menu.update_property(&[gtk::accessible::Property::Label(
+            menu.set_tooltip_text(Some(tr!(
                 "Действия с похожим треком",
-            )]);
+                "Similar Track Actions"
+            )));
+            menu.update_property(&[gtk::accessible::Property::Label(tr!(
+                "Действия с похожим треком",
+                "Similar Track Actions"
+            ))]);
             menu.add_css_class("flat");
             let popover = gtk::Popover::new();
             let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
             super::super::margins(&actions, 6);
             for (label, action) in [
-                ("Воспроизвести", RelatedAction::Play),
-                (super::radio::TRACK_WAVE_LABEL, RelatedAction::Wave),
-                ("Воспроизвести следующим", RelatedAction::Next),
-                ("Добавить в очередь", RelatedAction::Enqueue),
-                ("Отметить: нравится", RelatedAction::Like),
-                ("Отметить: не нравится", RelatedAction::Dislike),
-                ("Сведения о треке", RelatedAction::Details),
+                (tr!("Воспроизвести", "Play"), RelatedAction::Play),
+                (super::radio::TRACK_WAVE_LABEL.get(), RelatedAction::Wave),
+                (
+                    tr!("Воспроизвести следующим", "Play Next"),
+                    RelatedAction::Next,
+                ),
+                (
+                    tr!("Добавить в очередь", "Add to Queue"),
+                    RelatedAction::Enqueue,
+                ),
+                (tr!("Отметить: нравится", "Like"), RelatedAction::Like),
+                (
+                    tr!("Отметить: не нравится", "Dislike"),
+                    RelatedAction::Dislike,
+                ),
+                (
+                    tr!("Сведения о треке", "Track Info"),
+                    RelatedAction::Details,
+                ),
             ] {
                 let button = gtk::Button::with_label(label);
                 button.add_css_class("flat");
@@ -1386,13 +1448,13 @@ fn schedule_visible(this: &Rc<Inner>) {
 
 fn style_line(label: &gtk::Label, position: u32, active: Option<u32>, synchronized: bool) {
     let (class, description) = if !synchronized {
-        ("lyrics-plain", "Без синхронизации")
+        ("lyrics-plain", tr!("Без синхронизации", "Plain lyrics"))
     } else if active == Some(position) {
-        ("lyrics-active", "Текущая строка")
+        ("lyrics-active", tr!("Текущая строка", "Current Line"))
     } else if active.is_some_and(|active| position < active) {
-        ("lyrics-past", "Прошедшая строка")
+        ("lyrics-past", tr!("Прошедшая строка", "Previous Line"))
     } else {
-        ("lyrics-future", "Следующая строка")
+        ("lyrics-future", tr!("Следующая строка", "Next Line"))
     };
     if label.has_css_class(class) {
         return;
@@ -1450,7 +1512,10 @@ fn feedback(
         }
     });
     parent.append(&row);
-    let retry = icon_button("karin-refresh-symbolic", "Повторить загрузку");
+    let retry = icon_button(
+        "karin-refresh-symbolic",
+        tr!("Повторить загрузку", "Retry Loading"),
+    );
     retry.set_widget_name(&format!("{name}-retry"));
     retry.set_halign(gtk::Align::Start);
     retry.set_visible(false);
@@ -1471,18 +1536,36 @@ fn wrap(value: &str, class: &str) -> gtk::Label {
 fn extras_error(error: MusicError) -> &'static str {
     match error {
         MusicError::AccessDenied | MusicError::Unauthenticated => {
-            "Войдите снова, чтобы получить данные композиции."
+            tr!(
+                "Войдите снова, чтобы получить данные композиции.",
+                "Sign in again to get track details."
+            )
         }
-        MusicError::LyricsNotPermitted => "Источник не предоставил разрешение показать текст.",
+        MusicError::LyricsNotPermitted => tr!(
+            "Источник не предоставил разрешение показать текст.",
+            "The provider has not granted permission to display these lyrics."
+        ),
         MusicError::Forbidden
         | MusicError::Restricted
         | MusicError::MissingScopes
-        | MusicError::Http(401 | 403 | 451) => "Сервис не предоставил доступ к этим данным.",
+        | MusicError::Http(401 | 403 | 451) => tr!(
+            "Сервис не предоставил доступ к этим данным.",
+            "The service did not grant access to this data."
+        ),
         MusicError::Network | MusicError::Timeout => {
-            "Не удалось загрузить данные. Проверьте соединение и повторите."
+            tr!(
+                "Не удалось загрузить данные. Проверьте соединение и повторите.",
+                "Could not load data. Check your connection and try again."
+            )
         }
-        MusicError::RateLimited => "Сервис просит подождать. Повторите загрузку позже.",
-        _ => "Не удалось обработать данные композиции. Можно повторить загрузку.",
+        MusicError::RateLimited => tr!(
+            "Сервис просит подождать. Повторите загрузку позже.",
+            "The service asked Karin to wait. Try again later."
+        ),
+        _ => tr!(
+            "Не удалось обработать данные композиции. Можно повторить загрузку.",
+            "Could not process track data. Try loading it again."
+        ),
     }
 }
 
@@ -1592,11 +1675,10 @@ impl Controller {
 
     fn mark_related(self: &Rc<Self>, track: Track, ticket: Ticket, kind: TrackReaction) {
         if self.mutation_busy.replace(true) {
-            self.track_pane
-                .extras
-                .inner
-                .similar_status
-                .set_text("Другая правка библиотеки ещё выполняется.");
+            self.track_pane.extras.inner.similar_status.set_text(tr!(
+                "Другая правка библиотеки ещё выполняется.",
+                "Another library edit is in progress."
+            ));
             return;
         }
         let id = track.id;
@@ -1609,11 +1691,10 @@ impl Controller {
             .then(|| self.reaction_playback_target())
             .flatten();
         let views = self.retire_detail_likes(&id);
-        self.track_pane
-            .extras
-            .inner
-            .similar_status
-            .set_text("Сохраняем и проверяем отметку…");
+        self.track_pane.extras.inner.similar_status.set_text(tr!(
+            "Сохраняем и проверяем отметку…",
+            "Saving and checking your reaction…"
+        ));
         self.begin_liked_membership_edit();
         let cache = self.persistent_cache();
         let changed_id = id.clone();
@@ -1636,7 +1717,7 @@ impl Controller {
             if this.track_pane.extras.similar_is_current(ticket) {
                 this.track_pane.extras.inner.similar_status.set_text(if result.is_ok() {
                     ""
-                } else { "Изменение не подтверждено. Обновите библиотеку перед новым действием; запись не повторяется." });
+                } else { tr!("Изменение не подтверждено. Обновите библиотеку перед новым действием; запись не повторяется.", "The change could not be verified. Refresh the library before trying again.") });
             }
             if super::reactions::confirmed_dislike_advances(
                 kind,

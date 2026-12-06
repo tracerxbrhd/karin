@@ -2,6 +2,7 @@
 //! One panel queue view of the application policy, retaining physical identities.
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 use crate::queue::MAX_QUEUE;
 
 mod reorder;
@@ -32,16 +33,16 @@ impl Controller {
             .queue
             .context()
             .map(|context| match context.source_kind() {
-                ContextKind::LikedTracks => "Понравившиеся треки",
-                ContextKind::Album => "Альбом",
-                ContextKind::Playlist => "Плейлист",
-                ContextKind::Search => "Результаты поиска",
-                ContextKind::Artist => "Исполнитель",
-                ContextKind::SingleTrack => "Выбранный трек",
-                ContextKind::Wave => "Моя волна",
-                ContextKind::Queue => "Ваша очередь",
+                ContextKind::LikedTracks => tr!("Понравившиеся треки", "Liked Tracks"),
+                ContextKind::Album => tr!("Альбом", "Album"),
+                ContextKind::Playlist => tr!("Плейлист", "Playlist"),
+                ContextKind::Search => tr!("Результаты поиска", "Search Results"),
+                ContextKind::Artist => tr!("Исполнитель", "Artist"),
+                ContextKind::SingleTrack => tr!("Выбранный трек", "Selected Track"),
+                ContextKind::Wave => tr!("Моя волна", "My Wave"),
+                ContextKind::Queue => tr!("Ваша очередь", "Your Queue"),
             })
-            .unwrap_or("Очередь");
+            .unwrap_or(tr!("Очередь", "Queue"));
         let partial = model
             .queue
             .context()
@@ -49,15 +50,18 @@ impl Controller {
         self.widgets.queue_count.set_text(&format!(
             "{} · {}{}",
             if restored {
-                "Сохранённая очередь"
+                tr!("Сохранённая очередь", "Saved Queue")
             } else {
                 source
             },
             track_count_text(model.queue.items().len() as u64),
             if restored {
-                " · исходный раздел мог измениться"
+                tr!(
+                    " · исходный раздел мог измениться",
+                    " · original section may have changed"
+                )
             } else if partial {
-                " · загруженная часть"
+                tr!(" · загруженная часть", " · loaded portion")
             } else {
                 ""
             }
@@ -66,7 +70,7 @@ impl Controller {
             .queue
             .current()
             .map(|track| track.title.as_str())
-            .unwrap_or("Трек не выбран");
+            .unwrap_or(tr!("Трек не выбран", "No track selected"));
         self.widgets.current.set_text(current);
         let selected = model.queue.current();
         self.widgets.current_artist.set_text(
@@ -75,9 +79,9 @@ impl Controller {
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| {
                     if selected.is_some() {
-                        "Исполнитель не указан"
+                        tr!("Исполнитель не указан", "Unknown artist")
                     } else {
-                        "Выберите трек"
+                        tr!("Выберите трек", "Choose a track")
                     }
                     .into()
                 }),
@@ -94,12 +98,16 @@ impl Controller {
             .map(|track| {
                 let artists = track.artists.join(", ");
                 if artists.is_empty() {
-                    format!("Сейчас играет: {}", track.title)
+                    tr_format!("Сейчас играет: {}", "Now Playing: {}", track.title)
                 } else {
-                    format!("Сейчас играет: {} · {artists}", track.title)
+                    tr_format!(
+                        "Сейчас играет: {} · {artists}",
+                        "Now Playing: {} · {artists}",
+                        track.title
+                    )
                 }
             })
-            .unwrap_or_else(|| "Открыть «Сейчас играет»".into());
+            .unwrap_or_else(|| tr!("Открыть «Сейчас играет»", "Open Now Playing").into());
         self.widgets
             .current_art_button
             .set_tooltip_text(Some(&information));
@@ -107,8 +115,14 @@ impl Controller {
             .current_art_button
             .update_property(&[gtk::accessible::Property::Label(&information)]);
         let info_label = selected
-            .map(|track| format!("Сведения о треке: {}", track.title))
-            .unwrap_or_else(|| "Показать сведения о текущем треке".into());
+            .map(|track| tr_format!("Сведения о треке: {}", "Track Info: {}", track.title))
+            .unwrap_or_else(|| {
+                tr!(
+                    "Показать сведения о текущем треке",
+                    "Show Current Track Info"
+                )
+                .into()
+            });
         self.widgets
             .current_info
             .set_tooltip_text(Some(&info_label));
@@ -163,9 +177,15 @@ impl Controller {
         self.widgets
             .queue_count
             .set_tooltip_text(Some(if repeat_one {
-                "Повтор текущего трека. Следующие позиции — после явного перехода."
+                tr!(
+                    "Повтор текущего трека. Следующие позиции — после явного перехода.",
+                    "Repeating the current track. Play another track to continue through the queue."
+                )
             } else {
-                "Локальная очередь Karin в порядке воспроизведения"
+                tr!(
+                    "Локальная очередь Karin в порядке воспроизведения",
+                    "Local Karin queue in playback order"
+                )
             }));
         let order = display_order(model.queue.items().len(), current_index, &upcoming);
         let page_size = queue_page_size(order.len());
@@ -238,9 +258,10 @@ impl Controller {
                 let handle = gtk::Image::from_icon_name("karin-grip-vertical-symbolic");
                 handle.set_widget_name("music-queue-drag-handle");
                 handle.add_css_class("dim-label");
-                handle.set_tooltip_text(Some(
+                handle.set_tooltip_text(Some(tr!(
                     "Перетащите трек вверх или вниз. Alt+↑ или Alt+↓ с клавиатуры",
-                ));
+                    "Drag the track up or down. Use Alt+↑ or Alt+↓ on the keyboard"
+                )));
                 handle.set_cursor_from_name(Some("grab"));
                 body.prepend(&handle);
                 self.widgets
@@ -249,14 +270,15 @@ impl Controller {
             }
             let caption = queue_badge(index, current_index, next_index)
                 .map(|caption| {
-                    if caption == "Далее" && repeat_one {
-                        "После пропуска"
+                    if current_index != Some(index) && repeat_one {
+                        tr!("После пропуска", "After skipping")
                     } else {
                         caption
                     }
                 })
                 .or_else(|| {
-                    (current_index != Some(index) && history.contains(&index)).then_some("Ранее")
+                    (current_index != Some(index) && history.contains(&index))
+                        .then_some(tr!("Ранее", "Earlier"))
                 });
             if let Some(caption) = caption {
                 let badge = gtk::Label::new(Some(caption));
@@ -279,14 +301,20 @@ impl Controller {
                 let unavailable = gtk::Image::from_icon_name("karin-ban-symbolic");
                 unavailable.set_widget_name("music-queue-unavailable-mark");
                 unavailable.add_css_class("dim-label");
-                unavailable.set_tooltip_text(Some("Трек недоступен"));
-                unavailable.update_property(&[gtk::accessible::Property::Label("Трек недоступен")]);
+                unavailable.set_tooltip_text(Some(tr!("Трек недоступен", "Track unavailable")));
+                unavailable.update_property(&[gtk::accessible::Property::Label(tr!(
+                    "Трек недоступен",
+                    "Track unavailable"
+                ))]);
                 credits.append(&unavailable);
             }
             if credits.first_child().is_some() {
                 labels.append(&credits);
             }
-            let details = icon_button("karin-info-circle-symbolic", "Сведения о треке");
+            let details = icon_button(
+                "karin-info-circle-symbolic",
+                tr!("Сведения о треке", "Track Info"),
+            );
             details.set_widget_name("music-queue-details");
             details.add_css_class("flat");
             let weak = Rc::downgrade(self);
@@ -305,7 +333,10 @@ impl Controller {
                 }
             });
 
-            let remove = icon_button("karin-minus-symbolic", "Удалить трек из очереди");
+            let remove = icon_button(
+                "karin-minus-symbolic",
+                tr!("Удалить трек из очереди", "Remove Track from Queue"),
+            );
             remove.set_widget_name("music-queue-remove");
             remove.add_css_class("flat");
             let weak = Rc::downgrade(self);
@@ -319,14 +350,16 @@ impl Controller {
             });
             let menu = gtk::MenuButton::builder()
                 .icon_name("karin-dots-vertical-symbolic")
-                .tooltip_text("Действия с позицией очереди")
+                .tooltip_text(tr!("Действия с позицией очереди", "Queue Item Actions"))
                 .build();
             menu.set_widget_name("music-queue-more");
             menu.add_css_class("flat");
-            menu.update_property(&[gtk::accessible::Property::Label(
+            menu.update_property(&[gtk::accessible::Property::Label(tr!(
                 "Действия с позицией очереди",
-            )]);
-            let add_playlist = gtk::Button::with_label("Добавить в плейлист");
+                "Queue Item Actions"
+            ))]);
+            let add_playlist =
+                gtk::Button::with_label(tr!("Добавить в плейлист", "Add to Playlist"));
             add_playlist.set_widget_name("music-queue-add-playlist");
             add_playlist.add_css_class("flat");
             let weak = Rc::downgrade(self);
@@ -340,7 +373,7 @@ impl Controller {
                 }
             });
             let actions = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            let next = gtk::Button::with_label("Воспроизвести следующим");
+            let next = gtk::Button::with_label(tr!("Воспроизвести следующим", "Play Next"));
             next.set_widget_name("music-queue-play-next");
             next.add_css_class("flat");
             next.set_sensitive(ordinary && track.available && current_index != Some(index));
@@ -354,11 +387,11 @@ impl Controller {
                     this.promote_queue_occurrence(&selected);
                 }
             });
-            let up = gtk::Button::with_label("Поднять выше · Alt+↑");
+            let up = gtk::Button::with_label(tr!("Поднять выше · Alt+↑", "Move Up · Alt+↑"));
             up.set_widget_name("music-queue-move-up");
             up.add_css_class("flat");
             up.set_sensitive(ordinary && upcoming_slot.is_some_and(|slot| slot > 0));
-            let down = gtk::Button::with_label("Опустить ниже · Alt+↓");
+            let down = gtk::Button::with_label(tr!("Опустить ниже · Alt+↓", "Move Down · Alt+↓"));
             down.set_widget_name("music-queue-move-down");
             down.add_css_class("flat");
             down.set_sensitive(
@@ -432,28 +465,32 @@ impl Controller {
             } else {
                 format!(" · {}", track.artists.join(", "))
             };
-            row.update_property(&[gtk::accessible::Property::Label(&format!(
+            row.update_property(&[gtk::accessible::Property::Label(&tr_format!(
                 "{state}{}{artists} · Позиция {} из {}{}",
+                "{state}{}{artists} · Position {} of {}{}",
                 track.title,
                 index + 1,
                 model.queue.items().len(),
                 if track.available {
                     ""
                 } else {
-                    " · Недоступен"
+                    tr!(" · Недоступен", " · Unavailable")
                 },
             ))]);
             row.set_tooltip_text(if !radio_playable {
-                Some("Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».")
+                Some(tr!("Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».", "The radio session has ended. Start My Wave from the track menu or from Liked Tracks."))
             } else if track.available {
                 None
             } else {
-                Some("Трек недоступен")
+                Some(tr!("Трек недоступен", "Track unavailable"))
             });
             self.widgets.queue_rows.append(&row);
         }
         if model.queue.items().is_empty() {
-            set_empty(&self.widgets.queue_rows, "Очередь пуста");
+            set_empty(
+                &self.widgets.queue_rows,
+                tr!("Очередь пуста", "Queue is empty"),
+            );
         }
         drop(model);
         self.sync_current_like();
@@ -467,13 +504,16 @@ impl Controller {
         if pages <= 1 {
             return;
         }
-        let previous = gtk::Button::with_label("Назад");
+        let previous = gtk::Button::with_label(tr!("Назад", "Back"));
         previous.set_widget_name("music-queue-previous-page");
         previous.set_sensitive(page > 0);
-        let next = gtk::Button::with_label("Далее");
+        let next = gtk::Button::with_label(tr!("Далее", "Next"));
         next.set_widget_name("music-queue-next-page");
         next.set_sensitive(page + 1 < pages);
-        let label = text(&format!("{} из {pages}", page + 1), "dim-label");
+        let label = text(
+            &tr_format!("{} из {pages}", "{} of {pages}", page + 1),
+            "dim-label",
+        );
         label.set_xalign(0.5);
         for (button, target) in [(&previous, page.saturating_sub(1)), (&next, page + 1)] {
             let weak = Rc::downgrade(self);
@@ -511,7 +551,7 @@ impl Controller {
 
     fn finish_queue_edit(self: &Rc<Self>, occurrence: &crate::queue::OccurrenceId) {
         // Index changes alone must not stop/reprepare the currently bound engine.
-        self.note_playback_intent();
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         self.observe_current_occurrence();
         let (display, page_size) = {
@@ -614,8 +654,10 @@ impl Controller {
         if !self.is_wave_queue() || self.wave_current_allowed() {
             return;
         }
-        let guidance =
-            "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».";
+        let guidance = tr!(
+            "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+            "The radio session has ended. Start My Wave from the track menu or from Liked Tracks."
+        );
         let mut child = self.widgets.queue_rows.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
@@ -694,9 +736,9 @@ fn display_order(len: usize, current: Option<usize>, upcoming: &[usize]) -> Vec<
 
 fn queue_badge(index: usize, current: Option<usize>, next: Option<usize>) -> Option<&'static str> {
     if current == Some(index) {
-        Some("Сейчас")
+        Some(tr!("Сейчас", "Current"))
     } else if next == Some(index) {
-        Some("Далее")
+        Some(tr!("Далее", "Next"))
     } else {
         None
     }

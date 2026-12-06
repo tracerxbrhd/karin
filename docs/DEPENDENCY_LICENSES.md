@@ -36,7 +36,7 @@ External packages: **207** across the lockfile; **178** in Cargo's Linux target 
 | [errno](https://crates.io/crates/errno/0.3.14) | 0.3.14 | `MIT OR Apache-2.0` | yes |
 | [field-offset](https://crates.io/crates/field-offset/0.3.6) | 0.3.6 | `MIT OR Apache-2.0` | yes |
 | [find-msvc-tools](https://crates.io/crates/find-msvc-tools/0.1.15) | 0.1.15 | `MIT OR Apache-2.0` | yes |
-| [form_urlencoded](https://crates.io/crates/form_urlencoded/1.2.2) | 1.2.2 | `MIT OR Apache-2.0` | yes |
+| [form_urlencoded](https://crates.io/crates/form_urlencoded/1.2.3) | 1.2.3 | `MIT OR Apache-2.0` | yes |
 | [futures-channel](https://crates.io/crates/futures-channel/0.3.34) | 0.3.34 | `MIT OR Apache-2.0` | yes |
 | [futures-core](https://crates.io/crates/futures-core/0.3.34) | 0.3.34 | `MIT OR Apache-2.0` | yes |
 | [futures-executor](https://crates.io/crates/futures-executor/0.3.34) | 0.3.34 | `MIT OR Apache-2.0` | yes |
@@ -131,7 +131,7 @@ External packages: **207** across the lockfile; **178** in Cargo's Linux target 
 | [roxmltree](https://crates.io/crates/roxmltree/0.21.1) | 0.21.1 | `MIT OR Apache-2.0` | yes |
 | [rustc-hash](https://crates.io/crates/rustc-hash/2.1.3) | 2.1.3 | `Apache-2.0 OR MIT` | yes |
 | [rustc_version](https://crates.io/crates/rustc_version/0.4.1) | 0.4.1 | `MIT OR Apache-2.0` | yes |
-| [rustix](https://crates.io/crates/rustix/1.1.5) | 1.1.5 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes |
+| [rustix](https://crates.io/crates/rustix/1.1.6) | 1.1.6 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | yes |
 | [rustls](https://crates.io/crates/rustls/0.23.46) | 0.23.46 | `Apache-2.0 OR ISC OR MIT` | yes |
 | [rustls-native-certs](https://crates.io/crates/rustls-native-certs/0.8.5) | 0.8.5 | `Apache-2.0 OR ISC OR MIT` | yes |
 | [rustls-pki-types](https://crates.io/crates/rustls-pki-types/1.15.1) | 1.15.1 | `MIT OR Apache-2.0` | yes |
@@ -183,7 +183,7 @@ External packages: **207** across the lockfile; **178** in Cargo's Linux target 
 | [try-lock](https://crates.io/crates/try-lock/0.2.5) | 0.2.5 | `MIT` | yes |
 | [unicode-ident](https://crates.io/crates/unicode-ident/1.0.27) | 1.0.27 | `(MIT OR Apache-2.0) AND Unicode-3.0` | yes |
 | [untrusted](https://crates.io/crates/untrusted/0.9.0) | 0.9.0 | `ISC` | yes |
-| [url](https://crates.io/crates/url/2.5.8) | 2.5.8 | `MIT OR Apache-2.0` | yes |
+| [url](https://crates.io/crates/url/2.5.9) | 2.5.9 | `MIT OR Apache-2.0` | yes |
 | [utf8_iter](https://crates.io/crates/utf8_iter/1.0.4) | 1.0.4 | `Apache-2.0 OR MIT` | yes |
 | [version-compare](https://crates.io/crates/version-compare/0.2.1) | 0.2.1 | `MIT` | yes |
 | [want](https://crates.io/crates/want/0.3.2) | 0.3.2 | `MIT` | yes |

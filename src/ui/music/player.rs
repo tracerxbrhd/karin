@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Music transport controls. Provider resolution and native media stay off GTK.
 
+use crate::i18n::{tr, tr_format};
+use kore::playback_intent::{
+    self, Action as PlaybackAction, PlanError, PlaybackPlan, ResumePosition,
+};
 use std::{
     collections::VecDeque,
     thread,
@@ -87,8 +91,8 @@ struct Intent {
     serial: u64,
     session: u64,
     track: String,
-    autoplay: bool,
-    position: Option<Duration>,
+    occurrence: OccurrenceId,
+    playback: PlaybackPlan,
     force_online: bool,
 }
 
@@ -257,15 +261,17 @@ impl Controller {
     pub(super) fn play_music_context(self: &Rc<Self>, context: PlaybackContext) {
         self.retain_expired_local_account();
         if context.source_kind() == crate::queue::ContextKind::Wave {
-            self.widgets
-                .status
-                .set_title("Запустите «Мою волну» из меню трека или из «Мне нравится».");
+            self.widgets.status.set_title(tr!(
+                "Запустите «Мою волну» из меню трека или из «Мне нравится».",
+                "Start My Wave from the track menu or from Liked Tracks."
+            ));
             return;
         }
         if !context.items()[context.current_index()].available {
-            self.widgets
-                .status
-                .set_title("Сервис пометил трек как недоступный.");
+            self.widgets.status.set_title(tr!(
+                "Сервис пометил трек как недоступный.",
+                "The service marked this track unavailable."
+            ));
             return;
         }
         {
@@ -290,6 +296,7 @@ impl Controller {
             // implied, and manually appended extras belong to the old context.
             model.queue.replace_context(context);
         }
+        self.note_playback_queue_edit();
         self.follow_current_occurrence();
         self.render_queue();
         self.request_music(true, None);
@@ -298,24 +305,22 @@ impl Controller {
     pub(super) fn play_music_queue(self: &Rc<Self>, index: usize) {
         if self.is_wave_queue() && !self.wave_current_allowed() {
             self.widgets.status.set_title(
-                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+                tr!("Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».", "The radio session has ended. Start My Wave from the track menu or from Liked Tracks."),
             );
             return;
         }
-        {
+        let changed_selection = {
             let mut model = self.model.borrow_mut();
             if model.closed || !model.account_valid {
                 return;
             }
-            if model
-                .queue
-                .items()
-                .get(index)
-                .is_none_or(|track| !track.available)
-            {
+            let Some(changed) = playback_intent::select_queue_row(&mut model.queue, index) else {
                 return;
-            }
-            model.queue.select(index);
+            };
+            changed
+        };
+        if changed_selection {
+            self.note_playback_queue_edit();
         }
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
@@ -337,37 +342,30 @@ impl Controller {
             return;
         }
         if !track.available {
-            self.widgets
-                .status
-                .set_title("Сервис пометил трек как недоступный.");
+            self.widgets.status.set_title(tr!(
+                "Сервис пометил трек как недоступный.",
+                "The service marked this track unavailable."
+            ));
             return;
         }
-        {
+        let changed_selection = {
             let mut model = self.model.borrow_mut();
             if model.closed || !model.account_valid {
                 return;
             }
             // Prefer the already queued occurrence; never clear the user's queue.
-            let index = model
-                .queue
-                .items()
-                .iter()
-                .position(|item| item.id == track.id);
-            let index = match index {
-                Some(index) => index,
-                None => {
-                    let index = model.queue.items().len();
-                    if model.queue.append(track).is_err() {
-                        drop(model);
-                        self.widgets
-                            .status
-                            .set_title("Очередь заполнена. Удалите ненужные треки.");
-                        return;
-                    }
-                    index
-                }
+            let Ok(changed) = playback_intent::select_track(&mut model.queue, track) else {
+                drop(model);
+                self.widgets.status.set_title(tr!(
+                    "Очередь заполнена. Удалите ненужные треки.",
+                    "The queue is full. Remove tracks to make room."
+                ));
+                return;
             };
-            model.queue.select(index);
+            changed
+        };
+        if changed_selection {
+            self.note_playback_queue_edit();
         }
         self.cancel_pending_wave_for_ordinary_action();
         self.follow_current_occurrence();
@@ -399,12 +397,7 @@ impl Controller {
             {
                 self.resume_current_source()
             }
-            _ => self.request_music(
-                true,
-                snapshot
-                    .and_then(|snapshot| snapshot.position)
-                    .or_else(|| self.continuation_position()),
-            ),
+            _ => self.play_selected_music(snapshot),
         }
     }
 
@@ -416,7 +409,7 @@ impl Controller {
             let mut player = self.player.borrow_mut();
             player.play_intent = true;
             if let Some(intent) = &mut player.pending {
-                intent.autoplay = true;
+                intent.playback.autoplay = true;
             }
             if let Some((autoplay, _)) = &mut player.preparing {
                 *autoplay = true;
@@ -442,13 +435,21 @@ impl Controller {
             {
                 self.resume_current_source()
             }
-            _ => self.request_music(
-                true,
-                snapshot
-                    .and_then(|snapshot| snapshot.position)
-                    .or_else(|| self.continuation_position()),
-            ),
+            _ => self.play_selected_music(snapshot),
         }
+    }
+
+    fn play_selected_music(self: &Rc<Self>, snapshot: Option<PlaybackSnapshot>) {
+        let failed = self.player.borrow().failure.is_some()
+            || snapshot
+                .as_ref()
+                .is_some_and(|s| s.state == PlaybackState::Error);
+        let action = PlaybackAction::play_selected(
+            failed,
+            snapshot.and_then(|snapshot| snapshot.position),
+            self.continuation_position(),
+        );
+        self.request_music_with_intent(action);
     }
 
     pub(super) fn pause_music(&self) {
@@ -490,21 +491,21 @@ impl Controller {
     }
 
     fn apply_music_resume_position(&self, position: Option<Duration>, snapshot: &PlaybackSnapshot) {
-        if let Some(position) = position.filter(|value| !value.is_zero())
-            && snapshot.seekable
-            && snapshot.duration.is_none_or(|duration| position < duration)
-        {
-            self.seek_music(position);
-        } else if position.is_some_and(|value| !value.is_zero()) {
-            self.persistence.borrow_mut().playback.message = Some(
-                "Этот источник не поддерживает сохранённую позицию. Воспроизведение начнётся сначала.",
-            );
-            self.render_persistence();
+        match ResumePosition::for_source(position, snapshot.seekable, snapshot.duration) {
+            ResumePosition::Beginning => {}
+            ResumePosition::Seek(position) => self.seek_music(position),
+            ResumePosition::Unsupported => {
+                self.persistence.borrow_mut().playback.message = Some(tr!(
+                    "Этот источник не поддерживает сохранённую позицию. Воспроизведение начнётся сначала.",
+                    "The source does not support the saved position. Playback will start from the beginning."
+                ));
+                self.render_persistence();
+            }
         }
     }
 
     pub(super) fn seek_music(&self, position: Duration) {
-        if position.as_nanos() > i64::MAX as u128 {
+        if !playback_intent::seek_fits_clock(position) {
             return;
         }
         if self.seek_source_renewal(position) {
@@ -542,15 +543,23 @@ impl Controller {
     }
 
     pub(super) fn request_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
+        self.request_music_with_intent(PlaybackAction::PlayNew { autoplay, position });
+    }
+
+    pub(super) fn retry_current_music(self: &Rc<Self>, autoplay: bool, position: Option<Duration>) {
+        self.request_music_with_intent(PlaybackAction::RetryCurrent { autoplay, position });
+    }
+
+    pub(super) fn request_music_with_intent(self: &Rc<Self>, action: PlaybackAction) {
         self.retain_expired_local_account();
         if !self.wave_current_allowed() {
             self.widgets.status.set_title(
-                "Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».",
+                tr!("Радиосессия завершена. Запустите волну из меню трека или из «Мне нравится».", "The radio session has ended. Start My Wave from the track menu or from Liked Tracks."),
             );
             return;
         }
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
-        let (session, track, occurrence) = {
+        let (session, track, occurrence, playback) = {
             let model = self.model.borrow();
             if model.closed || !model.account_valid {
                 return;
@@ -560,41 +569,54 @@ impl Controller {
                 self.show_error(MusicError::Unauthenticated);
                 return;
             }
-            let Some(track) = model.queue.current() else {
-                return;
-            };
-            if !track.available {
-                drop(model);
-                self.widgets
-                    .status
-                    .set_title("Сервис пометил трек как недоступный.");
-                return;
+            let player = self.player.borrow();
+            let selected = action.plan(
+                &model.queue,
+                player
+                    .source_occurrence
+                    .as_ref()
+                    .map(|source| (source, player.source_quality)),
+                self.persistence.borrow().values.audio_quality,
+            );
+            match selected {
+                Ok(selected) => (
+                    model.generation,
+                    selected.track_id.to_owned(),
+                    selected.occurrence.clone(),
+                    selected.plan,
+                ),
+                Err(PlanError::NoCurrentSelection) => return,
+                Err(PlanError::Unavailable) => {
+                    drop(player);
+                    drop(model);
+                    self.widgets.status.set_title(tr!(
+                        "Сервис пометил трек как недоступный.",
+                        "The service marked this track unavailable."
+                    ));
+                    return;
+                }
             }
-            (
-                model.generation,
-                track.id.clone(),
-                model.queue.current_occurrence_id().cloned(),
-            )
         };
-        let quality = self.persistence.borrow().values.audio_quality;
         self.allow_playback_continuation();
         self.stop_music_engine();
-        self.widgets.status.set_title("Получаем источник аудио…");
+        self.widgets
+            .status
+            .set_title(tr!("Получаем источник аудио…", "Loading audio source…"));
         self.widgets.status.set_subtitle("");
         {
             let mut player = self.player.borrow_mut();
             player.serial = player.serial.wrapping_add(1);
             player.track = Some(track.clone());
-            player.source_occurrence = occurrence;
-            player.source_quality = quality;
-            player.play_intent = autoplay;
-            player.requested_position = position;
+            player.source_occurrence = Some(occurrence.clone());
+            player.source_quality = playback.quality;
+            player.play_intent = playback.autoplay;
+            player.requested_position = playback.position;
             player.pending = Some(Intent {
                 serial: player.serial,
                 session,
                 track,
-                autoplay,
-                position,
+                occurrence,
+                playback,
                 force_online: false,
             });
             player.requested = true;
@@ -606,7 +628,7 @@ impl Controller {
     }
 
     fn begin_music_resolution(self: &Rc<Self>) {
-        let (intent, cancellation, retired, quality) = {
+        let (intent, cancellation, retired) = {
             let mut player = self.player.borrow_mut();
             if player.resolving {
                 return;
@@ -617,12 +639,7 @@ impl Controller {
             let cancellation = DeliveryCancellation::new();
             player.cancellation = Some(cancellation.clone());
             player.resolving = true;
-            (
-                intent,
-                cancellation,
-                player.retired.clone(),
-                player.source_quality,
-            )
+            (intent, cancellation, player.retired.clone())
         };
         let (Some(app), Some(token)) = (self.app.upgrade(), self.model.borrow().token.clone())
         else {
@@ -645,6 +662,7 @@ impl Controller {
         let hold = app.hold();
         let weak = Rc::downgrade(self);
         let track = intent.track.clone();
+        let playback = intent.playback;
         glib::spawn_future_local(async move {
             let _hold_until_work_finishes = hold;
             let result = gio::spawn_blocking(move || {
@@ -674,7 +692,7 @@ impl Controller {
                     None => StreamResolver::new().map_err(Failure::Delivery)?,
                 };
                 crate::audio_cache::bridge::resolve_with_policy(
-                    resolver.with_audio_quality(quality),
+                    resolver.with_audio_quality(playback.quality),
                     &service,
                     &token,
                     &track,
@@ -695,10 +713,7 @@ impl Controller {
                     && model.account_valid
                     && model.generation == intent.session
                     && this.player.borrow().serial == intent.serial
-                    && model
-                        .queue
-                        .current()
-                        .is_some_and(|track| track.id == intent.track)
+                    && model.queue.current_occurrence_id() == Some(&intent.occurrence)
                     && token_allows_playback(&model)
             };
             {
@@ -717,7 +732,7 @@ impl Controller {
                     Ok(selection) => {
                         let source = selection.source.admit_cache_or_online();
                         if source.cache_needs_online_resolution()
-                            && this.retry_cached_music_online(intent.position)
+                            && this.retry_cached_music_online(playback.position)
                         {
                             crate::audio_cache::diagnostic::report(
                                 crate::audio_cache::diagnostic::Event::Stale,
@@ -739,27 +754,29 @@ impl Controller {
                                 let mut player = this.player.borrow_mut();
                                 player.controller = Some(controller);
                                 player.source_requested_offline = offline;
-                                let autoplay = intent.autoplay || player.play_intent;
-                                player.preparing = Some((autoplay, intent.position));
+                                let autoplay = playback.autoplay || player.play_intent;
+                                player.preparing = Some((autoplay, playback.position));
                                 player.failure = None;
                                 player.ended_handled = false;
                                 drop(player);
                                 if let Some(fill) = selection.fill {
                                     this.queue_cache_fill(fill, autoplay);
                                 }
-                                if this.widgets.status.title() == "Получаем источник аудио…"
+                                if this.widgets.status.title()
+                                    == tr!("Получаем источник аудио…", "Loading audio source…")
                                 {
-                                    this.widgets
-                                        .status
-                                        .set_title("Источник получен. Готовим воспроизведение…");
+                                    this.widgets.status.set_title(tr!(
+                                        "Источник получен. Готовим воспроизведение…",
+                                        "Audio source loaded. Preparing playback…"
+                                    ));
                                 }
                             }
                             Err(error) => this.music_failure(Failure::Engine(error)),
                         }
                     }
                     Err(Failure::Delivery(report)) if this.delivery_lost_connectivity(report) => {
-                        let autoplay = intent.autoplay || this.player.borrow().play_intent;
-                        this.request_music(autoplay, intent.position);
+                        let autoplay = playback.autoplay || this.player.borrow().play_intent;
+                        this.retry_current_music(autoplay, playback.position);
                         return;
                     }
                     Err(failure) => this.music_failure(failure),
@@ -792,13 +809,25 @@ impl Controller {
         {
             return false;
         }
-        let Some(track) = model.queue.current().filter(|track| track.available) else {
+        let mut player = self.player.borrow_mut();
+        let captured = player
+            .source_occurrence
+            .as_ref()
+            .map(|source| (source, player.source_quality));
+        let action = PlaybackAction::RetryCurrent {
+            autoplay: player.play_intent,
+            position,
+        };
+        let Ok(selected) = action.plan(
+            &model.queue,
+            captured,
+            self.persistence.borrow().values.audio_quality,
+        ) else {
             return false;
         };
-        let mut player = self.player.borrow_mut();
         if player.cache_retry_used
             || player.resolving
-            || player.track.as_deref() != Some(track.id.as_str())
+            || captured.map(|(source, _)| source) != Some(selected.occurrence)
         {
             return false;
         }
@@ -812,14 +841,13 @@ impl Controller {
             old.shutdown();
             player.retired.push(old);
         }
-        let autoplay = player.play_intent;
         player.preparing = None;
         player.pending = Some(Intent {
             serial: player.serial,
             session: model.generation,
-            track: track.id.clone(),
-            autoplay,
-            position,
+            track: selected.track_id.to_owned(),
+            occurrence: selected.occurrence.clone(),
+            playback: selected.plan,
             force_online: true,
         });
         player.requested = true;
@@ -828,7 +856,9 @@ impl Controller {
         player.ended_handled = false;
         drop(player);
         drop(model);
-        self.widgets.status.set_title("Получаем источник аудио…");
+        self.widgets
+            .status
+            .set_title(tr!("Получаем источник аудио…", "Loading audio source…"));
         self.widgets.status.set_subtitle("");
         true
     }
@@ -845,12 +875,16 @@ impl Controller {
                 },
             );
         }
-        // A failed cached source gets one lazy online replacement. Both it
-        // and a disabled cache still record any confirmed provider denial.
-        (
-            self.audio_cache_scope_binding(),
-            OnlineCachePolicy::NetworkOnly,
-        )
+        // A disabled cache must still protect previously saved media from
+        // a confirmed refusal. A configured but inaccessible store cannot
+        // certify that a rollback would reject the same resource.
+        let binding = self.audio_cache_scope_binding();
+        let policy = if binding.is_none() && self.persistence.borrow().has_audio_store() {
+            OnlineCachePolicy::StoreUnavailable
+        } else {
+            OnlineCachePolicy::NetworkOnly
+        };
+        (binding, policy)
     }
 
     fn delivery_lost_connectivity(self: &Rc<Self>, report: DeliveryReport) -> bool {
@@ -864,7 +898,10 @@ impl Controller {
         let interrupted = self.interrupted_source_renewal().or_else(|| {
             let player = self.player.borrow();
             if let Some(intent) = &player.pending {
-                Some((player.play_intent || intent.autoplay, intent.position))
+                Some((
+                    player.play_intent || intent.playback.autoplay,
+                    intent.playback.position,
+                ))
             } else if let Some(preparation) = player.preparing {
                 Some(preparation)
             } else if player.resolving && player.requested {
@@ -929,7 +966,7 @@ impl Controller {
         {
             self.widgets
                 .status
-                .set_title("Воспроизведение остановлено.");
+                .set_title(tr!("Воспроизведение остановлено.", "Playback stopped."));
             self.widgets.status.set_subtitle("");
         }
         self.widgets.player_status.set_tooltip_text(None);
@@ -1052,11 +1089,18 @@ impl Controller {
     pub(super) fn continuation_position(&self) -> Option<Duration> {
         let model = self.model.borrow();
         let player = self.player.borrow();
-        player.requested_position.or_else(|| {
-            (player.restored_occurrence.as_ref() == model.queue.current_occurrence_id())
-                .then_some(player.restored_position)
-                .flatten()
-        })
+        let occurrence = model.queue.current_occurrence_id()?;
+        playback_intent::continuation_position(
+            occurrence,
+            player
+                .source_occurrence
+                .as_ref()
+                .map(|source| (source, player.requested_position)),
+            player
+                .restored_occurrence
+                .as_ref()
+                .map(|restored| (restored, player.restored_position)),
+        )
     }
 
     pub(super) fn present_restored_playback(&self, position: Duration) {
@@ -1112,7 +1156,7 @@ impl Controller {
                 }) {
                     self.widgets
                         .status
-                        .set_title("Управление воспроизведением.");
+                        .set_title(tr!("Управление воспроизведением.", "Playback controls."));
                     self.widgets.status.set_subtitle("");
                 }
                 self.widgets.player_status.set_tooltip_text(None);
@@ -1127,19 +1171,36 @@ impl Controller {
         self.player.borrow_mut().failure = Some(failure);
         let (title, message) = match failure {
             Failure::Offline => (
-                "Трек недоступен без подключения",
-                "Для этого трека нет аудио, доступного для воспроизведения офлайн.".into(),
+                tr!(
+                    "Трек недоступен без подключения",
+                    "Track unavailable offline"
+                ),
+                tr!(
+                    "Для этого трека нет аудио, доступного для воспроизведения офлайн.",
+                    "This track has no audio available for offline playback."
+                )
+                .into(),
             ),
             Failure::Delivery(report) => {
                 eprintln!("Karin playback: event=resolution-result {report}");
-                ("Не удалось получить источник аудио", report.to_string())
+                (
+                    tr!(
+                        "Не удалось получить источник аудио",
+                        "Could not load the audio source"
+                    ),
+                    report.to_string(),
+                )
             }
             Failure::Engine(PlaybackError::RemoteHttp(status)) => {
                 eprintln!("Karin playback: stage=media category=http-rejected http={status}");
                 (
-                    "Сервер аудио отклонил запрос",
-                    format!(
-                        "HTTP {status}. Нажмите воспроизведение, чтобы заново проверить доступ и получить источник. Запрос не повторяется автоматически."
+                    tr!(
+                        "Сервер аудио отклонил запрос",
+                        "Audio server rejected the request"
+                    ),
+                    tr_format!(
+                        "HTTP {status}. Нажмите воспроизведение, чтобы заново проверить доступ и получить источник. Запрос не повторяется автоматически.",
+                        "HTTP {status}. Select Play to check access again and load the source. Karin will not retry automatically."
                     ),
                 )
             }
@@ -1150,9 +1211,12 @@ impl Controller {
                 );
                 (
                     if music_command_failure(error) {
-                        "Не удалось выполнить действие"
+                        tr!(
+                            "Не удалось выполнить действие",
+                            "Could not complete the action"
+                        )
                     } else {
-                        "Не удалось воспроизвести трек"
+                        tr!("Не удалось воспроизвести трек", "Could not play track")
                     },
                     music_playback_error(error).to_owned(),
                 )
@@ -1301,7 +1365,7 @@ impl Controller {
                                 .or(player.requested_position),
                         )
                     };
-                    self.request_music(autoplay, position);
+                    self.retry_current_music(autoplay, position);
                     return;
                 }
             }
@@ -1437,9 +1501,9 @@ impl Controller {
             let model = self.model.borrow();
             let player = self.player.borrow();
             player
-                .track
+                .source_occurrence
                 .as_ref()
-                .is_some_and(|id| model.queue.current().is_none_or(|track| &track.id != id))
+                .is_some_and(|occurrence| model.queue.current_occurrence_id() != Some(occurrence))
         };
         if mismatched {
             if !self.is_wave_queue() {
@@ -1485,6 +1549,9 @@ impl Controller {
             return;
         }
         if !eos {
+            if changed_occurrence {
+                self.note_playback_queue_edit();
+            }
             self.cancel_pending_wave_for_ordinary_action();
         }
         // Repeat One is another resource/playback cycle of the same position,
@@ -1523,7 +1590,7 @@ impl Controller {
         if index >= self.model.borrow().queue.items().len() {
             return;
         }
-        self.note_playback_intent();
+        self.note_playback_queue_edit();
         self.cancel_pending_wave_for_ordinary_action();
         let was_wave = self.is_wave_queue();
         self.observe_wave_snapshot(self.music_snapshot().as_ref());
@@ -1561,13 +1628,13 @@ impl Controller {
         if self.is_wave_queue() || self.model.borrow().closed {
             return;
         }
-        self.note_playback_intent();
         let mut model = self.model.borrow_mut();
         if model.closed || model.queue.shuffle() == enabled {
             return;
         }
         model.queue.set_shuffle(enabled);
         drop(model);
+        self.note_playback_queue_edit();
         self.render_queue();
         self.publish_mpris();
     }
@@ -1576,13 +1643,13 @@ impl Controller {
         if self.is_wave_queue() || self.model.borrow().closed {
             return;
         }
-        self.note_playback_intent();
         let mut model = self.model.borrow_mut();
         if model.closed || model.queue.repeat_mode() == mode {
             return;
         }
         model.queue.set_repeat_mode(mode);
         drop(model);
+        self.note_playback_queue_edit();
         self.render_queue();
         self.publish_mpris();
     }
@@ -1723,37 +1790,51 @@ impl Controller {
         self.widgets.player_revealer.set_reveal_child(active_footer);
         let caption = if let Some(failure) = player.failure {
             match failure {
-                Failure::Offline => "Нет аудио для воспроизведения офлайн",
-                Failure::Delivery(_) => "Источник аудио недоступен",
-                Failure::Engine(PlaybackError::SourceExpired) => "Источник аудио истёк",
-                Failure::Engine(error) if music_command_failure(error) => "Действие недоступно",
-                Failure::Engine(_) => "Ошибка воспроизведения",
+                Failure::Offline => tr!(
+                    "Нет аудио для воспроизведения офлайн",
+                    "No audio available offline"
+                ),
+                Failure::Delivery(_) => {
+                    tr!("Источник аудио недоступен", "Audio source unavailable")
+                }
+                Failure::Engine(PlaybackError::SourceExpired) => {
+                    tr!("Источник аудио истёк", "Audio source expired")
+                }
+                Failure::Engine(error) if music_command_failure(error) => {
+                    tr!("Действие недоступно", "Action unavailable")
+                }
+                Failure::Engine(_) => tr!("Ошибка воспроизведения", "Playback error"),
             }
         } else if player.requested && self.source_renewal_active() {
-            "Возобновляем воспроизведение…"
+            tr!("Возобновляем воспроизведение…", "Resuming playback…")
         } else if player.requested {
-            "Получаем аудио…"
+            tr!("Получаем аудио…", "Loading audio…")
         } else if player.preparing.is_some() {
-            "Буферизация…"
+            tr!("Буферизация…", "Buffering…")
         } else if player.controller.is_none()
             && player
                 .retired
                 .iter()
                 .any(|controller| controller.snapshot().worker_running)
         {
-            "Останавливаем…"
+            tr!("Останавливаем…", "Stopping…")
         } else if player.restored_position.is_some() {
-            "Сохранённая очередь · нажмите «Воспроизвести», чтобы продолжить"
+            tr!(
+                "Сохранённая очередь · нажмите «Воспроизвести», чтобы продолжить",
+                "Saved queue · Select Play to continue"
+            )
         } else {
             match state {
-                PlaybackState::Loading => "Буферизация…",
-                PlaybackState::Ready => "Готово к воспроизведению",
-                PlaybackState::Playing => "Воспроизведение",
-                PlaybackState::Paused => "Пауза",
-                PlaybackState::Ended => "Трек завершён",
-                PlaybackState::Stopped => "Остановлено",
-                PlaybackState::Error => "Ошибка воспроизведения",
-                PlaybackState::Idle if player.stopped && selected.is_some() => "Остановлено",
+                PlaybackState::Loading => tr!("Буферизация…", "Buffering…"),
+                PlaybackState::Ready => tr!("Готово к воспроизведению", "Ready to play"),
+                PlaybackState::Playing => tr!("Воспроизведение", "Playing"),
+                PlaybackState::Paused => tr!("Пауза", "Pause"),
+                PlaybackState::Ended => tr!("Трек завершён", "Track ended"),
+                PlaybackState::Stopped => tr!("Остановлено", "Stopped"),
+                PlaybackState::Error => tr!("Ошибка воспроизведения", "Playback error"),
+                PlaybackState::Idle if player.stopped && selected.is_some() => {
+                    tr!("Остановлено", "Stopped")
+                }
                 _ => "",
             }
         };
@@ -1778,10 +1859,13 @@ impl Controller {
             caption
         } else {
             match state {
-                PlaybackState::Playing => "Пауза",
-                PlaybackState::Paused => "Продолжить",
-                PlaybackState::Error => "Получить источник заново и повторить",
-                _ => "Воспроизвести выбранный трек",
+                PlaybackState::Playing => tr!("Пауза", "Pause"),
+                PlaybackState::Paused => tr!("Продолжить", "Resume"),
+                PlaybackState::Error => tr!(
+                    "Получить источник заново и повторить",
+                    "Reload Audio and Retry"
+                ),
+                _ => tr!("Воспроизвести выбранный трек", "Play Selected Track"),
             }
         };
         self.widgets.play.set_tooltip_text(Some(play_label));
@@ -1799,14 +1883,17 @@ impl Controller {
             .shuffle
             .set_sensitive(controls.ready && !self.is_wave_queue());
         let shuffle_label = if model.queue.shuffle() {
-            "Перемешивание включено"
+            tr!("Перемешивание включено", "Shuffle On")
         } else {
-            "Перемешивание выключено"
+            tr!("Перемешивание выключено", "Shuffle Off")
         };
         self.widgets
             .shuffle
             .set_tooltip_text(Some(if self.is_wave_queue() {
-                "В «Моей волне» порядок определяет сервис"
+                tr!(
+                    "В «Моей волне» порядок определяет сервис",
+                    "My Wave uses the order provided by the service"
+                )
             } else {
                 shuffle_label
             }));
@@ -1814,9 +1901,9 @@ impl Controller {
             .shuffle
             .update_property(&[gtk::accessible::Property::Label(shuffle_label)]);
         let repeat_label = match model.queue.repeat_mode() {
-            crate::queue::RepeatMode::Off => "Повтор выключен",
-            crate::queue::RepeatMode::Queue => "Повтор очереди",
-            crate::queue::RepeatMode::One => "Повтор одного трека",
+            crate::queue::RepeatMode::Off => tr!("Повтор выключен", "Repeat Off"),
+            crate::queue::RepeatMode::Queue => tr!("Повтор очереди", "Repeat Queue"),
+            crate::queue::RepeatMode::One => tr!("Повтор одного трека", "Repeat One"),
         };
         player_bar::set_repeat_one_badge(
             &self.widgets.repeat,
@@ -1828,7 +1915,10 @@ impl Controller {
         self.widgets
             .repeat
             .set_tooltip_text(Some(if self.is_wave_queue() {
-                "Повтор не применяется к непрерывной «Моей волне»"
+                tr!(
+                    "Повтор не применяется к непрерывной «Моей волне»",
+                    "Continuous My Wave playback does not support Repeat"
+                )
             } else {
                 repeat_label
             }));
@@ -1905,31 +1995,61 @@ pub(in crate::ui) fn music_time(value: Duration) -> String {
 
 fn music_playback_error(error: PlaybackError) -> &'static str {
     match error {
-        PlaybackError::RemoteHttp(_) => "Сервер аудио отклонил запрос. Получите источник заново.",
+        PlaybackError::RemoteHttp(_) => tr!(
+            "Сервер аудио отклонил запрос. Получите источник заново.",
+            "The audio server rejected the request. Reload the source."
+        ),
         PlaybackError::SourceExpired => {
-            "Адрес аудио истёк. Нажмите воспроизведение, чтобы получить источник заново."
+            tr!(
+                "Адрес аудио истёк. Нажмите воспроизведение, чтобы получить источник заново.",
+                "The audio link expired. Select Play to load the source again."
+            )
         }
-        PlaybackError::SourcePolicy => "Источник аудио не прошёл безопасную проверку.",
+        PlaybackError::SourcePolicy => tr!(
+            "Источник аудио не прошёл безопасную проверку.",
+            "The audio source failed the safety check."
+        ),
         PlaybackError::NotSeekable | PlaybackError::SeekFailed | PlaybackError::InvalidSeek => {
-            "Перемотка сейчас недоступна."
+            tr!("Перемотка сейчас недоступна.", "Seeking is unavailable.")
         }
-        PlaybackError::InvalidVolume => "Укажите громкость от 0 до 100%.",
-        PlaybackError::QueueFull => "Слишком много команд. Повторите действие.",
+        PlaybackError::InvalidVolume => tr!(
+            "Укажите громкость от 0 до 100%.",
+            "Enter a volume between 0 and 100%."
+        ),
+        PlaybackError::QueueFull => tr!(
+            "Слишком много команд. Повторите действие.",
+            "Too many commands. Try again."
+        ),
         PlaybackError::Timeout | PlaybackError::StateChange => {
-            "Аудиодвижок не завершил переход. Нажмите воспроизведение для повторной попытки."
+            tr!(
+                "Аудиодвижок не завершил переход. Нажмите воспроизведение для повторной попытки.",
+                "The audio engine could not change state. Select Play to try again."
+            )
         }
         PlaybackError::Pipeline | PlaybackError::Initialization => {
-            "Проверьте установку GStreamer и системный аудиовыход."
+            tr!(
+                "Проверьте установку GStreamer и системный аудиовыход.",
+                "Check GStreamer and your system audio output."
+            )
         }
         PlaybackError::Playback
         | PlaybackError::SourceUnavailable
         | PlaybackError::CachedSourceUnavailable
         | PlaybackError::DiagnosticMedia => {
-            "Не удалось прочитать аудио или открыть аудиовыход. Нажмите воспроизведение для повторной попытки."
+            tr!(
+                "Не удалось прочитать аудио или открыть аудиовыход. Нажмите воспроизведение для повторной попытки.",
+                "Could not read the audio or open the audio output. Select Play to try again."
+            )
         }
-        PlaybackError::InvalidState => "Дождитесь готовности аудио и повторите действие.",
+        PlaybackError::InvalidState => tr!(
+            "Дождитесь готовности аудио и повторите действие.",
+            "Wait for the audio to be ready and try again."
+        ),
         PlaybackError::WorkerUnavailable | PlaybackError::ShuttingDown => {
-            "Проигрыватель завершает работу. Нажмите воспроизведение для повторной попытки."
+            tr!(
+                "Проигрыватель завершает работу. Нажмите воспроизведение для повторной попытки.",
+                "The player is shutting down. Select Play to try again."
+            )
         }
     }
 }

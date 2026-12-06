@@ -153,31 +153,7 @@ impl UiStyle {
     }
 }
 
-/// Preferred bitrate for a full, unprotected MP3 offer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AudioQuality {
-    Economy,
-    Standard,
-    #[default]
-    High,
-}
-
-impl AudioQuality {
-    pub const ALL: [Self; 3] = [Self::Economy, Self::Standard, Self::High];
-
-    pub const fn index(self) -> u32 {
-        self as u32
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Economy => "Экономное · до 128 кбит/с",
-            Self::Standard => "Стандартное · до 192 кбит/с",
-            Self::High => "Высокое · максимум для трека",
-        }
-    }
-}
+pub use kore::playback_intent::AudioQuality;
 
 pub(crate) const DEFAULT_VOLUME_PERCENT: u8 = 70;
 

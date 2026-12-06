@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Native developer tools, constructed only by an explicit diagnostic or test mode.
 
+use crate::i18n::{tr, tr_format};
 use std::{cell::RefCell, rc::Rc};
 
 use adw::prelude::*;
@@ -30,15 +31,24 @@ impl DiagnosticsPage {
         service: ConnectionService,
     ) -> Self {
         let (diagnostics, diagnostics_heading) = page(
-            "Диагностика",
-            "Проверки работают независимо от авторизации.",
+            tr!("Диагностика", "Diagnostics"),
+            tr!(
+                "Проверки работают независимо от авторизации.",
+                "These checks run without signing in."
+            ),
         );
         let connection_group = adw::PreferencesGroup::builder()
-            .title("Подключение к сервису")
+            .title(tr!("Подключение к сервису", "Service Connection"))
             .build();
-        let connection_row = row("Яндекс Музыка", "Доступность ещё не проверена");
+        let connection_row = row(
+            tr!("Яндекс Музыка", "Yandex Music"),
+            tr!(
+                "Доступность ещё не проверена",
+                "Availability has yet to be checked"
+            ),
+        );
         let check_diagnostics = gtk::Button::builder()
-            .label("Проверить")
+            .label(tr!("Проверить", "Check"))
             .valign(gtk::Align::Center)
             .build();
         connection_row.add_suffix(&check_diagnostics);
@@ -48,13 +58,22 @@ impl DiagnosticsPage {
         ) = service.capabilities().authentication;
         let (login_title, login_description) = if cfg!(feature = "browser-session-auth") {
             (
-                "Вход через Яндекс",
-                "На стартовом экране нажмите «Войти через Яндекс». Доступ к аккаунту, библиотеке и поиску проверяется после входа. Воспроизведение проверяется отдельно для выбранного трека.",
+                tr!("Вход через Яндекс", "Sign In with Yandex"),
+                tr!(
+                    "На стартовом экране нажмите «Войти через Яндекс». Доступ к аккаунту, библиотеке и поиску проверяется после входа. Воспроизведение проверяется отдельно для выбранного трека.",
+                    "Select Sign in with Yandex on the welcome screen. Karin checks account, library and search access after sign-in. Playback is checked separately for the selected track."
+                ),
             )
         } else {
             (
-                "Минимальная сборка без входа",
-                "В этой сборке нет WebKit и провайдера авторизации. Для проверки входа нужна обычная сборка Karin. Музыкальное аудио в этой сборке недоступно.",
+                tr!(
+                    "Минимальная сборка без входа",
+                    "Minimal Build Without Sign-In"
+                ),
+                tr!(
+                    "В этой сборке нет WebKit и провайдера авторизации. Для проверки входа нужна обычная сборка Karin. Музыкальное аудио в этой сборке недоступно.",
+                    "This build has no WebKit or sign-in provider. Use the standard Karin build to check sign-in and play music."
+                ),
             )
         };
         connection_group.add(&row(login_title, login_description));
@@ -66,49 +85,72 @@ impl DiagnosticsPage {
         diagnostic_columns.set_homogeneous(true);
         diagnostic_columns.set_valign(gtk::Align::Start);
         let audio_group = adw::PreferencesGroup::builder()
-            .title("Аудиодиагностика")
-            .description("Синтетический сигнал, не музыка из сервиса.")
+            .title(tr!("Аудиодиагностика", "Audio Diagnostics"))
+            .description(tr!(
+                "Синтетический сигнал, не музыка из сервиса.",
+                "This check uses a synthetic audio signal."
+            ))
             .hexpand(true)
             .build();
-        let audio_row = row("Результат", "Проверка ещё не выполнялась");
+        let audio_row = row(
+            tr!("Результат", "Result"),
+            tr!("Проверка ещё не выполнялась", "Check has yet to run"),
+        );
         audio_group.add(&audio_row);
         let silent = gtk::Button::builder()
-            .label("Проверить")
+            .label(tr!("Проверить", "Check"))
             .valign(gtk::Align::Center)
             .build();
-        let silent_row = row("Обработка аудио", "Без устройства вывода");
+        let silent_row = row(
+            tr!("Обработка аудио", "Audio Processing"),
+            tr!("Без устройства вывода", "Without an output device"),
+        );
         silent_row.add_suffix(&silent);
         audio_group.add(&silent_row);
         let audible = gtk::Button::builder()
-            .label("Прослушать")
+            .label(tr!("Прослушать", "Listen"))
             .valign(gtk::Align::Center)
             .build();
-        let audible_row = row("Тестовый сигнал", "Негромкий синтетический звук");
+        let audible_row = row(
+            tr!("Тестовый сигнал", "Test Signal"),
+            tr!("Негромкий синтетический звук", "Quiet synthetic audio"),
+        );
         audible_row.add_suffix(&audible);
         audio_group.add(&audible_row);
         diagnostic_columns.append(&audio_group);
 
         let desktop_group = adw::PreferencesGroup::builder()
-            .title("Рабочий стол")
-            .description("Проверка без чтения сохранённых секретов.")
+            .title(tr!("Рабочий стол", "Desktop"))
+            .description(tr!(
+                "Проверка без чтения сохранённых секретов.",
+                "This check leaves saved secrets unread."
+            ))
             .hexpand(true)
             .build();
-        let desktop_row = row("D-Bus и Secret Service", "Проверка ещё не выполнялась");
+        let desktop_row = row(
+            tr!("D-Bus и Secret Service", "D-Bus and Secret Service"),
+            tr!("Проверка ещё не выполнялась", "Check has yet to run"),
+        );
         let inspect = gtk::Button::builder()
-            .label("Проверить")
+            .label(tr!("Проверить", "Check"))
             .valign(gtk::Align::Center)
             .build();
         desktop_row.add_suffix(&inspect);
         desktop_group.add(&desktop_row);
         desktop_group.add(&row(
-            "Интеграция",
-            "Состояние защищённого хранения и запоминание входа доступны в настройках",
+            tr!("Интеграция", "Integration"),
+            tr!(
+                "Состояние защищённого хранения и запоминание входа доступны в настройках",
+                "Check protected storage and Remember Sign-In in Preferences."
+            ),
         ));
         diagnostic_columns.append(&desktop_group);
         diagnostics.append(&diagnostic_columns);
-        let runtime_group = adw::PreferencesGroup::builder().title("Окружение").build();
+        let runtime_group = adw::PreferencesGroup::builder()
+            .title(tr!("Окружение", "Environment"))
+            .build();
         runtime_group.add(&row(
-            "Нативные библиотеки",
+            tr!("Нативные библиотеки", "Native Libraries"),
             &format!(
                 "GTK {}.{}.{} · Libadwaita {}.{}.{} · {}",
                 gtk::major_version(),
@@ -126,7 +168,7 @@ impl DiagnosticsPage {
         let status = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let status_title = label("", "heading");
         let status_description = label("", "");
-        let check = gtk::Button::with_label("Проверить доступность");
+        let check = gtk::Button::with_label(tr!("Проверить доступность", "Check Availability"));
         check.set_halign(gtk::Align::Start);
         let spinner = gtk::Spinner::builder().visible(false).build();
         status.append(&status_title);
@@ -225,27 +267,31 @@ impl DiagnosticsPage {
                     return;
                 };
                 button.set_sensitive(false);
-                desktop_row.set_subtitle("Проверяем окружение…");
+                desktop_row.set_subtitle(tr!("Проверяем окружение…", "Checking environment…"));
                 let button = button.clone();
                 let desktop_row = desktop_row.clone();
                 let hold = app.hold();
                 glib::spawn_future_local(async move {
                     let _hold_until_cleanup = hold;
                     match gio::spawn_blocking(platform::inspect_session).await {
-                        Ok(report) => desktop_row.set_subtitle(&format!(
+                        Ok(report) => desktop_row.set_subtitle(&tr_format!(
                             "Сеансовая шина: {} · Secret Service: {}. Секреты не читались.",
+                            "Session bus: {} · Secret Service: {}. Saved secrets were left unread.",
                             if report.session_bus {
-                                "доступна"
+                                tr!("доступна", "available")
                             } else {
-                                "недоступна"
+                                tr!("недоступна", "unavailable")
                             },
                             if report.secret_service_running {
-                                "запущен"
+                                tr!("запущен", "running")
                             } else {
-                                "не обнаружен"
+                                tr!("не обнаружен", "unavailable")
                             }
                         )),
-                        Err(_) => desktop_row.set_subtitle("Не удалось проверить окружение"),
+                        Err(_) => desktop_row.set_subtitle(tr!(
+                            "Не удалось проверить окружение",
+                            "Could not check environment"
+                        )),
                     }
                     button.set_sensitive(true);
                 });
@@ -266,8 +312,8 @@ impl DiagnosticsPage {
         .map(|widget| widget.downgrade())
         .collect();
         let back = gtk::Button::builder()
-            .label("Назад")
-            .tooltip_text("Вернуться в Karin")
+            .label(tr!("Назад", "Back"))
+            .tooltip_text(tr!("Вернуться в Karin", "Return to Karin"))
             .action_name("win.overview")
             .visible(false)
             .build();
@@ -335,7 +381,10 @@ fn connect_audio(
         };
         button.set_sensitive(false);
         other.set_sensitive(false);
-        row.set_subtitle("Проверяем синтетический сигнал…");
+        row.set_subtitle(tr!(
+            "Проверяем синтетический сигнал…",
+            "Checking synthetic signal…"
+        ));
         let button = button.clone();
         let other = other.clone();
         let row = row.clone();
@@ -344,15 +393,23 @@ fn connect_audio(
             let _hold_until_cleanup = hold;
             let message = match gio::spawn_blocking(move || audio::run_test_tone(output)).await {
                 Ok(Ok(_)) => match output {
-                    AudioOutput::Fakesink => {
-                        "Проверка без звука завершена. Поток обработан до конца.".to_owned()
-                    }
-                    AudioOutput::System => {
-                        "Сигнал завершён. Подтвердите слышимость самостоятельно.".to_owned()
-                    }
+                    AudioOutput::Fakesink => tr!(
+                        "Проверка без звука завершена. Поток обработан до конца.",
+                        "Silent check complete. The test processed the entire stream."
+                    )
+                    .to_owned(),
+                    AudioOutput::System => tr!(
+                        "Сигнал завершён. Подтвердите слышимость самостоятельно.",
+                        "Test signal finished. Confirm that you could hear it."
+                    )
+                    .to_owned(),
                 },
-                Ok(Err(error)) => format!("Ошибка аудио: {error}"),
-                Err(_) => "Не удалось завершить проверку аудио".to_owned(),
+                Ok(Err(error)) => tr_format!("Ошибка аудио: {error}", "Audio error: {error}"),
+                Err(_) => tr!(
+                    "Не удалось завершить проверку аудио",
+                    "Could not complete the audio check"
+                )
+                .to_owned(),
             };
             row.set_subtitle(&message);
             button.set_sensitive(true);
@@ -364,29 +421,49 @@ fn connect_audio(
 fn presentation(state: &ConnectionState) -> (&'static str, String) {
     match state {
         ConnectionState::NotChecked => (
-            "Подключение не проверено",
-            "Эта проверка доступности сервиса не использует аккаунт.".into(),
+            tr!("Подключение не проверено", "Connection Unchecked"),
+            tr!(
+                "Эта проверка доступности сервиса не использует аккаунт.",
+                "This check runs without using an account."
+            )
+            .into(),
         ),
         ConnectionState::Checking => (
-            "Проверяем доступность…",
-            "Окно остаётся доступным во время запроса.".into(),
+            tr!("Проверяем доступность…", "Checking availability…"),
+            tr!(
+                "Окно остаётся доступным во время запроса.",
+                "The window stays responsive during the request."
+            )
+            .into(),
         ),
         ConnectionState::Available(report) => {
             let title = match report.access {
-                AccountAccess::AuthorizationRequired => "Требуется авторизация",
-                AccountAccess::Forbidden => "Доступ запрещён",
-                AccountAccess::Anonymous if report.service_available == Some(false) => {
-                    "Сервис недоступен в этой среде"
+                AccountAccess::AuthorizationRequired => {
+                    tr!("Требуется авторизация", "Sign-in Required")
                 }
-                AccountAccess::Anonymous => "API отвечает на анонимный запрос",
+                AccountAccess::Forbidden => tr!("Доступ запрещён", "Access Denied"),
+                AccountAccess::Anonymous if report.service_available == Some(false) => {
+                    tr!(
+                        "Сервис недоступен в этой среде",
+                        "Service Unavailable in This Environment"
+                    )
+                }
+                AccountAccess::Anonymous => tr!(
+                    "API отвечает на анонимный запрос",
+                    "API Responds to Anonymous Requests"
+                ),
             };
             (
                 title,
-                format!(
+                tr_format!(
                     "Получен ответ HTTP {}. Этот запрос выполнен без входа и не проверяет аккаунт или доступ к музыке.{}",
+                    "Received HTTP {}. This request runs without sign-in and leaves account and music access unchecked.{}",
                     report.http_status,
                     if report.service_available == Some(false) {
-                        " Сервис сообщил о недоступности для текущего подключения."
+                        tr!(
+                            " Сервис сообщил о недоступности для текущего подключения.",
+                            " The service reported it was unavailable on this connection."
+                        )
                     } else {
                         ""
                     }
@@ -395,20 +472,43 @@ fn presentation(state: &ConnectionState) -> (&'static str, String) {
         }
         ConnectionState::Failed(error) => {
             let message = match error {
-                ServiceError::Network => "Сервис недоступен. Проверьте сетевое подключение.".into(),
-                ServiceError::Timeout => "Сервис не ответил вовремя.".into(),
-                ServiceError::Http(status) => format!("Сервис вернул HTTP {status}."),
-                ServiceError::InvalidResponse => "Сервис вернул неподдерживаемый ответ.".into(),
-                ServiceError::ResponseTooLarge => {
-                    "Ответ сервиса превышает допустимый размер.".into()
+                ServiceError::Network => tr!(
+                    "Сервис недоступен. Проверьте сетевое подключение.",
+                    "Service unavailable. Check your connection."
+                )
+                .into(),
+                ServiceError::Timeout => {
+                    tr!("Сервис не ответил вовремя.", "The service timed out.").into()
                 }
-                ServiceError::Configuration => {
-                    "Не удалось подготовить подключение к сервису.".into()
-                }
+                ServiceError::Http(status) => tr_format!(
+                    "Сервис вернул HTTP {status}.",
+                    "The service returned HTTP {status}."
+                ),
+                ServiceError::InvalidResponse => tr!(
+                    "Сервис вернул неподдерживаемый ответ.",
+                    "The service returned an unsupported response."
+                )
+                .into(),
+                ServiceError::ResponseTooLarge => tr!(
+                    "Ответ сервиса превышает допустимый размер.",
+                    "The service response exceeds the size limit."
+                )
+                .into(),
+                ServiceError::Configuration => tr!(
+                    "Не удалось подготовить подключение к сервису.",
+                    "Could not prepare the service connection."
+                )
+                .into(),
             };
             (
-                "Не удалось проверить подключение",
-                format!("{message} Можно повторить попытку."),
+                tr!(
+                    "Не удалось проверить подключение",
+                    "Could not check connection"
+                ),
+                tr_format!(
+                    "{message} Можно повторить попытку.",
+                    "{message} You can try again."
+                ),
             )
         }
     }

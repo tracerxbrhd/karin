@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::catalog_cache::{Cached, CachedCatalog, Provenance};
+use crate::i18n::tr;
 
 #[cfg(test)]
 mod refresh_tests;
@@ -125,9 +126,15 @@ impl Controller {
         }
         let stale = provenance == Provenance::StaleCache;
         self.widgets.cache_notice.set_title(if stale {
-            "Часть данных показана из сохранённой копии и может быть устаревшей."
+            tr!(
+                "Часть данных показана из сохранённой копии и может быть устаревшей.",
+                "Some data is from a saved copy and may be out of date."
+            )
         } else {
-            "Данные получены, но не сохранены в кеше."
+            tr!(
+                "Данные получены, но не сохранены в кеше.",
+                "The data was loaded but could not be cached."
+            )
         });
         self.widgets
             .cache_notice

@@ -961,6 +961,81 @@ fn native_click(window: &adw::ApplicationWindow, widget: &impl IsA<gtk::Widget>)
 
 #[test]
 #[ignore = "requires an isolated GTK display and GStreamer HTTP/MP3 plugins; run under Xvfb"]
+fn native_retry_keeps_quality_and_duplicate_selection_and_repeat_capture_it_again() {
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let fixture = Fixture::new();
+    {
+        let mut counts = fixture.counts.lock().unwrap();
+        counts.quality_offers = true;
+        counts.reject_delivery_track = Some(42);
+    }
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    let context = PlaybackContext::new(
+        ContextKind::Queue,
+        None,
+        vec![track("42"), track("42")],
+        0,
+        false,
+    )
+    .unwrap();
+    this.play_music_context(context);
+    let first = this
+        .model
+        .borrow()
+        .queue
+        .current_occurrence_id()
+        .unwrap()
+        .clone();
+    pump_until(|| matches!(this.player.borrow().failure, Some(Failure::Delivery(_))));
+    assert_eq!(this.player.borrow().source_quality, AudioQuality::High);
+
+    let mut preferences = this.persistence.borrow().values.clone();
+    preferences.audio_quality = AudioQuality::Economy;
+    this.preferences_changed(preferences.clone());
+    fixture.counts.lock().unwrap().reject_delivery_track = None;
+    this.widgets.play.emit_clicked();
+    wait_playing(this, 0);
+    assert!(this.music_matches_occurrence(Some(&first)));
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+
+    this.play_music_queue(1);
+    wait_playing(this, 1);
+    let second = this
+        .model
+        .borrow()
+        .queue
+        .current_occurrence_id()
+        .unwrap()
+        .clone();
+    assert_ne!(first, second);
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 128))
+    );
+
+    preferences.audio_quality = AudioQuality::High;
+    this.preferences_changed(preferences);
+    this.set_music_repeat(crate::queue::RepeatMode::One);
+    let past = this.music_serial();
+    this.skip_music(true, true);
+    wait_playing(this, 1);
+    assert_ne!(this.music_serial(), past);
+    assert!(this.music_matches_occurrence(Some(&second)));
+    assert_eq!(
+        fixture.counts.lock().unwrap().quality_descriptors.last(),
+        Some(&(42, 320))
+    );
+    this.close();
+    ui.window.close();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK display and GStreamer HTTP/MP3 plugins; run under Xvfb"]
 fn native_music_playback_resolver_queue_controls_and_logout() {
     gtk::init().unwrap();
     adw::init().unwrap();
@@ -3286,6 +3361,138 @@ fn manual_occurrence_mpris_reindexing(this: &Rc<Controller>) {
     assert_pinned_track(this, "42");
     drop(subscription);
     eprintln!("Karin synthetic MPRIS phase=manual-occurrence-reindexing-and-removal");
+}
+
+#[test]
+#[ignore = "requires isolated dbus-run-session, Xvfb, playerctl, gdbus and GStreamer HTTP/MP3 plugins"]
+fn native_mpris_duplicate_selection_never_publishes_the_previous_sources_state() {
+    use glib::variant::ObjectPath;
+    use std::collections::BTreeMap;
+
+    gtk::init().unwrap();
+    adw::init().unwrap();
+    let fixture = Fixture::new();
+    let (_app, ui) = player_window(&fixture);
+    let this = &ui.music.controller;
+    pump_until(|| this.system_media_available());
+    this.play_music_context(
+        PlaybackContext::new(
+            ContextKind::Queue,
+            None,
+            vec![track("42"), track("42"), track("43"), track("44")],
+            0,
+            false,
+        )
+        .unwrap(),
+    );
+    wait_playing(this, 0);
+    let track_path = || {
+        desktop_property("Metadata")
+            .get::<BTreeMap<String, glib::Variant>>()
+            .unwrap()["mpris:trackid"]
+            .get::<ObjectPath>()
+            .unwrap()
+    };
+    let original = track_path();
+    this.seek_music(Duration::from_secs(1));
+    pump_until(|| {
+        this.music_snapshot()
+            .is_some_and(|snapshot| snapshot.seek_position == Some(Duration::from_secs(1)))
+    });
+    assert!(desktop_property("Position").get::<i64>().unwrap() > 0);
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+    let selections = Rc::new(RefCell::new(Vec::new()));
+    let observed = selections.clone();
+    let state = RefCell::new("Playing".to_owned());
+    let properties = bus.subscribe_to_signal(
+        Some(crate::mpris::BUS_NAME),
+        Some("org.freedesktop.DBus.Properties"),
+        Some("PropertiesChanged"),
+        Some("/org/mpris/MediaPlayer2"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            let (interface, changed, _) = signal
+                .parameters
+                .get::<(String, BTreeMap<String, glib::Variant>, Vec<String>)>()
+                .unwrap();
+            if interface != "org.mpris.MediaPlayer2.Player" {
+                return;
+            }
+            if let Some(status) = changed.get("PlaybackStatus").and_then(glib::Variant::str) {
+                state.replace(status.to_owned());
+            }
+            if let Some(path) = changed
+                .get("Metadata")
+                .and_then(|value| value.get::<BTreeMap<String, glib::Variant>>())
+                .and_then(|metadata| metadata.get("mpris:trackid")?.get::<ObjectPath>())
+            {
+                observed.borrow_mut().push((path, state.borrow().clone()));
+            }
+        },
+    );
+    let seeks = Rc::new(RefCell::new(Vec::new()));
+    let observed = seeks.clone();
+    let seeked = bus.subscribe_to_signal(
+        Some(crate::mpris::BUS_NAME),
+        Some("org.mpris.MediaPlayer2.Player"),
+        Some("Seeked"),
+        Some("/org/mpris/MediaPlayer2"),
+        None,
+        gio::DBusSignalFlags::NONE,
+        move |signal| {
+            observed
+                .borrow_mut()
+                .push(signal.parameters.get::<(i64,)>().unwrap().0)
+        },
+    );
+
+    this.seek_music(Duration::from_secs(2));
+    // Sample the selection boundary before the old player is retired, using
+    // the same publisher called by queue rendering in the normal handler.
+    this.model.borrow_mut().queue.select(1);
+    assert_eq!(this.music_snapshot().unwrap().state, PlaybackState::Playing);
+    this.publish_mpris();
+    let duplicate = track_path();
+    assert_ne!(original, duplicate);
+    assert_eq!(desktop_property("PlaybackStatus").str(), Some("Stopped"));
+    assert_eq!(desktop_property("Position").get::<i64>(), Some(0));
+    assert_eq!(desktop_property("CanSeek").get::<bool>(), Some(false));
+    pump_until(|| {
+        selections
+            .borrow()
+            .iter()
+            .any(|(path, _)| path == &duplicate)
+    });
+    assert_eq!(
+        selections
+            .borrow()
+            .iter()
+            .find(|(path, _)| path == &duplicate)
+            .unwrap()
+            .1,
+        "Stopped",
+    );
+
+    this.play_music_queue(1);
+    wait_playing(this, 1);
+    assert_eq!(track_path(), duplicate);
+    pump_until(|| this.widgets.progress.is_sensitive());
+    let serial = this.music_snapshot().unwrap().seek_serial;
+    desktop_method("SetPosition", (original, 2_500_000_i64).to_variant());
+    assert_eq!(this.music_snapshot().unwrap().seek_serial, serial);
+    assert!(!seeks.borrow().contains(&2_000_000));
+    desktop_method("SetPosition", (duplicate.clone(), 500_000_i64).to_variant());
+    pump_until(|| seeks.borrow().contains(&500_000));
+
+    let future = this.model.borrow().queue.occurrence_id(3).unwrap().clone();
+    this.promote_queue_occurrence(&future);
+    assert_eq!(track_path(), duplicate);
+    assert_eq!(desktop_property("PlaybackStatus").str(), Some("Playing"));
+    drop((properties, seeked));
+    this.close();
+    ui.window.close();
 }
 
 #[test]

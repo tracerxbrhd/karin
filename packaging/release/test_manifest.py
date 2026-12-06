@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from common import BUILD_FEATURES, REPOSITORY, copy_tracked, identity, validate_prepared, validate_version_output
+from common import BUILD_FEATURES, REPOSITORY, copy_tracked, identity, locked_crates, validate_prepared, validate_version_output
 from manifest import DEVELOPMENT, PERMISSIONS, make_manifest, verify_archive
 
 
@@ -84,6 +84,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--libdir=lib", layer_shell["config-opts"])
         self.assertIn("/lib/pkgconfig", layer_shell["cleanup"])
         self.assertIn("/lib/liblayer-shell-preload.so", layer_shell["cleanup"])
+
+    def test_workspace_crates_are_built_from_git_source_without_archive_downloads(self):
+        lock = tomllib.loads((REPOSITORY / "Cargo.lock").read_text())
+        local = {p["name"] for p in lock["package"] if "source" not in p}
+        self.assertEqual(local, {"karin", "kore"})
+        self.assertTrue(local.isdisjoint(p["name"] for p in locked_crates(lock)))
+        lock["package"].append({"name": "unreviewed-path", "version": "1.0.0"})
+        with self.assertRaisesRegex(ValueError, "Unreviewed local/path dependency"):
+            locked_crates(lock)
 
     def test_source_snapshot_never_copies_ignored_private_data(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "kore"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Portable Rust core for Karin Music Player"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+application-fixture = []
+test-fixtures = []
+
+[dependencies]
+base64 = "0.22"
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+zeroize = "1"

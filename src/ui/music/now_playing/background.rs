@@ -13,74 +13,27 @@ use gtk::{gdk, gio, glib, graphene, gsk, subclass::prelude::*};
 use crate::{
     artwork::ArtworkPalette,
     playback::{AudioVisualization, AudioVisualizationSubscription},
-    settings::{AccentColor, NowPlayingBackground, NowPlayingVisualization},
+    settings::{NowPlayingBackground, NowPlayingVisualization},
 };
 
 use super::super::mini::VisualizationPlayback;
 
-mod gradient;
 mod mini_visualization;
-mod motion;
 mod panel_blur;
 mod visualization;
 
-use gradient::Field;
-use motion::{Animator, Motion};
+use kore::visuals::{
+    gradient::{self, Field, Paint, Tint},
+    motion::{Animator, Motion},
+};
 use panel_blur::PanelBlur;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Tint {
-    color: [f32; 3],
-    opacity: f32,
-}
-
-impl Tint {
-    fn new(color: AccentColor, opacity: f32, dark: bool) -> Self {
-        // A single affine transform per theme preserves hue. The opacity of
-        // each gradient keeps these colors away from the text contrast limit.
-        let (base, strength) = if dark { (0.07, 0.63) } else { (0.67, 0.33) };
-        let color = color
-            .channels()
-            .map(|channel| base + f32::from(channel) / 255.0 * strength);
-        Self { color, opacity }
-    }
-
-    fn stop(self, offset: f32, amount: f32) -> gsk::ColorStop {
-        let [r, g, b] = self.color;
-        gsk::ColorStop::new(offset, gdk::RGBA::new(r, g, b, self.opacity * amount))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Paint {
-    wash: Tint,
-    cover: Tint,
-    opposite: Tint,
-    lower: Tint,
-}
-
-impl Paint {
-    fn from_colors(mode: NowPlayingBackground, colors: [AccentColor; 3], dark: bool) -> Self {
-        let tint = |color, opacity| Tint::new(color, opacity, dark);
-        let [primary, secondary, tertiary] = colors;
-        match mode {
-            NowPlayingBackground::System => Self::default(),
-            NowPlayingBackground::Gradient => Self {
-                wash: tint(primary, 0.44),
-                ..Self::default()
-            },
-            NowPlayingBackground::Glow => Self {
-                cover: tint(primary, 0.46),
-                ..Self::default()
-            },
-            NowPlayingBackground::Atmosphere => Self {
-                wash: tint(primary, 0.23),
-                cover: tint(primary, 0.35),
-                opposite: tint(secondary, 0.32),
-                lower: tint(tertiary, 0.19),
-            },
-        }
-    }
+fn tint_stop(tint: Tint, offset: f32, amount: f32) -> gsk::ColorStop {
+    let [red, green, blue] = tint.color;
+    gsk::ColorStop::new(
+        offset,
+        gdk::RGBA::new(red, green, blue, tint.opacity * amount),
+    )
 }
 
 struct AppearanceSignals {
@@ -668,13 +621,22 @@ impl Backdrop {
                 gdk::RGBA::new(r, g, b, 1.0)
             });
             if state.compact.get() {
-                motion.snapshot_compact_spectrum(snapshot, &bounds, &artwork, colors);
+                mini_visualization::snapshot_compact_spectrum(
+                    motion, snapshot, &bounds, &artwork, colors,
+                );
                 return;
             }
             if let (Some(artwork), Some(area)) = (cover, self.visualization_area(&bounds))
                 && artwork.intersection(&area).is_some()
             {
-                motion.snapshot(snapshot, state.visualization.get(), &area, &artwork, colors);
+                visualization::snapshot(
+                    motion,
+                    snapshot,
+                    state.visualization.get(),
+                    &area,
+                    &artwork,
+                    colors,
+                );
             }
         }
     }
@@ -779,7 +741,7 @@ fn snapshot_gradient(snapshot: &gtk::Snapshot, field: Field, bounds: &graphene::
     let stops = |tint: Tint| {
         std::array::from_fn::<_, 9, _>(|index| {
             let offset = index as f32 / 8.0;
-            tint.stop(offset, gradient::falloff(offset))
+            tint_stop(tint, offset, gradient::falloff(offset))
         })
     };
     if field.paint.wash.opacity > 0.0 {
@@ -813,6 +775,7 @@ fn snapshot_gradient(snapshot: &gtk::Snapshot, field: Field, bounds: &graphene::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kore::visuals::AccentColor;
 
     const COLORS: [AccentColor; 3] = [
         AccentColor::new(231, 90, 51),

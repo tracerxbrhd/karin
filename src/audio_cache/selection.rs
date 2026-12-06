@@ -152,7 +152,11 @@ impl AudioCache {
                             prepared.permission.content,
                         )?;
                         let http = if cache.0.authority.private_http() && file.is_some() {
-                            read_http_record(&cache.path(identity.key()))?
+                            let path = cache.path(identity.key());
+                            match read_http_record(&path)? {
+                                Some(metadata) => Some(metadata),
+                                None => cache.read_suspended_http(identity.key(), &path)?,
+                            }
                         } else {
                             None
                         };
@@ -351,7 +355,7 @@ impl PreparedSelection {
                         metadata.offline_window(now).is_ok_and(|before| {
                             !fresh
                                 .offline_window(now)
-                                .is_ok_and(|after| after.expires_unix >= before.expires_unix)
+                                .is_ok_and(|after| after.expires_no_earlier_than(before))
                         })
                     });
                 if shorter_offline_window && !self.prior_refusal {

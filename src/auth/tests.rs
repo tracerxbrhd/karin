@@ -765,6 +765,10 @@ fn rejection_reasons_are_fixed_and_do_not_change_navigation_policy() {
         ),
         ("about:blank", RejectionReason::ServiceDocument),
         ("javascript:synthetic", RejectionReason::UnsupportedScheme),
+        (
+            "blob:https://passport.yandex.ru/fixture-object",
+            RejectionReason::UnsupportedScheme,
+        ),
     ] {
         assert!(matches!(
             attempt.navigation(uri),
@@ -1103,4 +1107,26 @@ fn automatic_receive_cancels_while_reading_partial_request() {
             .kind(),
         std::io::ErrorKind::ConnectionRefused
     );
+}
+
+#[cfg(feature = "browser-session-auth")]
+#[test]
+fn same_authority_session_navigation_separates_the_page_and_return() {
+    let origin = "http://127.0.0.1:38081";
+    let authorize = format!("{origin}/authorize");
+    let callback = format!("{origin}/complete");
+    let attempt = AuthAttempt::for_test_session(&authorize, &callback).unwrap();
+    assert!(matches!(
+        attempt.navigation(&authorize),
+        NavigationDecision::AllowTrusted
+    ));
+    assert!(matches!(
+        attempt.navigation(&format!("{authorize}#help")),
+        NavigationDecision::AllowTrusted
+    ));
+    assert!(matches!(
+        attempt.navigation(&callback),
+        NavigationDecision::SessionReturn
+    ));
+    assert!(!attempt.is_session_return(&format!("{callback}-other")));
 }
