@@ -7,7 +7,10 @@ use gtk::{gdk, graphene, gsk, prelude::*};
 
 use crate::settings::NowPlayingVisualization;
 
-use kore::{audio_dsp::WAVE_SECTORS, visuals::motion::Motion};
+use kore::{
+    audio_dsp::WAVE_SECTORS,
+    visuals::motion::{Motion, WaveAppearance, spectrum_level, waveform_at},
+};
 
 pub(super) fn snapshot(
     motion: Motion,
@@ -194,37 +197,6 @@ fn spectrum_layout(bounds: &graphene::Rect, artwork: &graphene::Rect) -> Option<
     )))
 }
 
-fn spectrum_level(amplitude: f32) -> f32 {
-    0.07 + 0.93 * amplitude.sqrt()
-}
-
-struct WaveAppearance {
-    expansion: f32,
-    flow: f32,
-    phase: f32,
-    halo_width: f32,
-    glow: f32,
-    core_width: f32,
-    core_opacity: f32,
-}
-
-impl WaveAppearance {
-    fn new(motion: Motion, max_halo_width: f32) -> Self {
-        let level = motion.energy.sqrt();
-        let pulse = motion.pulse;
-        let glow = 0.13 + 0.74 * motion.glow.sqrt() + 0.13 * pulse;
-        Self {
-            expansion: 0.15 * level + 0.27 * pulse,
-            flow: 0.69 * level,
-            phase: motion.flow_phase,
-            halo_width: max_halo_width * (0.48 + 0.52 * glow),
-            glow,
-            core_width: 1.2 + 1.25 * level + 1.05 * glow + 0.5 * pulse,
-            core_opacity: 0.39 + 0.29 * level + 0.25 * glow + 0.07 * pulse,
-        }
-    }
-}
-
 struct WaveFit {
     center: graphene::Point,
     available_width: f32,
@@ -315,15 +287,6 @@ impl WaveFit {
         builder.close();
         builder.to_path()
     }
-}
-
-fn waveform_at(wave: &[f32; WAVE_SECTORS], cycle: f32) -> f32 {
-    let position = (cycle * WAVE_SECTORS as f32).rem_euclid(WAVE_SECTORS as f32);
-    let first = position.floor() as usize % WAVE_SECTORS;
-    let next = (first + 1) % WAVE_SECTORS;
-    let t = position.fract();
-    let blend = t * t * (3.0 - 2.0 * t);
-    wave[first] + (wave[next] - wave[first]) * blend
 }
 
 pub(super) fn with_alpha(mut color: gdk::RGBA, opacity: f32) -> gdk::RGBA {
@@ -424,13 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn the_spectrum_has_a_short_quiet_baseline() {
-        assert!((0.05..0.10).contains(&spectrum_level(0.0)));
-        assert!(spectrum_level(0.1) > spectrum_level(0.0));
-        assert_eq!(spectrum_level(1.0), 1.0);
-    }
-
-    #[test]
     fn spectrum_mirrors_the_tighter_side_or_uses_the_gap_above_metadata() {
         let player = graphene::Rect::new(20.0, 114.0, 520.0, 410.0);
         let cover = graphene::Rect::new(75.0, 130.0, 364.0, 364.0);
@@ -495,17 +451,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn waveform_interpolation_joins_the_first_and_last_sectors_smoothly() {
-        let mut wave = [0.0; WAVE_SECTORS];
-        wave[WAVE_SECTORS - 1] = 1.0;
-        wave[0] = -1.0;
-        assert_eq!(waveform_at(&wave, 0.0), -1.0);
-        assert_eq!(waveform_at(&wave, 1.0), -1.0);
-        let between = 1.0 - 0.5 / WAVE_SECTORS as f32;
-        assert!(waveform_at(&wave, between).abs() < 0.0001);
-        assert!((waveform_at(&wave, 0.9999) - waveform_at(&wave, 0.0001)).abs() < 0.0001);
     }
 }

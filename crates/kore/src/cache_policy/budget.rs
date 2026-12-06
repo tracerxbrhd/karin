@@ -335,8 +335,7 @@ impl<K> Scan<K> {
         self.records
             .iter()
             .filter(|record| record.category == Category::Metadata)
-            .map(|record| record.bytes)
-            .sum()
+            .fold(0u64, |bytes, record| bytes.saturating_add(record.bytes))
     }
 
     /// Apply eviction in policy order. The caller validates and deletes the
@@ -377,6 +376,7 @@ impl<K> Scan<K> {
         let mut small = self.metadata_bytes();
         let floor = metadata_floor(limit);
         let mut removed = Vec::new();
+        let mut removal_error = None;
         for (index, record) in self.records.iter().enumerate() {
             if completed.saturating_add(reserved) <= limit {
                 break;
@@ -390,7 +390,10 @@ impl<K> Scan<K> {
             {
                 continue;
             }
-            remove(record)?;
+            if let Err(error) = remove(record) {
+                removal_error = Some(error);
+                break;
+            }
             if record.category == Category::Metadata {
                 small = small.saturating_sub(record.bytes);
             }
@@ -399,6 +402,9 @@ impl<K> Scan<K> {
         }
         for index in removed.into_iter().rev() {
             self.records.remove(index);
+        }
+        if let Some(error) = removal_error {
+            return Err(error);
         }
         if completed.saturating_add(reserved) > limit {
             Err(BudgetError::Limit)
@@ -432,6 +438,55 @@ mod tests {
             category,
             modified: SystemTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn retry_after_partial_eviction_skips_records_already_removed() {
+        let start = SystemTime::UNIX_EPOCH;
+        let mut scan = Scan {
+            staging: 0,
+            records: (0..3)
+                .map(|key| Record {
+                    key,
+                    bytes: 10,
+                    category: Category::Audio,
+                    modified: start + std::time::Duration::from_secs(key),
+                })
+                .collect(),
+        };
+        let mut visited = Vec::new();
+        assert_eq!(
+            scan.evict(
+                Some(10),
+                0,
+                |_| false,
+                None,
+                |record| {
+                    visited.push(record.key);
+                    if record.key == 1 {
+                        Err(BudgetError::Unavailable)
+                    } else {
+                        Ok(())
+                    }
+                }
+            ),
+            Err(BudgetError::Unavailable)
+        );
+        assert_eq!(scan.total(), Ok(20));
+        scan.evict(
+            Some(10),
+            0,
+            |_| false,
+            None,
+            |record| {
+                visited.push(record.key);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(visited, [0, 1, 1]);
+        assert_eq!(scan.records.len(), 1);
+        assert_eq!(scan.records[0].key, 2);
     }
 
     #[test]

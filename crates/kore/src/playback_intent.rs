@@ -484,6 +484,51 @@ mod tests {
     }
 
     #[test]
+    fn resume_and_seek_decisions_preserve_confirmed_player_state() {
+        assert_eq!(
+            PlayCommand::for_state(PlaybackState::Paused, true),
+            PlayCommand::Renew
+        );
+        assert_eq!(
+            PlayCommand::for_state(PlaybackState::Playing, true),
+            PlayCommand::Continue
+        );
+        assert_eq!(
+            PlayCommand::for_state(PlaybackState::Ended, false),
+            PlayCommand::Restart
+        );
+        assert_eq!(
+            PlayCommand::for_state(PlaybackState::Idle, false),
+            PlayCommand::InvalidState
+        );
+
+        let duration = Some(Duration::from_secs(5));
+        assert_eq!(
+            validate_seek(PlaybackState::Stopped, true, duration, Duration::ZERO),
+            Err(SeekError::InvalidState)
+        );
+        assert_eq!(
+            validate_seek(PlaybackState::Paused, false, duration, Duration::ZERO),
+            Err(SeekError::NotSeekable)
+        );
+        assert_eq!(
+            validate_seek(
+                PlaybackState::Paused,
+                true,
+                duration,
+                Duration::from_secs(5)
+            ),
+            Err(SeekError::InvalidPosition)
+        );
+        assert_eq!(
+            validate_seek(PlaybackState::Playing, true, duration, Duration::ZERO),
+            Ok(())
+        );
+        assert!(seek_fits_clock(Duration::from_nanos(i64::MAX as u64)));
+        assert!(!seek_fits_clock(Duration::from_nanos(i64::MAX as u64 + 1)));
+    }
+
+    #[test]
     fn resume_seek_uses_admitted_source_facts() {
         let target = Duration::from_secs(3);
         let longer = Duration::from_secs(4);
